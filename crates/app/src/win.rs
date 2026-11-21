@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{FILETIME, HINSTANCE, SYSTEMTIME};
-use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, QueryDosDeviceW,
 };
@@ -432,29 +431,6 @@ pub(crate) fn is_windows_11() -> bool {
     status.is_ok() && info.dwMajorVersion >= 10 && info.dwBuildNumber >= 22000
 }
 
-/// UI language: `GHO_LANG` wins, otherwise the user locale. Traditional Chinese locales
-/// (TW, HK, MO, Hant) map to zh-TW, other Chinese ones (CN, SG, Hans, plain zh) to zh-CN,
-/// everything else to English.
-pub(crate) fn ui_locale() -> String {
-    if let Ok(lang) = std::env::var("GHO_LANG") {
-        return lang;
-    }
-    system_locale().to_owned()
-}
-
-/// UI language Windows itself is set to (`zh-TW`, `zh-CN` or `en`), ignoring `GHO_LANG` and the
-/// Language setting. Decides which Chinese font English UI text falls back to.
-pub(crate) fn system_locale() -> &'static str {
-    let mut buf = [0u16; 85];
-    // SAFETY: buf is a valid out buffer (LOCALE_NAME_MAX_LENGTH = 85).
-    let len = unsafe { GetUserDefaultLocaleName(&mut buf) };
-    let name = usize::try_from(len)
-        .ok()
-        .filter(|&n| n > 0)
-        .map_or_default(|n| String::from_utf16_lossy(&buf[..n - 1]));
-    locale_for(&name)
-}
-
 /// The temp folder under its long name. Some machines (CI runners) report it as 8.3 short names
 /// (`C:\Users\RUNNER~1\...`) while the shell hands back long paths, so tests that compare paths
 /// returned by the shell must start from this.
@@ -470,23 +446,6 @@ pub(crate) fn long_temp_dir() -> PathBuf {
         return short;
     }
     PathBuf::from(String::from_utf16_lossy(&buf[..len]))
-}
-
-fn locale_for(system: &str) -> &'static str {
-    let lower = system.to_ascii_lowercase();
-    // Traditional first: "zh-Hant-CN" style names would otherwise look Simplified.
-    if lower.starts_with("zh-tw")
-        || lower.starts_with("zh-hk")
-        || lower.starts_with("zh-mo")
-        || lower.contains("hant")
-    {
-        "zh-TW"
-    } else if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
-        // zh-CN, zh-SG, zh-Hans-*, and plain zh default to Simplified.
-        "zh-CN"
-    } else {
-        "en"
-    }
 }
 
 /// The device behind a drive letter (`\Device\Floppy0`, `\Device\HarddiskVolume3`...), from the
@@ -1922,39 +1881,6 @@ fn split_command(line: &str) -> (&str, &str) {
     match line.split_once(char::is_whitespace) {
         Some((program, args)) => (program, args.trim_start()),
         None => (line, ""),
-    }
-}
-
-#[cfg(test)]
-mod locale_tests {
-    use super::locale_for;
-
-    #[test]
-    fn maps_system_locales_to_ui_languages() {
-        for tw in [
-            "zh-TW",
-            "zh-HK",
-            "zh-MO",
-            "zh-Hant",
-            "zh-Hant-TW",
-            "zh-Hant-CN",
-        ] {
-            assert_eq!(locale_for(tw), "zh-TW", "{tw}");
-        }
-        for cn in [
-            "zh-CN",
-            "zh-SG",
-            "zh-Hans",
-            "zh-Hans-CN",
-            "zh-Hans-HK",
-            "zh",
-            "ZH-cn",
-        ] {
-            assert_eq!(locale_for(cn), "zh-CN", "{cn}");
-        }
-        for en in ["en-US", "ja-JP", "", "zhx"] {
-            assert_eq!(locale_for(en), "en", "{en}");
-        }
     }
 }
 

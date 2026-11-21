@@ -274,7 +274,7 @@ fn main() -> std::process::ExitCode {
     }
     // Before app_main: no log file (it would hold %LOCALAPPDATA%\Gho open), residency or window.
     if args.get(1).map(String::as_str) == Some(uninstall::ARG) {
-        rust_i18n::set_locale(&win::ui_locale());
+        rust_i18n::set_locale("en");
         return uninstall::run_cli(&args[2..]);
     }
     // A Browse button's file dialog, shown in its own process (see `win_picker.rs`).
@@ -344,7 +344,7 @@ fn app_main(mut args: Args) {
     let launched_unix_ms = unix_ms_now();
     crashlog::init();
     motion::refresh_system_setting();
-    rust_i18n::set_locale(&win::ui_locale());
+    rust_i18n::set_locale("en");
     // From here any filesystem call on this thread trips a debug assertion.
     arke_core::fs::mark_ui_thread();
 
@@ -491,7 +491,6 @@ fn app_main(mut args: Args) {
             },
             cx,
         );
-        follow_language_setting(&store, cx);
         let remotes = remote_shell::start(&store, cx);
         let services = Services {
             fs: Arc::new(arke_remote::RoutingFs::new(
@@ -1178,23 +1177,6 @@ fn follow_jump_list(store: &gpui::Entity<settings::SettingsStore>, cx: &mut App)
     .detach();
 }
 
-/// "Language" setting: switch when loaded or changed and redraw all windows (input placeholders
-/// update in new tabs only).
-fn follow_language_setting(store: &gpui::Entity<settings::SettingsStore>, cx: &mut App) {
-    let mut applied: Option<settings::Language> = None;
-    cx.observe(store, move |store, cx| {
-        let language = store.read(cx).settings.language;
-        if applied == Some(language) {
-            return;
-        }
-        applied = Some(language);
-        apply_language(&language.locale(), cx);
-    })
-    .detach();
-    // Also apply what is set now: the observer only hears later changes.
-    apply_language(&store.read(cx).settings.language.locale(), cx);
-}
-
 /// Starts looking up Windows' names for file types the built-in table doesn't have; windows
 /// repaint (and re-sort by type) when names arrive.
 fn start_type_names(cx: &mut App) {
@@ -1212,21 +1194,6 @@ fn start_type_names(cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Switches strings and the CJK font fallback order to `locale`, repainting if either changed.
-fn apply_language(locale: &str, cx: &mut App) {
-    // Fonts follow the UI language so Simplified text gets Simplified glyphs on a Traditional
-    // system and vice versa (see `theme::cjk_fallbacks`).
-    let mut changed = theme::set_ui_language(locale, win::system_locale());
-    if *rust_i18n::locale() != *locale {
-        rust_i18n::set_locale(locale);
-        arke_core::format::language_changed();
-        changed = true;
-    }
-    if changed {
-        cx.refresh_windows();
-    }
 }
 
 /// In resident mode with "Keep running in background" off: quit when the last window closes.
@@ -1368,7 +1335,7 @@ fn run_shell_host() -> bool {
     {
         return false;
     }
-    rust_i18n::set_locale(&win::ui_locale());
+    rust_i18n::set_locale("en");
     shell_host::run();
     true
 }

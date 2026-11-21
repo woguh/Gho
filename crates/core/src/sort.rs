@@ -730,21 +730,6 @@ mod tests {
         assert_eq!(names(&v), ["b.bak", "a.dwg"]);
     }
 
-    /// The type texts are cached per extension, but a language change gives new ones.
-    #[test]
-    fn type_order_follows_the_language() {
-        let f = |name: &str| Entry::new(name, EntryKind::File, 1, None, 0);
-        let mut v = vec![f("a.zzz"), f("b.txt")];
-        let spec = SortSpec::by(SortColumn::Type, true, false);
-        rust_i18n::set_locale("en");
-        spec.sort(&mut v);
-        assert_eq!(names(&v), ["b.txt", "a.zzz"], "Text Document, ZZZ File");
-        rust_i18n::set_locale("zh-TW");
-        spec.sort(&mut v);
-        assert_eq!(names(&v), ["a.zzz", "b.txt"], "Latin text before CJK");
-        rust_i18n::set_locale("en");
-    }
-
     /// Three keys over 100k entries: a total order (every neighbor pair in order), and quick.
     #[test]
     fn three_keys_sort_100k_entries() {

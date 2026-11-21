@@ -1,7 +1,7 @@
 //! Singular and plural forms for counted messages ("1 item", "2 items").
 //!
-//! A counted message has two locale keys, `<key>_one` and `<key>_other`. English needs both;
-//! Chinese has no plural forms, so both keys carry the same text there. Use [`tn!`] instead of
+//! A counted message has two locale keys, `<key>_one` and `<key>_other`.
+//! Use [`tn!`] instead of
 //! `t!` for these keys so the form always follows the number shown.
 
 /// Locale key for `count`: `<key>_one` for exactly one, `<key>_other` otherwise (including zero,
@@ -41,15 +41,12 @@ mod tests {
     }
 
     #[test]
-    fn english_reads_naturally_and_chinese_is_unchanged() {
+    fn english_plural_messages_read_naturally() {
         let en = |n: usize| tn!("clip.copied", n, locale = "en").into_owned();
         assert_eq!(en(1), "Copied 1 item");
         assert_eq!(en(2), "Copied 2 items");
         assert_eq!(en(0), "Copied 0 items");
         assert_eq!(en(1234), "Copied 1,234 items");
-        let zh = |n: usize| tn!("clip.copied", n, locale = "zh-TW").into_owned();
-        assert_eq!(zh(1), "已複製 1 個項目");
-        assert_eq!(zh(3), "已複製 3 個項目");
         // Extra arguments are passed through.
         let undid = tn!(
             "undo.done",

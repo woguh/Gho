@@ -1,12 +1,11 @@
 //! Gho release tool: `cargo xtask <command>`.
 //!
 //! ```text
-//! cargo xtask change <patch|minor|major> <text> --zh-TW <text> --zh-CN <text>
+//! cargo xtask change <patch|minor|major> <text>
 //!                                                 record a change (.changeset/*.md, knope format,
-//!                                                 with the translations; see notes.rs)
+//!                                                 see notes.rs)
 //! cargo xtask status                              next version and pending changes
-//! cargo xtask version                             bump version from changesets, write the three
-//!                                                 changelogs (CHANGELOG.md, .zh-TW.md, .zh-CN.md)
+//! cargo xtask version                             bump version from changesets, write CHANGELOG.md
 //! cargo xtask release-version <stable|rc|nightly> [--number N]
 //!                                                 print the version a build would get
 //! cargo xtask licenses                            regenerate THIRD_PARTY_LICENSES.md (cargo-about)
@@ -43,7 +42,7 @@ use std::process::{Command, ExitCode};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use sha2::{Digest, Sha256};
 
-use notes::{Bump, ChangeText, LANGS};
+use notes::{Bump, ChangeText};
 
 #[allow(
     dead_code,
@@ -92,22 +91,6 @@ fn changesets() -> Vec<Change> {
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;
             ChangeText::parse(&text).map(|text| Change { path, text })
-        })
-        .collect()
-}
-
-/// Changesets missing a translation, as `file (languages)`.
-fn untranslated(changes: &[Change]) -> Vec<String> {
-    changes
-        .iter()
-        .filter_map(|c| {
-            let missing: Vec<&str> = LANGS[1..]
-                .iter()
-                .copied()
-                .filter(|l| !c.text.has(l))
-                .collect();
-            let name = c.path.file_name()?.to_string_lossy().into_owned();
-            (!missing.is_empty()).then(|| format!("{name} ({})", missing.join(", ")))
         })
         .collect()
 }
@@ -301,30 +284,9 @@ fn section(changes: &[Change], lang: &str) -> String {
 }
 
 fn cmd_change(args: &[String]) -> Result<()> {
-    const USAGE: &str =
-        "usage: cargo xtask change <patch|minor|major> <summary> --zh-TW <text> --zh-CN <text>";
+    const USAGE: &str = "usage: cargo xtask change <patch|minor|major> <summary>";
     let bump = args.first().and_then(|b| Bump::parse(b)).context(USAGE)?;
-    // English words until the first --lang option; each option takes the next argument.
-    let mut english = Vec::new();
-    let mut translations: Vec<(&str, String)> = Vec::new();
-    let mut rest = args[1..].iter();
-    while let Some(arg) = rest.next() {
-        match arg.strip_prefix("--") {
-            Some(lang) => {
-                let lang = LANGS[1..]
-                    .iter()
-                    .copied()
-                    .find(|l| l.eq_ignore_ascii_case(lang))
-                    .with_context(|| format!("unknown option --{lang}; {USAGE}"))?;
-                let text = rest
-                    .next()
-                    .with_context(|| format!("--{lang} needs a text"))?;
-                translations.push((lang, text.trim().to_string()));
-            }
-            None => english.push(arg.as_str()),
-        }
-    }
-    let summary = english.join(" ");
+    let summary = args[1..].join(" ");
     ensure!(!summary.trim().is_empty(), "a summary is required");
     let dir = root().join(".changeset");
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -343,22 +305,9 @@ fn cmd_change(args: &[String]) -> Result<()> {
         format!("{stamp}-{slug}.md")
     };
     let path = dir.join(name);
-    let mut texts: Vec<(&str, &str)> = vec![("en", summary.trim())];
-    texts.extend(translations.iter().map(|(l, t)| (*l, t.as_str())));
-    std::fs::write(&path, ChangeText::to_file(bump, &texts))
+    std::fs::write(&path, ChangeText::to_file(bump, &[("en", summary.trim())]))
         .with_context(|| format!("writing {}", path.display()))?;
     println!("recorded: {}", path.display());
-    let missing: Vec<&str> = LANGS[1..]
-        .iter()
-        .copied()
-        .filter(|l| !translations.iter().any(|(t, _)| t == l))
-        .collect();
-    if !missing.is_empty() {
-        println!(
-            "still to add before the release: {} (a <!-- lang --> block in the file)",
-            missing.join(", ")
-        );
-    }
     Ok(())
 }
 
@@ -374,10 +323,6 @@ fn cmd_status() -> Result<()> {
     if !changes.is_empty() {
         println!("\n{}", section(&changes, "en"));
     }
-    let missing = untranslated(&changes);
-    if !missing.is_empty() {
-        println!("\nnot translated yet:\n  {}", missing.join("\n  "));
-    }
     Ok(())
 }
 
@@ -386,13 +331,6 @@ fn cmd_version() -> Result<()> {
     ensure!(
         !changes.is_empty(),
         "no changesets: record what changed with cargo xtask change first"
-    );
-    let missing = untranslated(&changes);
-    ensure!(
-        missing.is_empty(),
-        "every changeset needs its zh-TW and zh-CN text (Gho shows the notes in the user's \
-         language); missing:\n  {}",
-        missing.join("\n  ")
     );
     let current = fmt_triple(current_version()?);
     let next = fmt_triple(next_version(&changes)?);
@@ -407,22 +345,21 @@ fn cmd_version() -> Result<()> {
         text.replacen(&old, &format!("version = \"{next}\""), 1),
     )
     .with_context(|| format!("writing {}", path.display()))?;
-    // The changelogs: newest version on top.
+    // The English changelog: newest version on top.
     let date = today();
-    for lang in LANGS {
-        let entry = format!(
-            "## {next} ({}-{}-{})\n\n{}\n\n",
-            &date[..4],
-            &date[4..6],
-            &date[6..],
-            section(&changes, lang)
-        );
-        let changelog_path = root().join(notes::changelog_file(lang));
-        let changelog = std::fs::read_to_string(&changelog_path)
-            .unwrap_or_else(|_| notes::changelog_header(lang).into());
-        std::fs::write(&changelog_path, with_entry(&changelog, &entry, lang))
-            .with_context(|| format!("writing {}", changelog_path.display()))?;
-    }
+    let lang = "en";
+    let entry = format!(
+        "## {next} ({}-{}-{})\n\n{}\n\n",
+        &date[..4],
+        &date[4..6],
+        &date[6..],
+        section(&changes, lang)
+    );
+    let changelog_path = root().join(notes::changelog_file(lang));
+    let changelog = std::fs::read_to_string(&changelog_path)
+        .unwrap_or_else(|_| notes::changelog_header(lang).into());
+    std::fs::write(&changelog_path, with_entry(&changelog, &entry, lang))
+        .with_context(|| format!("writing {}", changelog_path.display()))?;
     for c in &changes {
         std::fs::remove_file(&c.path).with_context(|| format!("removing {}", c.path.display()))?;
     }
@@ -812,41 +749,14 @@ mod tests {
     }
 
     #[test]
-    fn new_versions_go_on_top_of_each_changelog() {
-        let entry = "## 0.4.0 (2026-11-20)
-
-### 新功能
-
-- 新的
-
-";
-        let old = "# 更新紀錄
-
-說明。
-
-## 0.3.0 (2026-11-13)
-
-- 舊的
-";
+    fn new_versions_go_on_top_of_the_english_changelog() {
+        let entry = "## 0.4.0 (2026-11-20)\n\n### Features\n\n- New\n\n";
+        let old = "# Changelog\n\nDescription.\n\n## 0.3.0 (2026-11-13)\n\n- Old\n";
         assert_eq!(
-            with_entry(old, entry, "zh-TW"),
-            "# 更新紀錄
-
-說明。
-
-## 0.4.0 (2026-11-20)
-
-### 新功能
-
-- 新的
-
-## 0.3.0 (2026-11-13)
-
-- 舊的
-"
+            with_entry(old, entry, "en"),
+            "# Changelog\n\nDescription.\n\n## 0.4.0 (2026-11-20)\n\n### Features\n\n- New\n\n## 0.3.0 (2026-11-13)\n\n- Old\n"
         );
-        // A missing changelog starts with its header.
-        assert!(with_entry("", entry, "zh-CN").starts_with("# 更新日志"));
+        assert!(with_entry("", entry, "en").starts_with("# Changelog"));
     }
 
     #[test]

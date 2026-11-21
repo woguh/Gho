@@ -29,7 +29,7 @@ use crate::assets::Icon;
 use crate::explorer::ViewMode;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{
-    Accent, DarkShade, Density, FolderOrder, Language, NavScope, NewTabAction, Settings,
+    Accent, DarkShade, Density, FolderOrder, NavScope, NewTabAction, Settings,
     SettingsStore, SortBy, StartLocation, TabLayout, ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
@@ -1320,24 +1320,6 @@ impl Workspace {
                 switch("show-network-sidebar", s.show_network_sidebar, |s| {
                     s.show_network_sidebar = !s.show_network_sidebar;
                 }),
-            ),
-            card(
-                Icon::Globe,
-                t!("settings.language"),
-                None,
-                choice(
-                    "language",
-                    &[
-                        (Language::System, t!("settings.language_system")),
-                        // Language names are written in their own language, so every locale uses the same strings.
-                        (Language::ZhTw, t!("settings.language_zh")),
-                        (Language::ZhCn, t!("settings.language_zh_cn")),
-                        (Language::En, t!("settings.language_en")),
-                    ],
-                    s.language,
-                    |st, v| st.language = v,
-                    ui,
-                ),
             ),
         ]);
         let files = vec![

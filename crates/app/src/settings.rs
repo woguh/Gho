@@ -392,32 +392,6 @@ pub(crate) enum FolderOrder {
     Mixed,
 }
 
-/// UI language.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Language {
-    #[default]
-    System,
-    ZhTw,
-    ZhCn,
-    En,
-}
-
-impl Language {
-    /// Locale for this option. `GHO_LANG` always wins (tests, debugging).
-    pub(crate) fn locale(self) -> String {
-        if std::env::var_os("GHO_LANG").is_some() {
-            return crate::win::ui_locale();
-        }
-        match self {
-            Self::System => crate::win::ui_locale(),
-            Self::ZhTw => "zh-TW".into(),
-            Self::ZhCn => "zh-CN".into(),
-            Self::En => "en".into(),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Density {
@@ -541,7 +515,6 @@ pub(crate) struct Settings {
     /// Same-drive Recycle Bin moves done directly instead of through the Windows
     /// engine (`win_fast_recycle.rs`).
     pub(crate) fast_recycle: bool,
-    pub(crate) language: Language,
     /// Ask before moving to the Recycle Bin. Permanent deletes are always confirmed by Windows.
     pub(crate) confirm_recycle: bool,
     /// Ask when a rename changes the extension.
@@ -699,7 +672,6 @@ impl Default for Settings {
             nav_scope: NavScope::AcrossTabs,
             swipe_nav: true,
             fast_recycle: true,
-            language: Language::default(),
             confirm_recycle: false,
             warn_extension_change: true,
             queue_same_drive: true,

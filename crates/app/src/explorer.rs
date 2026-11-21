@@ -669,8 +669,6 @@ pub(crate) struct Explorer {
     pub(crate) network_thumbnails: bool,
     /// Names given to mapped drives and network places (settings), shown for their roots.
     pub(crate) place_names: crate::place_names::Names,
-    /// Language currently used for input placeholders.
-    language: crate::settings::Language,
     sort_inflight: Option<SortJob>,
     /// Version of the system type names the current order was sorted with (`None`: the sort
     /// doesn't use the Type column). Names arrive after the first sort.
@@ -1044,7 +1042,6 @@ impl Explorer {
             show_thumbnails: settings.read(cx).settings.show_thumbnails,
             network_thumbnails: settings.read(cx).settings.network_thumbnails,
             place_names: settings.read(cx).settings.place_names.clone(),
-            language: crate::settings::Language::System,
             sort_inflight: None,
             type_order: None,
             size_order: None,
@@ -2982,12 +2979,6 @@ impl Explorer {
         self.network_thumbnails = settings.network_thumbnails;
         self.place_names = settings.place_names.clone();
         self.tree_setting(settings.details_tree);
-        if settings.language != self.language {
-            self.language = settings.language;
-            // Use the language from settings rather than the global locale; main's observer may not
-            // have run yet.
-            self.refresh_placeholders(&settings.language.locale(), cx);
-        }
         // New default sort/view: with per-folder memory on, folders without a remembered view
         // show the defaults and remembered ones keep theirs. With it off, tabs still on the old
         // defaults follow and tabs changed by hand keep theirs.

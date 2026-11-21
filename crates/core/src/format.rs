@@ -237,23 +237,14 @@ mod tests {
         Entry::new(name, EntryKind::File, 1, None, 0)
     }
 
-    /// Switching language moves the version at once (views re-sort by the new texts), not only
-    /// when a text is next asked for.
+    /// Reapplying the English locale does not invalidate cached type names.
     #[test]
-    fn language_switch_moves_the_names_version() {
+    fn reapplying_english_does_not_change_names_version() {
         rust_i18n::set_locale("en");
         language_changed();
         let before = type_names_version();
         language_changed();
-        assert_eq!(
-            type_names_version(),
-            before,
-            "same language: nothing changes"
-        );
-        rust_i18n::set_locale("zh-TW");
-        language_changed();
-        assert_ne!(type_names_version(), before);
-        rust_i18n::set_locale("en");
+        assert_eq!(type_names_version(), before);
     }
 
     #[test]

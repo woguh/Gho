@@ -1,7 +1,7 @@
 //! What's new: which release notes to show, and when.
 //!
-//! The notes come from the changelogs built into the exe (`CHANGELOG.md`, `.zh-TW.md`,
-//! `.zh-CN.md`), in the UI language, so the page works offline and matches this build exactly. An
+//! The notes come from the English changelog built into the exe (`CHANGELOG.md`), so the
+//! page works offline and matches this build exactly. An
 //! RC or nightly build also carries its pending changesets (`build.rs`), since its changes aren't in
 //! the changelogs yet.
 //!
@@ -21,31 +21,18 @@ pub(crate) use notes::{Block, Release};
 
 use crate::build_info::{self, Channel};
 
-const CHANGELOGS: [(&str, &str); 3] = [
-    ("en", include_str!("../../../CHANGELOG.md")),
-    ("zh-TW", include_str!("../../../CHANGELOG.zh-TW.md")),
-    ("zh-CN", include_str!("../../../CHANGELOG.zh-CN.md")),
-];
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
 /// Changesets of an RC or nightly build, separated by U+001E lines; empty otherwise.
 const PENDING: &str = include_str!(concat!(env!("OUT_DIR"), "/pending_changesets.txt"));
 
-/// Language of the notes for the current UI language.
+/// English release notes, newest first.
 pub(crate) fn notes_lang() -> &'static str {
-    match rust_i18n::locale().as_ref() {
-        "zh-TW" => "zh-TW",
-        "zh-CN" => "zh-CN",
-        _ => "en",
-    }
+    "en"
 }
 
-/// Released versions in `lang`, newest first.
-pub(crate) fn releases(lang: &str) -> Vec<Release> {
-    let text = CHANGELOGS
-        .iter()
-        .find(|(l, _)| *l == lang)
-        .map_or(CHANGELOGS[0].1, |(_, t)| t);
-    notes::parse_changelog(text)
+pub(crate) fn releases(_lang: &str) -> Vec<Release> {
+    notes::parse_changelog(CHANGELOG)
 }
 
 /// This build's own changes when it is an RC or nightly (`None` for stable and dev builds).
@@ -83,54 +70,9 @@ pub(crate) fn available(version: &str, notes_md: &str) -> Release {
     }
 }
 
-/// The new version's notes in `lang` from that language's changelog as it is in the release
-/// (`localized`, fetched by [`fetch_localized_changelog`]), so they read the same before the
-/// update as What's new does after it. `None` when the text is missing, doesn't have the version
-/// or has nothing under it: the caller keeps the English release notes.
-pub(crate) fn available_in(version: &str, localized: Option<&str>) -> Option<Release> {
-    let release = notes::parse_changelog(localized?)
-        .into_iter()
-        .find(|r| r.version == version)?;
-    (!release.blocks.is_empty()).then_some(release)
-}
-
-/// URL of the changelog in `lang` at release tag `v<version>`. `None` for English, whose notes
-/// are the release body already.
-fn localized_changelog_url(repo: &str, lang: &str, version: &str) -> Option<String> {
-    (!repo.is_empty() && lang != "en").then(|| {
-        format!(
-            "https://raw.githubusercontent.com/{repo}/v{version}/{}",
-            changelog_file(lang)
-        )
-    })
-}
-
-/// Fetches the changelog in `lang` at the tag of `version` from GitHub. `None` for English or
-/// when anything goes wrong (offline, no such tag). Blocks on the network: background thread.
-#[cfg(not(test))]
-pub(crate) fn fetch_localized_changelog(lang: &str, version: &str) -> Option<String> {
-    let url = localized_changelog_url(build_info::RELEASES_REPO, lang, version)?;
-    crate::win_http::get_text(&url, &[]).ok()
-}
-
-/// Tests have no network: they get what [`set_localized_changelog_for_test`] put in.
-#[cfg(test)]
-pub(crate) fn fetch_localized_changelog(lang: &str, version: &str) -> Option<String> {
-    localized_changelog_url("owner/gho", lang, version)?;
-    TEST_CHANGELOG.lock().clone()
-}
-
-#[cfg(test)]
-static TEST_CHANGELOG: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
-
-#[cfg(test)]
-pub(crate) fn set_localized_changelog_for_test(text: Option<&str>) {
-    *TEST_CHANGELOG.lock() = text.map(str::to_owned);
-}
-
-/// The changelog file in `lang` (for its link on GitHub).
-pub(crate) fn changelog_file(lang: &str) -> &'static str {
-    notes::changelog_file(lang)
+/// English changelog path for the release notes link.
+pub(crate) fn changelog_file(_lang: &str) -> &'static str {
+    "CHANGELOG.md"
 }
 
 /// Text of a block without Markdown markup.
@@ -303,17 +245,16 @@ mod tests {
     }
 
     #[test]
-    fn an_rc_carries_its_pending_changesets_in_the_ui_language() {
-        let pending = "---\ndefault: minor\n---\n\nA feature\n\n<!-- zh-TW -->\n新功能一\n\n<!-- zh-CN -->\n新功能一\n\u{0a}\u{1e}\n---\ndefault: patch\n---\n\nA fix\n";
-        let r = pending_release(pending, "0.4.0-rc.1", "zh-TW").unwrap();
+    fn an_rc_carries_its_english_changesets() {
+        let pending = "---\ndefault: minor\n---\n\nA feature\n\n\u{1e}\n---\ndefault: patch\n---\n\nA fix\n";
+        let r = pending_release(pending, "0.4.0-rc.1", "en").unwrap();
         assert_eq!(r.version, "0.4.0-rc.1");
         assert_eq!(
             r.blocks,
             [
-                Block::Heading("新功能".into()),
-                Block::Item("新功能一".into()),
-                Block::Heading("修正".into()),
-                // Not translated: English rather than nothing.
+                Block::Heading("Features".into()),
+                Block::Item("A feature".into()),
+                Block::Heading("Fixes".into()),
                 Block::Item("A fix".into()),
             ]
         );
@@ -335,50 +276,8 @@ mod tests {
         );
     }
 
-    const ZH: &str = "# 變更記錄\n\n## 0.7.1 (2026-11-20)\n\n### 修正\n\n- 修好圖示\n\n## 0.7.0 (2026-11-10)\n\n### 新功能\n\n- 首頁\n";
-
     #[test]
-    fn the_new_versions_notes_come_from_the_localized_changelog() {
-        let r = available_in("0.7.1", Some(ZH)).expect("section");
-        assert_eq!(r.version, "0.7.1");
-        assert_eq!(
-            r.blocks,
-            [
-                Block::Heading("修正".into()),
-                Block::Item("修好圖示".into())
-            ]
-        );
-    }
-
-    #[test]
-    fn missing_or_unusable_localized_notes_fall_back_to_english() {
-        // Fetch failed, the tag has no such version (an RC), or the section is empty.
-        assert_eq!(available_in("0.7.1", None), None);
-        assert_eq!(available_in("0.7.2-rc.1", Some(ZH)), None);
-        assert_eq!(
-            available_in("0.7.1", Some("## 0.7.1 (2026-11-20)\n\n")),
-            None
-        );
-        assert_eq!(available_in("0.7.1", Some("not a changelog")), None);
-    }
-
-    #[test]
-    fn the_changelog_is_fetched_from_the_release_tag_only_for_translated_languages() {
-        let url = |lang| localized_changelog_url("owner/gho", lang, "0.7.1");
-        assert_eq!(
-            url("zh-TW").as_deref(),
-            Some("https://raw.githubusercontent.com/owner/gho/v0.7.1/CHANGELOG.zh-TW.md")
-        );
-        assert_eq!(
-            url("zh-CN").as_deref(),
-            Some("https://raw.githubusercontent.com/owner/gho/v0.7.1/CHANGELOG.zh-CN.md")
-        );
-        assert_eq!(url("en"), None);
-        assert_eq!(localized_changelog_url("", "zh-TW", "0.7.1"), None);
-    }
-
-    #[test]
-    fn the_built_in_notes_cover_this_version_in_every_language() {
+    fn the_built_in_english_notes_cover_this_version() {
         let version = env!("CARGO_PKG_VERSION");
         for lang in notes::LANGS {
             let all = releases(lang);
