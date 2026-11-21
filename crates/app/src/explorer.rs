@@ -86,7 +86,7 @@ mod viewopts;
 
 pub(crate) use dnd::{
     DragPreview, DraggedFiles, DraggingOutside, PendingDragOut, RightDrag, ShelfDrag, accepts_drop,
-    drop_external_into, drop_into, hold_temp_drop, new_drop_folder, report_drop_target,
+    drop_external_into, drop_into, hold_temp_drop, new_drop_folder, report_drop_target, stop_drag,
 };
 pub(crate) use icons::IconSize;
 pub(crate) use layout::{SharedPreview, shared_preview};
@@ -216,6 +216,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusOtherPane, list),
         // Only while Quick Look is open; otherwise they pass on.
         KeyBinding::new("ctrl-=", LookZoomIn, list),
+        KeyBinding::new("ctrl-+", LookZoomIn, list),
+        KeyBinding::new("ctrl-shift-=", LookZoomIn, list),
         KeyBinding::new("ctrl--", LookZoomOut, list),
         KeyBinding::new("ctrl-0", LookZoomReset, list),
         // Down in the filter box moves focus to the list.
@@ -316,14 +318,14 @@ pub(crate) enum AppEvent {
     },
     /// Status bar message (Ok) or error (Err), already as display text.
     Notice(Result<String, String>),
-    /// Open this folder in Arke (e.g. a shortcut to a folder).
+    /// Open this folder in Gho (e.g. a shortcut to a folder).
     OpenFolder(PathBuf),
     /// Go to the item's folder and select it ("Open file location" on a shortcut).
     RevealPath(PathBuf),
     ExtractProgress(arke_core::archive::ExtractProgress),
     /// One subfolder's size finished (None if unreadable).
     FolderSize {
-        dir: PathBuf,
+        generation: u64,
         name: Arc<str>,
         bytes: Option<u64>,
     },
@@ -438,13 +440,6 @@ pub(crate) enum ExplorerEvent {
         stepped: bool,
         kind: NavKind,
     },
-    /// The back (`true`) or forward toolbar button: the workspace decides what it moves.
-    HistoryButton(bool),
-    /// Right click on the back (`true`) or forward button: the workspace lists the folders.
-    HistoryMenu {
-        back: bool,
-        position: gpui::Point<gpui::Pixels>,
-    },
     /// Back left a folder that was opened from Home: the workspace shows Home again.
     BackToHome {
         start: bool,
@@ -455,7 +450,7 @@ pub(crate) enum ExplorerEvent {
     /// Right-click on the empty part of the top bar (window drag area): window menu, owned by
     /// Workspace.
     WindowMenu(gpui::Point<gpui::Pixels>),
-    /// "Import Arke settings" on a `.json` (the settings page is owned by Workspace).
+    /// "Import Gho settings" on a `.json` (the settings page is owned by Workspace).
     ImportSettings(PathBuf),
     /// Dual pane: turn synchronized browsing on or off for this tab.
     ToggleSync,
@@ -575,7 +570,7 @@ impl StartClock {
 
 /// When the process started (set by `main`, except for a launch in the background, which opens
 /// no window). The window created with exactly this time is the first one; any other window (one
-/// a resident Arke opens hours later) would log hours as a "cold start".
+/// a resident Gho opens hours later) would log hours as a "cold start".
 static PROCESS_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 pub(crate) fn mark_process_start(at: Instant) {
@@ -694,6 +689,7 @@ pub(crate) struct Explorer {
     /// that names its result), and how.
     scroll_to_cursor: Option<ScrollStrategy>,
     scroll: UniformListScrollHandle,
+    wheel_scroll: crate::wheel_scroll::WheelScroll,
     list_focus: FocusHandle,
     path_input: Entity<TextInput>,
     pub(crate) editing_path: bool,
@@ -704,6 +700,8 @@ pub(crate) struct Explorer {
     list_bounds: marquee::ListBounds,
     /// Folder dropdown opened from a breadcrumb chevron or the overflow button.
     path_popup: Option<path_bar::PathPopup>,
+    /// The folder dropdown a press outside it just closed.
+    path_popup_dismissed: Option<path_bar::Dismissed>,
     /// Autocomplete while typing a path.
     suggest: path_bar::Suggest,
     path_bounds: path_bar::PathBounds,
@@ -723,6 +721,9 @@ pub(crate) struct Explorer {
     filter_menu: Option<Facet>,
     /// Highlighted row of that menu.
     menu_cursor: usize,
+    /// Whether that row is lit: only once a key moved it or the menu was opened with the keys.
+    /// Opened with the mouse, the row under the pointer is the only one lit.
+    menu_keys: bool,
     /// Keyboard focus inside the search panel (Tab from the box). Mouse use keeps focus in the
     /// box so typing goes on there.
     panel_focus: FocusHandle,
@@ -757,6 +758,7 @@ pub(crate) struct Explorer {
     /// chip reopens it.
     scope_strip_open: bool,
     search_scroll: UniformListScrollHandle,
+    search_wheel_scroll: crate::wheel_scroll::WheelScroll,
     typeahead: TypeAhead,
     pub(crate) view_mode: ViewMode,
     /// Icon size of the Icons view (`explorer_icons.rs`), remembered per folder with the view.
@@ -794,10 +796,12 @@ pub(crate) struct Explorer {
     /// After delete, wait for the items to disappear, then select the item at the old position.
     pending_reselect: Option<(Vec<Arc<str>>, usize)>,
     pub(crate) ops_running: usize,
-    /// Progress of the running file operation (drawn by Arke) and which operation it is.
+    /// Progress of the running file operation (drawn by Gho) and which operation it is.
     pub(crate) op_progress: Option<(Arc<crate::shell::OpProgress>, &'static str)>,
     /// Progress center dropdown in the top bar is open.
     pub(crate) ops_open: bool,
+    ops_scroll: gpui::ScrollHandle,
+    ops_wheel: crate::wheel_scroll::WheelScroll,
     /// Status bar message, e.g. "Copied 3 items".
     pub(crate) notice: Option<String>,
     /// Notice counting down to auto-dismiss.
@@ -890,8 +894,13 @@ pub(crate) struct Explorer {
     /// Where the progress ring is drawn now (eases toward the real progress), and its next frame.
     pub(crate) ring: std::rc::Rc<op_view::RingState>,
     pub(crate) preview_scrollbar: crate::scrollbar::ScrollbarDrag,
+    /// Sideways scrollbars of the same two, for previews wider than their frame (sheets, CSV).
+    pub(crate) preview_hscrollbar: crate::scrollbar::ScrollbarDrag,
     pub(crate) look_scroll: gpui::ScrollHandle,
+    look_sheet_tabs_scroll: gpui::ScrollHandle,
+    look_sheet_tabs_wheel: crate::wheel_scroll::WheelScroll,
     pub(crate) look_scrollbar: crate::scrollbar::ScrollbarDrag,
+    pub(crate) look_hscrollbar: crate::scrollbar::ScrollbarDrag,
     /// Error banner button (server unreachable: retry; login needed: log in).
     pub(crate) error_action: Option<ErrorAction>,
     /// Showing the last cached contents of a network folder (fresh listing pending, or the server
@@ -960,7 +969,9 @@ impl Explorer {
 
         let path_input = cx.new(|cx| TextInput::new(t!("path.placeholder").to_string(), cx));
         let input_focus = path_input.read(cx).focus_handle(cx);
-        let filter_input = cx.new(|cx| TextInput::new(t!("filter.placeholder").to_string(), cx));
+        let filter_input = cx.new(|cx| {
+            TextInput::new(t!("filter.placeholder").to_string(), cx).with_blinking_caret()
+        });
         // Thumbnail and system icon cache is shared app-wide; repaint when new images load.
         let media = MediaStore::global(&services, cx);
         let settings = SettingsStore::global(cx);
@@ -1044,6 +1055,7 @@ impl Explorer {
             cursor: None,
             scroll_to_cursor: None,
             scroll: UniformListScrollHandle::new(),
+            wheel_scroll: Default::default(),
             list_focus,
             path_input,
             editing_path: false,
@@ -1051,6 +1063,7 @@ impl Explorer {
             row_pressed: false,
             list_bounds: marquee::ListBounds::default(),
             path_popup: None,
+            path_popup_dismissed: None,
             suggest: path_bar::Suggest::default(),
             path_bounds: path_bar::PathBounds::default(),
             path_slot: path_bar::SlotWidth::default(),
@@ -1063,6 +1076,7 @@ impl Explorer {
             content_filter: None,
             filter_menu: None,
             menu_cursor: 0,
+            menu_keys: false,
             panel_focus: cx.focus_handle(),
             panel_cursor: scope::PanelItem::Scope(scope::Scope::Here),
             panel_geometry: std::rc::Rc::default(),
@@ -1080,6 +1094,7 @@ impl Explorer {
             global_watch: None,
             scope_strip_open: false,
             search_scroll: UniformListScrollHandle::new(),
+            search_wheel_scroll: Default::default(),
             typeahead: TypeAhead::default(),
             // The grid scroll benchmark starts in large icons.
             view_mode: if grid_bench {
@@ -1087,7 +1102,7 @@ impl Explorer {
             } else {
                 defaults.1
             },
-            icon_size: IconSize::default(),
+            icon_size: settings.read(cx).settings.icon_grid_size.unwrap_or_default(),
             recenter_grid: false,
             zoom_accum: 0.,
             view_options_open: false,
@@ -1108,6 +1123,8 @@ impl Explorer {
             ops_running: 0,
             op_progress: None,
             ops_open: false,
+            ops_scroll: Default::default(),
+            ops_wheel: Default::default(),
             notice: None,
             notice_timer: None,
             notice_shown: None,
@@ -1159,8 +1176,12 @@ impl Explorer {
             preview_scroll: gpui::ScrollHandle::new(),
             ring: std::rc::Rc::default(),
             preview_scrollbar: crate::scrollbar::ScrollbarDrag::default(),
+            preview_hscrollbar: crate::scrollbar::ScrollbarDrag::default(),
             look_scroll: gpui::ScrollHandle::new(),
+            look_sheet_tabs_scroll: gpui::ScrollHandle::new(),
+            look_sheet_tabs_wheel: Default::default(),
             look_scrollbar: crate::scrollbar::ScrollbarDrag::default(),
+            look_hscrollbar: crate::scrollbar::ScrollbarDrag::default(),
             error_action: None,
             showing_cached: false,
             retry_token: 0,
@@ -1262,7 +1283,7 @@ impl Explorer {
             Some(p) => crate::place_names::shown_name(&self.place_names, p)
                 .unwrap_or_else(|| tab_title_for(p))
                 .into(),
-            None => "Arke".into(),
+            None => "Gho".into(),
         }
     }
 
@@ -1392,6 +1413,8 @@ impl Explorer {
         select: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
+        self.wheel_scroll.cancel();
+        self.search_wheel_scroll.cancel();
         // A network location was opened, so the NAS is awake and global search can refresh its
         // index.
         crate::global_search::GlobalSearch::wake(&path, cx);
@@ -1460,7 +1483,7 @@ impl Explorer {
             ErrorAction::Retry(path) => self.retry(path, cx),
             ErrorAction::RetryOp(op) => self.retry_op(*op, cx),
             ErrorAction::Login(path) => {
-                // Arke's own dialog (opened by Workspace) asks for credentials and reopens this tab
+                // Gho's own dialog (opened by Workspace) asks for credentials and reopens this tab
                 // on success.
                 // Keep the message and button so they can be used again after a cancel or failure.
                 let _ = window;
@@ -1538,7 +1561,7 @@ impl Explorer {
         .detach();
     }
 
-    /// On returning to Arke, recheck network folders since SMB change notifications are sometimes
+    /// On returning to Gho, recheck network folders since SMB change notifications are sometimes
     /// missed. No-op for local folders.
     pub(crate) fn recheck_network(&self) {
         self.dir_service.recheck();
@@ -1553,7 +1576,7 @@ impl Explorer {
             || self.cloud.detected(path)
     }
 
-    /// Refreshes sidebar disk capacity (after delete or copy, on returning to Arke, after emptying
+    /// Refreshes sidebar disk capacity (after delete or copy, on returning to Gho, after emptying
     /// the
     /// recycle bin). Only drives with capacity bars (local fixed and removable); never network
     /// drives.
@@ -1875,8 +1898,8 @@ impl Explorer {
                 cx.notify();
             }
             AppEvent::ExtractProgress(p) => self.handle_extract_progress(p, cx),
-            AppEvent::FolderSize { dir, name, bytes } => {
-                self.handle_folder_size(&dir, name, bytes, cx);
+            AppEvent::FolderSize { generation, name, bytes } => {
+                self.handle_folder_size(generation, name, bytes, cx);
             }
             AppEvent::CompressDone { result, name, dest } => {
                 self.handle_compress_done(result, name, dest, cx);
@@ -2104,6 +2127,10 @@ impl Explorer {
                 path: path.clone(),
                 reason: error,
             });
+        } else if kind == FailKind::Offline {
+            // The reason names the server already; with the path in front as well, the toast
+            // runs past its four lines and gets cut off.
+            self.error = Some(error);
         } else {
             self.error =
                 Some(t!("error.open_failed", name = short_path(&path), error = error).into_owned());
@@ -2620,6 +2647,7 @@ impl Explorer {
             self.search_root = Some(key);
             self.search_gone.clear();
         }
+        self.search_wheel_scroll.cancel();
         self.search_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.search_cursor = None;
     }
@@ -2832,6 +2860,7 @@ impl Explorer {
 
     /// Scrolls to item `ix` (converted to a row in grid view).
     pub(super) fn scroll_to_index(&self, ix: usize, strategy: ScrollStrategy) {
+        self.wheel_scroll.cancel();
         let row = if self.grid_active() {
             // Grouped grid scrolls by slot.
             self.grid_groups()
@@ -2858,6 +2887,7 @@ impl Explorer {
         if self.view_mode == mode {
             return;
         }
+        self.wheel_scroll.cancel();
         self.view_mode = mode;
         self.recenter_grid |= mode == ViewMode::Icons;
         if mode != ViewMode::Details {
@@ -2938,6 +2968,9 @@ impl Explorer {
             }
         }
         self.density = settings.density;
+        if let Some(size) = settings.icon_grid_size {
+            self.set_icon_size(size);
+        }
         if settings.preview_pane && !self.preview_pane {
             self.preview_cue.fire();
         }
@@ -3219,7 +3252,7 @@ impl Explorer {
 
     /// Opens with the default app, in this view's sort order (Photos steps through the folder in
     /// it). ShellExecuteExW loads third-party shell extensions, so it runs on a dedicated STA
-    /// thread. Shortcuts (`.lnk`) to folders open in Arke instead of Explorer.
+    /// thread. Shortcuts (`.lnk`) to folders open in Gho instead of Explorer.
     fn open_file(&self, path: PathBuf, cx: &mut App) {
         // Opened files rank first among same-name results in "This PC" search.
         crate::search_history::SearchHistory::record(&path, false, cx);
@@ -3255,7 +3288,7 @@ impl Explorer {
         self.rename_wait = None;
         self.rename_press = None;
         // Explorer's slow second click: the item was already the only selection, the list
-        // already had focus (the click isn't the one bringing Arke or the list back), and the
+        // already had focus (the click isn't the one bringing Gho or the list back), and the
         // press is on the name.
         if on_name
             && list_was_focused
@@ -3628,7 +3661,7 @@ media_loaded: {}",
 
     fn bench_header(&self) -> String {
         let ms = |d: Option<Duration>| d.map_or(-1.0, |d| d.as_secs_f64() * 1e3);
-        // Wall clock (Unix ms) so external scripts can compare Arke and other file managers on the
+        // Wall clock (Unix ms) so external scripts can compare Gho and other file managers on the
         // same scale.
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

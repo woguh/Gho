@@ -38,8 +38,6 @@ const TYPE_ICON_PREFIX: &str = "*.";
 const CACHE_BUDGET: usize = 16 * 1024 * 1024;
 /// Compressed thumbnails in memory: 5–15 KB each, so several thousand.
 const COMPRESSED_BUDGET: usize = 48 * 1024 * 1024;
-/// The disk cache folder's cap (`%LOCALAPPDATA%\Arke\thumbs`): tens of thousands of thumbnails.
-const DISK_CAP: u64 = 256 * 1024 * 1024;
 /// Time per frame for decoding compressed thumbnails on the UI thread (the rest go to the loader).
 const SYNC_DECODE: Duration = Duration::from_millis(3);
 
@@ -48,15 +46,15 @@ const SYNC_DECODE: Duration = Duration::from_millis(3);
 pub(crate) static THUMBNAIL_LOADS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Compressed thumbnails in memory and on disk, for every window. Tests keep them in memory only.
-pub(crate) fn thumb_cache() -> &'static ThumbCache {
+/// Compressed thumbnails shared in memory by every window.
+fn thumb_cache() -> &'static ThumbCache {
     static CACHE: OnceLock<ThumbCache> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        let dir = std::env::var_os("LOCALAPPDATA")
-            .filter(|_| !cfg!(test))
-            .map(|d| PathBuf::from(d).join("Arke").join("thumbs"));
-        ThumbCache::new(COMPRESSED_BUDGET, dir.map(|d| (d, DISK_CAP)))
-    })
+    CACHE.get_or_init(|| ThumbCache::new(COMPRESSED_BUDGET, None))
+}
+
+#[cfg(test)]
+pub(crate) fn thumbnail_cache_memory_bytes() -> usize {
+    thumb_cache().memory_bytes()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -343,7 +341,6 @@ impl MediaStore {
                 let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb));
             })
         };
-        thumb_cache().count_in_background();
         let task = cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv_async().await {
                 if this.update(cx, |this, cx| this.handle(event, cx)).is_err() {

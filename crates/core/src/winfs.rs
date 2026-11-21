@@ -602,7 +602,7 @@ mod tests {
     /// is an error.
     #[test]
     fn listing_matches_std() {
-        let dir = std::env::temp_dir().join(format!("arke-winfs-list-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-winfs-list-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::create_dir(dir.join("empty")).unwrap();

@@ -1,4 +1,4 @@
-//! Arke's own Properties window (Alt+Enter, "Properties" in the menus).
+//! Gho's own Properties window (Alt+Enter, "Properties" in the menus).
 //!
 //! One scrolling page in a window of its own (several can be open), built like the main window:
 //! the same material and title bar, cards like the settings page. From the top: what the item is
@@ -182,6 +182,8 @@ enum Msg {
 pub(crate) struct Properties {
     services: Services,
     focus: FocusHandle,
+    scroll: gpui::ScrollHandle,
+    wheel: crate::wheel_scroll::WheelScroll,
     /// The items asked about, with whether each is a folder.
     targets: Vec<(PathBuf, bool)>,
     loaded: Option<Loaded>,
@@ -243,11 +245,7 @@ pub(crate) fn open(
             }),
             focus: true,
             window_min_size: Some(size(px(sc(MIN_WIDTH)), px(sc(MIN_HEIGHT)))),
-            window_background: if theme::mica() {
-                gpui::WindowBackgroundAppearance::MicaBackdrop
-            } else {
-                gpui::WindowBackgroundAppearance::Opaque
-            },
+            window_background: theme::window_background(),
             ..Default::default()
         },
         move |window, cx| cx.new(|cx| Properties::new(services, targets, window, cx)),
@@ -339,7 +337,7 @@ impl Properties {
             _ => String::new(),
         };
         let name_input = cx.new(|cx| {
-            let mut input = TextInput::new("", cx);
+            let mut input = TextInput::new("", cx).with_blinking_caret();
             input.set_text(name.clone(), cx);
             input
         });
@@ -376,6 +374,8 @@ impl Properties {
         let this = Self {
             services,
             focus,
+            scroll: Default::default(),
+            wheel: Default::default(),
             targets,
             loaded: None,
             name_input,
@@ -730,7 +730,7 @@ impl Properties {
         });
     }
 
-    /// Shows `path` in Arke: its folder in the window used last, with the item selected.
+    /// Shows `path` in Gho: its folder in the window used last, with the item selected.
     pub(crate) fn reveal(path: &Path, cx: &mut Context<Self>) {
         let (folder, select) = match (path.parent(), path.file_name()) {
             (Some(parent), Some(name)) => (
@@ -742,7 +742,7 @@ impl Properties {
         cx.defer(move |cx| show_in_arke(folder, select, false, cx));
     }
 
-    /// "Open": a file with its program, a folder or drive in Arke.
+    /// "Open": a file with its program, a folder or drive in Gho.
     pub(crate) fn open_item(&self, cx: &mut Context<Self>) {
         let Some(row) = self.single() else {
             return;
@@ -1066,7 +1066,7 @@ impl Properties {
             if let Some(text) = time(row.entry.created) {
                 out.push(InfoRow::time("props-created", t!("col.created"), text));
             }
-            if let Some(text) = time(row.entry.modified) {
+            if let Some(text) = row.entry.modified.map(|stamp| shell.format_time(stamp)) {
                 out.push(InfoRow::time("props-modified", t!("col.modified"), text));
             }
             if let Some(text) = time(loaded.details.accessed) {
@@ -1230,7 +1230,7 @@ struct InfoRow {
     id: &'static str,
     label: String,
     value: String,
-    /// Clicking the value shows this in Arke.
+    /// Clicking the value shows this in Gho.
     link: Option<PathBuf>,
     /// A "Stop" link follows while it is still being counted.
     stoppable: bool,
@@ -1270,7 +1270,7 @@ impl InfoRow {
     }
 }
 
-/// Brings Arke's window used last to the front on `folder`, with `select` selected; `new_tab`
+/// Brings Gho's window used last to the front on `folder`, with `select` selected; `new_tab`
 /// opens it in a tab of its own.
 fn show_in_arke(folder: PathBuf, select: Vec<Arc<str>>, new_tab: bool, cx: &mut App) {
     let last = cx
@@ -2653,14 +2653,16 @@ impl Render for Properties {
                     .rounded(theme::r_12())
                     .bg(theme::paper())
                     .overflow_hidden()
-                    .child(
+                    .child(self.wheel.attach(
                         div()
                             .id("props-scroll")
                             .size_full()
                             .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
                             .p(theme::s_16())
                             .child(body),
-                    ),
+                        self.scroll.clone(),
+                    )),
             )
             .child(self.footer(cx))
     }

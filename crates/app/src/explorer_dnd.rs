@@ -220,7 +220,7 @@ impl DragPreview {
 
     /// Other programs need files on disk: remote items are downloaded first (up to
     /// [`DRAG_STAGE_MAX`]), and the drag can leave the window once their copies are ready.
-    /// Drops inside Arke don't wait for this; they transfer from the server directly.
+    /// Drops inside Gho don't wait for this; they transfer from the server directly.
     fn stage_remote(paths: Vec<PathBuf>, id: u64, services: &super::Services, cx: &mut App) {
         let (tx, rx) = flume::bounded(1);
         let remotes = Arc::clone(&services.remotes);
@@ -567,6 +567,15 @@ fn end_right_drag(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Ends the drag without a drop (Esc, or Windows' drag ended it), with what a right drag left:
+/// a [`RightDrag`] left behind would make the next left drag ask instead of moving.
+pub(crate) fn stop_drag(window: &mut Window, cx: &mut App) {
+    if cx.has_global::<RightDrag>() {
+        cx.remove_global::<RightDrag>();
+    }
+    cx.stop_active_drag(window);
+}
+
 impl Explorer {
     /// Right button pressed on an item: remember it; the menu opens on release, or it becomes a
     /// drag once the mouse moves.
@@ -630,9 +639,19 @@ impl Explorer {
                 }),
                 cx,
             );
-            // The item didn't start a drag (it is being renamed, say): nothing to drop.
+            // The item didn't start a drag (it is being renamed, say): nothing to drop, and the
+            // replayed left press must not stay armed for a later click or drag.
             if !cx.has_active_drag() && cx.has_global::<RightDrag>() {
                 cx.remove_global::<RightDrag>();
+                crate::press_guard::cancel_press(MouseButton::Left, window, cx);
+                let _ = window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: to,
+                        pressed_button: Some(MouseButton::Right),
+                        modifiers,
+                    }),
+                    cx,
+                );
             }
             window.refresh();
         });
@@ -677,6 +696,14 @@ impl Explorer {
                             window.defer(cx, end_right_drag);
                             return;
                         }
+                        if crate::press_guard::is_cancel(e) {
+                            // The real release went elsewhere: no menu.
+                            let _ = on_up.update(cx, |this, cx| {
+                                this.right_press = None;
+                                cx.notify();
+                            });
+                            return;
+                        }
                         let _ = on_up.update(cx, |this, cx| {
                             this.right_press_released(e.position, window, cx);
                         });
@@ -709,7 +736,7 @@ pub(crate) fn drop_external_into(
         target.update(cx, |e, cx| e.open_drop_menu(paths, dest, at, window, cx));
         return;
     }
-    // Held files are Arke's own copies: moved from where they are held.
+    // Held files are Gho's own copies: moved from where they are held.
     let is_move = held || drop_is_move(window.modifiers(), &paths, &dest);
     target.update(cx, |e, cx| e.transfer_paths(paths, dest, is_move, cx));
 }

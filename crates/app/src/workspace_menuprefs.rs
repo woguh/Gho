@@ -1,4 +1,4 @@
-//! Settings > Context menu: Arke's own menu entries can be turned off one by one, with a live
+//! Settings > Context menu: Gho's own menu entries can be turned off one by one, with a live
 //! preview of the folder context menu on the right.
 //!
 //! Core entries (open, cut, copy, rename, delete, paste, new) cannot be hidden.
@@ -112,13 +112,6 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         icon: Icon::Cloud,
         label: "menupref.cloud",
         note: Some("menupref.cloud_note"),
-    },
-    MenuPref {
-        key: "shelf",
-        switch_id: "menu-pref-shelf",
-        icon: Icon::Shelf,
-        label: "menu.add_to_shelf",
-        note: None,
     },
     MenuPref {
         key: "copy_path",

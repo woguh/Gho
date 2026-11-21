@@ -8,9 +8,9 @@
 //! portable, Scoop, Microsoft Store) as long as QuickLook is running. The path is the last field:
 //! QuickLook 3.x takes everything after the first `|` as the path, 4.x reads options from a third
 //! field, so no trailing `|` is sent (Windows paths can't contain one). QuickLook runs in its own
-//! process; nothing of it is loaded into Arke.
+//! process; nothing of it is loaded into Gho.
 //!
-//! When the pipe isn't there (QuickLook isn't running), Arke starts `QuickLook.exe "<path>"`
+//! When the pipe isn't there (QuickLook isn't running), Gho starts `QuickLook.exe "<path>"`
 //! instead, if it found the exe: that starts QuickLook, which then shows the path. The exe is looked
 //! for, most likely first:
 //! - in the default install folders: `%LOCALAPPDATA%\Programs\QuickLook` (the MSI is per user,
@@ -23,10 +23,10 @@
 //!   startup". Only a target named `QuickLook.exe` that exists counts.
 //!
 //! Settings offers the option when either is found. The pipe is checked at startup, whenever an
-//! Arke window is activated or Settings opens (no polling), and on each hand-off, so a QuickLook
-//! started or quit after Arke is noticed. The check only waits on the pipe's name (`WaitNamedPipeW`,
+//! Gho window is activated or Settings opens (no polling), and on each hand-off, so a QuickLook
+//! started or quit after Gho is noticed. The check only waits on the pipe's name (`WaitNamedPipeW`,
 //! 1 ms at most) and never connects, so QuickLook sees nothing. The exe is searched for on the same
-//! occasions while it isn't found (at most every [`SEARCH_EVERY`]; a resident Arke can outlive a
+//! occasions while it isn't found (at most every [`SEARCH_EVERY`]; a resident Gho can outlive a
 //! QuickLook install), and checked again if it disappears.
 
 use std::ffi::OsString;
@@ -352,7 +352,7 @@ mod tests {
     fn test_pipe() -> String {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         format!(
-            r"\\.\pipe\arke-test-quicklook-{}-{}",
+            r"\\.\pipe\gho-test-quicklook-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         )
@@ -583,7 +583,7 @@ mod tests {
     impl Sandbox {
         fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir()
-                .join(format!("arke-test-quicklook-{tag}-{}", std::process::id()));
+                .join(format!("gho-test-quicklook-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("sandbox");
             Self(dir)

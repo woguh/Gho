@@ -1,7 +1,7 @@
-//! Installs and removes the service. Needs admin; Arke launches it through a UAC prompt.
+//! Installs and removes the service. Needs admin; Gho launches it through a UAC prompt.
 //!
 //! Safeguards:
-//! - The binary is copied to `%ProgramFiles%\Arke` (admin-writable only) and the service points
+//! - The binary is copied to `%ProgramFiles%\Gho` (admin-writable only) and the service points
 //!   at that copy. A SYSTEM service running from a user-writable path could be swapped out for
 //!   privilege escalation.
 //! - Demand start only (not at boot); it exits on its own when idle.
@@ -34,10 +34,10 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitFo
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
 use windows::core::{PCWSTR, PWSTR};
 
-const DISPLAY_NAME: &str = "Arke Index";
-const DESCRIPTION: &str = "Lets Arke see file changes on NTFS drives instantly, including \
-    changes made while Arke was closed (reads the change journal; never reads file contents). \
-    Installed only when you choose it in Arke; remove it there.";
+const DISPLAY_NAME: &str = "Gho Index";
+const DESCRIPTION: &str = "Lets Gho see file changes on NTFS drives instantly, including \
+    changes made while Gho was closed (reads the change journal; never reads file contents). \
+    Installed only when you choose it in Gho; remove it there.";
 
 struct Handle(SC_HANDLE);
 
@@ -180,7 +180,7 @@ pub(crate) enum InstallError {
     },
 }
 
-/// `%ProgramFiles%\Arke\arke-indexd.exe`. The location comes from the system, not environment
+/// `%ProgramFiles%\Gho\gho-indexd.exe`. The location comes from the system, not environment
 /// variables: users can change those and point a SYSTEM service at their own folder.
 pub(crate) fn install_path() -> Option<PathBuf> {
     // SAFETY: the string is allocated by the system and freed with CoTaskMemFree below.
@@ -190,7 +190,7 @@ pub(crate) fn install_path() -> Option<PathBuf> {
     let dir = unsafe { raw.to_string() }.ok();
     // SAFETY: raw was allocated by SHGetKnownFolderPath.
     unsafe { CoTaskMemFree(Some(raw.0.cast())) };
-    Some(PathBuf::from(dir?).join("Arke").join("arke-indexd.exe"))
+    Some(PathBuf::from(dir?).join("Gho").join("gho-indexd.exe"))
 }
 
 fn manager(access: u32) -> Result<Handle, InstallError> {
@@ -338,7 +338,7 @@ pub(crate) fn parse_allowed(command: &str) -> Vec<String> {
 }
 
 pub(crate) fn command_line(exe: &Path, allowed: &[String]) -> String {
-    // Single exe: `"...\arke-indexd.exe" --indexd run ...` (that file is a copy of arke.exe).
+    // Single exe: `"...\gho-indexd.exe" --indexd run ...` (that file is a copy of gho.exe).
     let mut cmd = match crate::cli::prefix() {
         Some(prefix) => format!("\"{}\" {prefix} run", exe.display()),
         None => format!("\"{}\" run", exe.display()),
@@ -537,9 +537,9 @@ mod tests {
     #[test]
     fn a_file_in_use_for_a_moment_is_still_replaced() {
         use std::os::windows::fs::OpenOptionsExt;
-        let dir = std::env::temp_dir().join(format!("arke-install-in-use-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-install-in-use-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("arke-indexd.exe");
+        let target = dir.join("gho-indexd.exe");
         let source = dir.join("new.exe");
         std::fs::write(&target, b"old").unwrap();
         std::fs::write(&source, b"new").unwrap();
@@ -570,11 +570,11 @@ mod tests {
 
     #[test]
     fn command_line_round_trips_the_allowed_users() {
-        let exe = Path::new(r"C:\Program Files\Arke\arke-indexd.exe");
+        let exe = Path::new(r"C:\Program Files\Gho\gho-indexd.exe");
         let cmd = command_line(exe, &[ME.into(), YOU.into()]);
         assert_eq!(
             cmd,
-            format!(r#""C:\Program Files\Arke\arke-indexd.exe" run --allow {ME} --allow {YOU}"#)
+            format!(r#""C:\Program Files\Gho\gho-indexd.exe" run --allow {ME} --allow {YOU}"#)
         );
         assert_eq!(parse_allowed(&cmd), [ME, YOU]);
         assert_eq!(
@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn installs_under_program_files() {
         let p = install_path().unwrap();
-        assert!(p.ends_with(r"Arke\arke-indexd.exe"));
+        assert!(p.ends_with(r"Gho\gho-indexd.exe"));
         assert!(p.starts_with(std::env::var("ProgramFiles").unwrap()));
     }
 }

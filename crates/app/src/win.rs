@@ -282,16 +282,16 @@ fn start_menu_programs(appdata: &std::path::Path) -> PathBuf {
         .join("Programs")
 }
 
-/// Path of Arke's shortcut in the Startup folder ("Start when I sign in to Windows").
+/// Path of Gho's shortcut in the Startup folder ("Start when I sign in to Windows").
 pub(crate) fn autostart_shortcut(appdata: &std::path::Path) -> PathBuf {
     start_menu_programs(appdata)
         .join("Startup")
-        .join("Arke.lnk")
+        .join("Gho.lnk")
 }
 
-/// Path of Arke's Start menu shortcut.
+/// Path of Gho's Start menu shortcut.
 pub(crate) fn start_menu_shortcut(appdata: &std::path::Path) -> PathBuf {
-    start_menu_programs(appdata).join("Arke.lnk")
+    start_menu_programs(appdata).join("Gho.lnk")
 }
 
 fn appdata() -> Result<PathBuf, ShellError> {
@@ -388,13 +388,12 @@ pub(crate) fn system_accent() -> Option<u32> {
     Some(color & 0x00ff_ffff)
 }
 
-/// Sets a dark or light window frame (title bar, Mica). Needed when the app theme differs from
-/// the system's, otherwise Mica keeps the system color and looks washed out. Per window only.
+/// Match the native window frame to the app's light or dark theme.
 pub(crate) fn set_dark_frame(hwnd: isize, dark: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     let value = windows::core::BOOL::from(dark);
-    // SAFETY: hwnd is Arke's own live window; value is valid and correctly sized for the call.
+    // SAFETY: hwnd is Gho's own live window; value is valid and correctly sized for the call.
     let _ = unsafe {
         DwmSetWindowAttribute(
             HWND(hwnd as *mut _),
@@ -420,8 +419,8 @@ pub(crate) fn windows_version() -> Option<(u32, u32, u32)> {
         .then_some((info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber))
 }
 
-/// Mica needs Windows 11 (build 22000+). RtlGetVersion ignores the compatibility manifest.
-pub(crate) fn supports_mica() -> bool {
+/// Windows 11 (build 22000+). RtlGetVersion ignores the compatibility manifest.
+pub(crate) fn is_windows_11() -> bool {
     use windows::Wdk::System::SystemServices::RtlGetVersion;
     use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
     let mut info = OSVERSIONINFOW {
@@ -433,17 +432,17 @@ pub(crate) fn supports_mica() -> bool {
     status.is_ok() && info.dwMajorVersion >= 10 && info.dwBuildNumber >= 22000
 }
 
-/// UI language: `ARKE_LANG` wins, otherwise the user locale. Traditional Chinese locales
+/// UI language: `GHO_LANG` wins, otherwise the user locale. Traditional Chinese locales
 /// (TW, HK, MO, Hant) map to zh-TW, other Chinese ones (CN, SG, Hans, plain zh) to zh-CN,
 /// everything else to English.
 pub(crate) fn ui_locale() -> String {
-    if let Ok(lang) = std::env::var("ARKE_LANG") {
+    if let Ok(lang) = std::env::var("GHO_LANG") {
         return lang;
     }
     system_locale().to_owned()
 }
 
-/// UI language Windows itself is set to (`zh-TW`, `zh-CN` or `en`), ignoring `ARKE_LANG` and the
+/// UI language Windows itself is set to (`zh-TW`, `zh-CN` or `en`), ignoring `GHO_LANG` and the
 /// Language setting. Decides which Chinese font English UI text falls back to.
 pub(crate) fn system_locale() -> &'static str {
     let mut buf = [0u16; 85];
@@ -755,17 +754,9 @@ impl Shell for WinShell {
     }
 
     fn format_time_short(&self, time: SystemTime) -> String {
-        let (Some(then), Some(now)) = (local_time(time), local_time(SystemTime::now())) else {
-            return String::new();
-        };
-        let clock = format!("{:02}:{:02}", then.wHour, then.wMinute);
-        let (m, d) = (then.wMonth.to_string(), then.wDay.to_string());
-        match day_number(&now) - day_number(&then) {
-            0 => t!("time.today", time = clock).into_owned(),
-            1 => t!("time.yesterday", time = clock).into_owned(),
-            _ if then.wYear == now.wYear => t!("time.this_year", month = m, day = d).into_owned(),
-            _ => t!("time.date", year = then.wYear, month = m, day = d).into_owned(),
-        }
+        local_time(time).map_or_else(String::new, |local| {
+            format!("{:02}/{:02}/{:04}", local.wMonth, local.wDay, local.wYear)
+        })
     }
 
     fn file_op(&self, op: &FileOp, owner: Option<isize>) -> Result<OpOutcome, ShellError> {
@@ -952,6 +943,13 @@ impl Shell for WinShell {
         win_fileops::clipboard_files()
     }
 
+    fn clipboard_virtual_files(
+        &self,
+    ) -> Result<Option<crate::win_virtual_drop::VirtualDrop>, ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        crate::win_virtual_drop::clipboard_virtual_files()
+    }
+
     fn clear_clipboard_if(&self, seq: u32) {
         debug_assert!(!arke_core::fs::is_ui_thread());
         win_fileops::clear_clipboard_if(seq);
@@ -1121,13 +1119,19 @@ impl Shell for WinShell {
         // SAFETY: initializes STA on this dedicated background thread; ShellExecuteEx needs COM.
         let com =
             unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-        let result = open_as(path, owner).or_else(|e| {
-            log::warn!(
-                "openas failed for {}, falling back to SHOpenWithDialog: {e:?}",
-                path.display()
-            );
+        // Windows 10 treats the Unknown class's openas as a file nobody can open and shows its old
+        // "No program is associated" dialog instead (#239): it gets SHOpenWithDialog, as up to 0.6.
+        let result = if is_windows_11() {
+            open_as(path, owner).or_else(|e| {
+                log::warn!(
+                    "openas failed for {}, falling back to SHOpenWithDialog: {e:?}",
+                    path.display()
+                );
+                open_with_dialog(path, owner)
+            })
+        } else {
             open_with_dialog(path, owner)
-        });
+        };
         if com.is_ok() {
             // SAFETY: pairs with the successful CoInitializeEx above.
             unsafe { CoUninitialize() };
@@ -1137,7 +1141,7 @@ impl Shell for WinShell {
 
     fn open_terminal(&self, dir: &Path) -> Result<(), ShellError> {
         use std::os::windows::process::CommandExt;
-        // Console programs get their own window (debug builds of Arke have a console).
+        // Console programs get their own window (debug builds of Gho have a console).
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
@@ -1429,7 +1433,7 @@ impl Shell for WinShell {
 
     fn reveal_in_explorer(&self, path: &Path, select: bool) -> Result<(), ShellError> {
         debug_assert!(!arke_core::fs::is_ui_thread());
-        // This Explorer window is wanted; "Open folders in Arke" must leave it alone.
+        // This Explorer window is wanted; "Open folders in Gho" must leave it alone.
         crate::win_takeover::note_reveal(path, select);
         let quoted = format!("\"{}\"", path.display());
         let params = if select {
@@ -1572,28 +1576,19 @@ fn utc_offset(now: SystemTime) -> Option<i64> {
 
 fn format_local_time(time: SystemTime) -> Option<String> {
     let local = local_time(time)?;
+    let hour = (local.wHour + 11) % 12 + 1;
+    let period = if local.wHour < 12 { "am" } else { "pm" };
     Some(format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
+        "{:02}/{:02}/{:04} {hour}:{:02}{period}",
+        local.wMonth, local.wDay, local.wYear, local.wMinute
     ))
 }
 
-/// Day number of a local date (proleptic Gregorian, arbitrary epoch; only for differences).
-fn day_number(t: &SYSTEMTIME) -> i64 {
-    // Howard Hinnant's days_from_civil.
-    let (y, m, d) = (i64::from(t.wYear), i64::from(t.wMonth), i64::from(t.wDay));
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe
-}
-
 fn local_time(time: SystemTime) -> Option<SYSTEMTIME> {
-    let since_unix = time.duration_since(UNIX_EPOCH).ok()?;
-    let ticks = EPOCH_DIFF_100NS + (since_unix.as_nanos() / 100) as u64;
+    let ticks = match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => EPOCH_DIFF_100NS.checked_add(u64::try_from(duration.as_nanos() / 100).ok()?)?,
+        Err(error) => EPOCH_DIFF_100NS.checked_sub(u64::try_from(error.duration().as_nanos() / 100).ok()?)?,
+    };
     let ft = FILETIME {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
@@ -1613,13 +1608,13 @@ fn local_time(time: SystemTime) -> Option<SYSTEMTIME> {
 pub(crate) fn restore_window(hwnd: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
-    // SAFETY: hwnd is Arke's own live window.
+    // SAFETY: hwnd is Gho's own live window.
     let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut _), SW_RESTORE) };
 }
 
-/// Starts `explorer.exe` with `target` (a path or `shell:::{CLSID}`) for something Arke can't show.
+/// Starts `explorer.exe` with `target` (a path or `shell:::{CLSID}`) for something Gho can't show.
 /// Launching explorer.exe directly never goes through the folder verb, so nothing loops. Runs
-/// before any other initialization (the folder handler path of `arke.exe`).
+/// before any other initialization (the folder handler path of `gho.exe`).
 pub(crate) fn open_in_explorer(target: &str) -> bool {
     use windows::Win32::UI::Shell::SEE_MASK_FLAG_NO_UI;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -1640,7 +1635,7 @@ pub(crate) fn open_in_explorer(target: &str) -> bool {
     unsafe { ShellExecuteExW(&raw mut info) }.is_ok()
 }
 
-/// Brings Arke's window to the foreground when another program owns it, without synthesized key
+/// Brings Gho's window to the foreground when another program owns it, without synthesized key
 /// presses or hooks: a short-lived thread briefly shares input state with the thread that holds the
 /// foreground (and `also`, e.g. the File Explorer window just replaced), which makes
 /// `SetForegroundWindow` allowed. It runs on its own thread because activating the window sends
@@ -1657,7 +1652,7 @@ pub(crate) fn bring_to_front(hwnd: isize, also: Option<u32>) {
     }
 }
 
-/// Moves Arke's window `hwnd` so its content is at `bounds`, in the logical pixels gpui gives
+/// Moves Gho's window `hwnd` so its content is at `bounds`, in the logical pixels gpui gives
 /// windows on the monitor `monitor` (whose bounds in those pixels are `screen`). Neither activates
 /// it nor changes which window is in front.
 pub(crate) fn move_window(
@@ -1677,7 +1672,7 @@ pub(crate) fn move_window(
         ..Default::default()
     };
     let (mut frame, mut client) = (RECT::default(), RECT::default());
-    // SAFETY: plain Win32 calls on Arke's own window and a monitor handle gpui got from Windows
+    // SAFETY: plain Win32 calls on Gho's own window and a monitor handle gpui got from Windows
     // (a monitor unplugged since fails harmlessly); every pointer is to a local.
     unsafe {
         if !GetMonitorInfoW(HMONITOR(monitor as *mut _), &raw mut info).as_bool()
@@ -1736,7 +1731,7 @@ fn raise(hwnd: isize, also: Option<u32>) -> bool {
         SetForegroundWindow, ShowWindowAsync,
     };
     let target = HWND(hwnd as *mut _);
-    // SAFETY: plain Win32 calls on Arke's own window and on thread ids that are only used for
+    // SAFETY: plain Win32 calls on Gho's own window and on thread ids that are only used for
     // AttachThreadInput (which fails harmlessly for a thread that is gone); every attach is
     // detached again below.
     unsafe {
@@ -1777,7 +1772,7 @@ mod tests {
     /// Real shortcuts in a temp folder: the target reads back, and a name clash gets a number.
     #[test]
     fn creates_shortcuts_that_point_back() {
-        let dir = crate::win::long_temp_dir().join(format!("arke-lnk-{}", std::process::id()));
+        let dir = crate::win::long_temp_dir().join(format!("gho-lnk-{}", std::process::id()));
         // Non-ASCII name: the target must read back intact through the shell link API.
         let target = dir.join("報告.txt");
         let dest = dir.join("dest");
@@ -1814,7 +1809,11 @@ mod tests {
     fn formats_time() {
         let t = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let s = WinShell.format_time(t);
-        assert!(s.starts_with("2023-11-1"), "{s}");
+        let date = WinShell.format_time_short(t);
+        assert!(date.starts_with("11/1") && date.ends_with("/2023"), "{date}");
+        assert_eq!(date.len(), 10);
+        assert!(s.starts_with(&date), "{s}");
+        assert!(s.ends_with("am") || s.ends_with("pm"), "{s}");
     }
 
     #[test]
@@ -1828,7 +1827,7 @@ mod tests {
 /// Explorer's "Choose another app" for one file: the `openas` verb Windows registers on the
 /// `Unknown` class (`OpenWith.exe "%1"`, a COM local server). This dialog has "Always", and
 /// Windows itself saves that choice. `SHOpenWithDialog` ignores the registration flags since
-/// Windows 10 and only offers "Just once". Nothing third-party loads into Arke.
+/// Windows 10 and only offers "Just once". Nothing third-party loads into Gho.
 fn open_as(
     path: &Path,
     owner: Option<windows::Win32::Foundation::HWND>,
@@ -1849,7 +1848,7 @@ fn open_as(
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // SAFETY: the string pointers in info are valid for the call; owner is Arke's own window.
+    // SAFETY: the string pointers in info are valid for the call; owner is Gho's own window.
     unsafe { ShellExecuteExW(&raw mut info) }
 }
 
@@ -1866,8 +1865,8 @@ fn open_with_dialog(
         pcszClass: PCWSTR::null(),
         oaifInFlags: OAIF_EXEC,
     };
-    // SAFETY: info and file are valid for the call; owner is Arke's own window or none.
-    // The dialog is shown by OpenWith.exe, so no third-party extensions load into Arke.
+    // SAFETY: info and file are valid for the call; owner is Gho's own window or none.
+    // The dialog is shown by OpenWith.exe, so no third-party extensions load into Gho.
     match unsafe { SHOpenWithDialog(owner, &raw const info) } {
         Err(e) if e.code() == windows::Win32::Foundation::ERROR_CANCELLED.to_hresult() => Ok(()),
         other => other,
@@ -1881,7 +1880,7 @@ fn shell_execute(program: &str, args: &str, dir: &Path) -> Result<(), ShellError
     let directory = wide(dir.as_os_str());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        // No Windows error dialog for a missing program; Arke reports it itself.
+        // No Windows error dialog for a missing program; Gho reports it itself.
         fMask: SEE_MASK_NOASYNC | windows::Win32::UI::Shell::SEE_MASK_FLAG_NO_UI,
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(params.as_ptr()),

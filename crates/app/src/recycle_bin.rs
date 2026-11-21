@@ -1,8 +1,8 @@
-//! Recycle Bin (Arke's own page, opened from the sidebar in place of the pane).
+//! Recycle Bin (Gho's own page, opened from the sidebar in place of the pane).
 //!
 //! Lists the recycle bins of all drives: name, original location, deletion date, size. Restore or
 //! permanently delete the selection, restore all, or empty. Permanent delete always asks first
-//! (Arke's own dialog) and then runs as Arke's own operation, with no Windows dialogs: progress and
+//! (Gho's own dialog) and then runs as Gho's own operation, with no Windows dialogs: progress and
 //! Cancel in a toast, listed in the operation center, items that fail named in an error toast while
 //! the rest go. Name conflicts on restore are left to Windows. Listing, restore and delete run in
 //! the background.
@@ -14,19 +14,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
-    KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
-    Subscription, UniformListScrollHandle, Window, actions, anchored, deferred, div, point,
+    AnimationExt, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    KeyBinding, MouseButton, MouseDownEvent, ObjectFit, Pixels, Point, RenderImage, ScrollStrategy,
+    SharedString, Subscription, UniformListScrollHandle, Window, actions, anchored, deferred, div, img, point,
     prelude::*, px, svg, uniform_list,
 };
 use rust_i18n::t;
 
 use arke_core::filetype::{FileKind, kind_for_extension};
 use arke_core::format::{format_count, format_size};
+use arke_core::{Entry, EntryKind};
 
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::{Explorer, kind_icon, spawn_thread};
+use crate::explorer::{Explorer, Services, kind_icon, spawn_thread};
+use crate::media::{MediaKey, MediaStore};
 use crate::op_center::OpCenter;
 use crate::scrollbar::ScrollbarDrag;
 use crate::shell::{OpOutcome, OpProgress, RecycledItem, Shell, ShellError};
@@ -44,6 +46,8 @@ actions!(
         RecycleReload,
         RecycleUp,
         RecycleDown,
+        RecycleLeft,
+        RecycleRight,
         RecycleConfirm
     ]
 );
@@ -65,6 +69,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("f5", RecycleReload, Some(CONTEXT)),
         KeyBinding::new("up", RecycleUp, Some(CONTEXT)),
         KeyBinding::new("down", RecycleDown, Some(CONTEXT)),
+        KeyBinding::new("left", RecycleLeft, Some(CONTEXT)),
+        KeyBinding::new("right", RecycleRight, Some(CONTEXT)),
         KeyBinding::new("enter", RecycleConfirm, Some(CONTEXT)),
     ]);
 }
@@ -133,6 +139,7 @@ impl Ask {
 
 pub(crate) struct RecycleBin {
     shell: Arc<dyn Shell>,
+    media: Entity<MediaStore>,
     focus: FocusHandle,
     owner: Option<isize>,
     items: Vec<RecycledItem>,
@@ -143,7 +150,11 @@ pub(crate) struct RecycleBin {
     /// Last clicked row: anchor for Shift ranges and arrow keys
     cursor: Option<usize>,
     sort: (Column, bool),
+    large_icons: bool,
+    grid_columns: usize,
+    pane_width: Pixels,
     scroll: UniformListScrollHandle,
+    wheel: crate::wheel_scroll::WheelScroll,
     scrollbar_drag: ScrollbarDrag,
     ask: Option<Ask>,
     /// The open context menu: where it was opened, and the window it is drawn in (`popup.rs`).
@@ -155,7 +166,7 @@ pub(crate) struct RecycleBin {
     serial: u32,
     /// Redraws the progress toast as the operation center polls the job, and follows a restore or
     /// permanent delete starting and ending (also one started by an earlier page)
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 /// The restore or permanent delete running now, with its progress. Kept by the operation rather
@@ -175,9 +186,11 @@ impl Focusable for RecycleBin {
 }
 
 impl RecycleBin {
-    pub(crate) fn new(shell: Arc<dyn Shell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(services: &Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let media = MediaStore::global(services, cx);
+        let thumbnails = cx.observe(&media, |_, _, cx| cx.notify());
         let ops = cx.observe_global::<OpCenter>(|_: &mut Self, cx| {
             if Self::busy(cx).is_some() {
                 cx.notify();
@@ -191,7 +204,8 @@ impl RecycleBin {
             cx.notify();
         });
         let mut this = Self {
-            shell,
+            shell: Arc::clone(&services.shell),
+            media,
             focus,
             owner: Explorer::owner_from(window),
             items: Vec::new(),
@@ -201,14 +215,18 @@ impl RecycleBin {
             cursor: None,
             // Most recently deleted first: usually what you're looking for.
             sort: (Column::Deleted, false),
+            large_icons: crate::settings::SettingsStore::global(cx).read(cx).settings.recycle_large_icons,
+            grid_columns: 1,
+            pane_width: Pixels::ZERO,
             scroll: UniformListScrollHandle::new(),
+            wheel: Default::default(),
             scrollbar_drag: ScrollbarDrag::default(),
             ask: None,
             menu: None,
             notice: None,
             failure: None,
             serial: 0,
-            _subscriptions: [ops, running],
+            _subscriptions: [ops, running, thumbnails],
         };
         this.reload(cx);
         this
@@ -354,19 +372,47 @@ impl RecycleBin {
             .collect()
     }
 
-    fn move_cursor(&mut self, down: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_pane_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        if self.pane_width != width {
+            self.pane_width = width;
+            cx.notify();
+        }
+    }
+
+    fn set_large_icons(&mut self, large: bool, cx: &mut Context<Self>) {
+        self.wheel.cancel();
+        self.large_icons = large;
+        self.update_grid_columns();
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|settings| settings.recycle_large_icons = large, cx);
+        });
+        self.scroll.scroll_to_item(self.cursor.unwrap_or(0) / self.grid_columns, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn update_grid_columns(&mut self) {
+        self.grid_columns = if self.large_icons {
+            let width = self.pane_width - theme::s_32();
+            ((width / crate::explorer::IconSize::LARGE.tile().w).floor() as usize).max(1)
+        } else {
+            1
+        };
+    }
+
+    fn move_cursor(&mut self, forward: bool, step: usize, cx: &mut Context<Self>) {
         if self.items.is_empty() || self.ask.is_some() {
             return;
         }
         let last = self.items.len() - 1;
-        let next = match (self.cursor, down) {
+        let next = match (self.cursor, forward) {
             (None, _) => 0,
-            (Some(ix), true) => (ix + 1).min(last),
-            (Some(ix), false) => ix.saturating_sub(1),
+            (Some(ix), true) => (ix + step).min(last),
+            (Some(ix), false) => ix.saturating_sub(step),
         };
         self.cursor = Some(next);
         self.selected = BTreeSet::from([next]);
-        self.scroll.scroll_to_item(next, ScrollStrategy::Top);
+        self.wheel.cancel();
+        self.scroll.scroll_to_item(next / self.grid_columns, ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -423,7 +469,7 @@ impl RecycleBin {
     }
 
     /// Restore or permanently delete in the background, then reload and report the count in the
-    /// command bar. A permanent delete is Arke's own (no Windows dialogs): it is listed in the
+    /// command bar. A permanent delete is Gho's own (no Windows dialogs): it is listed in the
     /// operation center and shows a progress toast with Cancel; failures stay in an error toast.
     fn run(&mut self, job: Job, items: Vec<RecycledItem>, cx: &mut Context<Self>) {
         if items.is_empty() || Self::busy(cx).is_some() {
@@ -565,6 +611,15 @@ impl RecycleBin {
 
 impl Render for RecycleBin {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_grid_columns();
+        let columns = self.grid_columns;
+        let grid = self.large_icons;
+        let thumbnail_px = (grid
+            && crate::settings::SettingsStore::global(cx).read(cx).settings.show_thumbnails)
+            .then(|| {
+                let image = crate::explorer::IconSize::LARGE.tile().image;
+                arke_core::thumbs::source_size(f32::from(image), window.scale_factor())
+            });
         let wide = window.viewport_size().width >= from_column_from();
         let body = if let Some(error) = self.error.clone() {
             message(Icon::Trash, error, None)
@@ -579,9 +634,13 @@ impl Render for RecycleBin {
         } else {
             let list = uniform_list(
                 "recycle-rows",
-                self.items.len(),
+                self.items.len().div_ceil(columns),
                 cx.processor(move |this, range: Range<usize>, _, cx| {
-                    this.render_rows(range, wide, cx)
+                    if grid {
+                        this.render_grid_rows(range, columns, thumbnail_px, cx)
+                    } else {
+                        this.render_rows(range, wide, false, &[], cx)
+                    }
                 }),
             )
             .track_scroll(&self.scroll)
@@ -593,7 +652,10 @@ impl Render for RecycleBin {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(list)
+                .child(self.wheel.attach(
+                    list,
+                    self.scroll.0.borrow().base_handle.clone(),
+                ))
                 .child(crate::scrollbar::scrollbar(
                     self.scroll.0.borrow().base_handle.clone(),
                     Rc::clone(&self.scrollbar_drag),
@@ -609,15 +671,21 @@ impl Render for RecycleBin {
             .on_action(cx.listener(|this, _: &RecycleSelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &RecyclePurge, _, cx| this.ask_purge_chosen(cx)))
             .on_action(cx.listener(|this, _: &RecycleReload, _, cx| this.reload(cx)))
-            .on_action(cx.listener(|this, _: &RecycleUp, _, cx| this.move_cursor(false, cx)))
-            .on_action(cx.listener(|this, _: &RecycleDown, _, cx| this.move_cursor(true, cx)))
+            .on_action(cx.listener(|this, _: &RecycleUp, _, cx| this.move_cursor(false, this.grid_columns, cx)))
+            .on_action(cx.listener(|this, _: &RecycleDown, _, cx| this.move_cursor(true, this.grid_columns, cx)))
+            .on_action(cx.listener(|this, _: &RecycleLeft, _, cx| {
+                if this.large_icons { this.move_cursor(false, 1, cx); }
+            }))
+            .on_action(cx.listener(|this, _: &RecycleRight, _, cx| {
+                if this.large_icons { this.move_cursor(true, 1, cx); }
+            }))
             .on_action(cx.listener(|this, _: &RecycleConfirm, _, cx| this.confirm(cx)))
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .child(self.render_commands(cx))
-            .when(self.loaded && !self.items.is_empty(), |d| {
+            .when(!grid && self.loaded && !self.items.is_empty(), |d| {
                 d.child(self.render_header(wide, cx))
             })
             .child(body)
@@ -777,6 +845,19 @@ impl RecycleBin {
                     }))
                 }),
             )
+            .children([
+                (false, "recycle-details", Icon::ViewList, t!("settings.view_details")),
+                (true, "recycle-large-icons", Icon::ViewGrid, t!("settings.view_icons")),
+            ].map(|(large, id, icon, title)| {
+                let active = self.large_icons == large;
+                command(id, icon, title, true, false)
+                    .aria_selected(active)
+                    .when(active, |d| d.bg(theme::selection()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.set_large_icons(large, cx);
+                    }))
+            }))
     }
 
     fn render_header(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -864,15 +945,61 @@ impl RecycleBin {
         }
     }
 
+    fn render_grid_rows(
+        &mut self,
+        rows: Range<usize>,
+        columns: usize,
+        thumbnail_px: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let keys: Vec<_> = (rows.start * columns..rows.end * columns)
+            .map(|ix| {
+                let px = thumbnail_px?;
+                let item = self.items.get(ix)?;
+                let entry = Entry::new(
+                    item.name.as_str(),
+                    EntryKind::File,
+                    item.size,
+                    item.deleted,
+                    item.thumbnail_attributes?,
+                );
+                MediaKey::at(PathBuf::from(&item.now), &entry, Some(px))
+                    .filter(|key| key.kind.is_picture())
+            })
+            .collect();
+        self.media.update(cx, |media, cx| {
+            media.want(keys.iter().flatten().cloned().collect(), cx);
+        });
+        let media = self.media.read(cx);
+        let images: Vec<_> = keys
+            .iter()
+            .map(|key| key.as_ref().and_then(|key| media.get_or_nearby(key)))
+            .collect();
+        rows.zip(images.chunks(columns))
+            .map(|(row, thumbnails)| {
+                let start = row * columns;
+                div()
+                    .flex()
+                    .px(theme::s_8())
+                    .children(self.render_rows(start..start + columns, false, true, thumbnails, cx))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     fn render_rows(
         &mut self,
         range: Range<usize>,
         wide: bool,
+        grid: bool,
+        thumbnails: &[Option<Arc<RenderImage>>],
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let full_dates = crate::prefs::full_dates();
+        let tile = crate::explorer::IconSize::LARGE.tile();
         range
-            .filter_map(|ix| {
+            .enumerate()
+            .filter_map(|(offset, ix)| {
                 let item = self.items.get(ix)?;
                 let selected = self.selected.contains(&ix);
                 let kind = if item.is_dir {
@@ -900,23 +1027,37 @@ impl RecycleBin {
                 // The outer box fills the list width with side margins; the inner one is the row
                 // (columns aligned with the header).
                 let label = || item_a11y_label(item, &deleted, &size);
+                let visual = thumbnails.get(offset).and_then(Clone::clone).map_or_else(
+                    || kind_icon(kind, if grid { tile.icon } else { theme::icon() }),
+                    |thumbnail| {
+                        img(thumbnail)
+                            .size(tile.image)
+                            .flex_none()
+                            .rounded(theme::r_4())
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    },
+                );
                 let row = div()
                     .id(("recycle-row", ix))
                     .a11y_item(ix, selected, self.cursor == Some(ix), label)
                     .relative()
-                    .w_full()
-                    .h(theme::h_row())
                     .px(theme::s_12())
                     .gap(theme::s_12())
                     .flex()
                     .items_center()
+                    .when(grid, |d| {
+                        d.w(tile.w).h(tile.h).flex_none().flex_col().justify_center()
+                    })
+                    .when(!grid, |d| d.w_full().h(theme::h_row()))
                     .rounded(theme::r_8())
                     .when(selected, |d| d.bg(theme::selection()))
                     .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
-                    .child(kind_icon(kind, theme::icon()))
+                    .child(visual)
                     .child(
                         div()
-                            .flex_1()
+                            .when(!grid, |d| d.flex_1())
+                            .when(grid, |d| d.w_full().text_center().text_size(theme::fs_12()))
                             .min_w_0()
                             .truncate()
                             .child(SharedString::from(item.name.clone())),
@@ -934,14 +1075,14 @@ impl RecycleBin {
                                 .child(SharedString::from(item.from.display().to_string())),
                         )
                     })
-                    .child(
+                    .when(!grid, |d| d.child(
                         div()
                             .w(crate::prefs::modified_width())
                             .flex_none()
                             .text_color(theme::text_muted())
                             .child(deleted),
-                    )
-                    .child(
+                    ))
+                    .when(!grid, |d| d.child(
                         div()
                             .w(crate::prefs::size_width())
                             .flex_none()
@@ -949,7 +1090,7 @@ impl RecycleBin {
                             .justify_end()
                             .text_color(theme::text_muted())
                             .child(size),
-                    )
+                    ))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         this.click_row(ix, event, cx);
                     }))
@@ -959,13 +1100,15 @@ impl RecycleBin {
                             this.open_menu(ix, event.position, cx);
                         }),
                     );
-                Some(
+                Some(if grid {
+                    row.into_any_element()
+                } else {
                     div()
                         .w_full()
                         .px(theme::s_8())
                         .child(row)
-                        .into_any_element(),
-                )
+                        .into_any_element()
+                })
             })
             .collect()
     }

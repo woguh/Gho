@@ -192,7 +192,7 @@ pub(crate) fn get_resumed(
 
 fn fetch(url: &str, headers: &[&str], body: &mut dyn Body) -> Result<(), HttpError> {
     let (host, path) = split_url(url)?;
-    let agent = wide(&format!("Arke/{}", crate::build_info::VERSION));
+    let agent = wide(&format!("Gho/{}", crate::build_info::VERSION));
     let host_w = wide(host);
     let path_w = wide(path);
     // SAFETY: all strings are NUL-terminated and outlive the calls; handles are owned by

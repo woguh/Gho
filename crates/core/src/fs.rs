@@ -280,7 +280,7 @@ impl crate::watches::Armed for crate::winfs::DirWatcher {
     }
 }
 
-/// Folders shown in a tab use Arke's own watcher ([`crate::winfs::DirWatcher`]: no polling, and
+/// Folders shown in a tab use Gho's own watcher ([`crate::winfs::DirWatcher`]: no polling, and
 /// a full change buffer asks for a relist). Whole trees for the search index stay on notify.
 #[cfg(windows)]
 fn arm_watcher(
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn overflowing_watch_asks_for_a_rescan_and_keeps_watching() {
         const FILES: usize = 3000;
-        let dir = std::env::temp_dir().join(format!("arke-watch-overflow-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-watch-overflow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let seen: Arc<Mutex<HashSet<String>>> = Arc::default();

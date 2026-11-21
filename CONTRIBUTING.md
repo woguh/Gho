@@ -65,16 +65,16 @@ Ground rules for the code:
 
 ## Releases
 
-Arke ships as a single executable. There are three channels:
+Gho ships as a portable executable and an optional Windows installer. The release tool supports three channels:
 
 | Channel | Version | When |
 | --- | --- | --- |
-| Nightly | `0.2.0-nightly.20261110` | by hand (Actions › nightly › Run workflow) |
+| Nightly | `0.2.0-nightly.20261110` | local test builds |
 | RC | `0.2.0-rc.1` | before a stable release |
 | Stable | `0.2.0` | after the RC |
 
-The nightly workflow's daily schedule is off for now, so the releases page isn't flooded with
-prereleases; it still has a dry-run option that builds both exes without publishing.
+Set `repo` in `release.toml` to the Gho repository before packaging a build that should check for
+updates. Changing this value takes effect in the next build.
 
 Record user-visible changes as changesets:
 
@@ -95,15 +95,15 @@ cargo xtask version            # consume changesets, bump Cargo.toml, update CHA
 cargo xtask licenses           # refresh THIRD_PARTY_LICENSES.md (git add it if it is new)
 git commit -am "chore(release): 0.2.0"
 git tag v0.2.0
-git push --follow-tags         # the release workflow tests, builds and publishes
+cargo xtask build stable --arch x64
 ```
 
-The release workflow fails if the tag isn't the version xtask would publish (the `Cargo.toml`
-version for stable, the next version plus `-rc.N` for an RC). Tests and the build run with a
-read-only token; only the final job, which uploads what was built, can write to the repo.
+Check the installer and portable executable, then push the source and tag. Attach the two
+executables and their `.sha256` files to a GitHub Release on that tag. Use the matching entry in
+`CHANGELOG.md` for the release notes and keep the corresponding source available at the tag.
 
-`cargo xtask build <nightly|rc|stable>` packages locally into `dist/` (`arke-<version>.exe` for
-x64 and `arke-<version>-arm64.exe`, each with a `.sha256` used by the updater, release notes and
+`cargo xtask build <nightly|rc|stable>` packages locally into `dist/` (`gho-<version>.exe` for
+x64 and `gho-<version>-arm64.exe`, each with a `.sha256` used by the updater, release notes and
 `THIRD_PARTY_LICENSES.md`). It first regenerates `THIRD_PARTY_LICENSES.md`, the full license texts
 of everything in the exe, with [cargo-about](https://github.com/EmbarkStudios/cargo-about)
 (`cargo install cargo-about --locked --features cli`; `about.toml` mirrors the `deny.toml`

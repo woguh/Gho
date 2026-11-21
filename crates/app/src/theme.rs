@@ -11,6 +11,7 @@
 //! The accent (signal color) is configurable ([`set_accent`]). Any color keeps its hue and chroma and only
 //! lightness is adjusted so it stays legible in both light and dark themes ([`accent_for`]).
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -21,8 +22,38 @@ use crate::assets::Icon;
 
 // --- Type ---
 
-/// Default UI font.
-pub(crate) const DEFAULT_UI_FONT: &str = "Segoe UI Variable Text";
+const WINDOWS_UI_FONT: &str = "Segoe UI Variable Text";
+static DEFAULT_UI_FONT: OnceLock<&'static str> = OnceLock::new();
+
+/// Loads Gho's bundled Allo faces into the app's private font collection.
+pub(crate) fn register_ui_fonts(cx: &gpui::App) {
+    let text = cx.text_system();
+    let faces: Vec<Cow<'static, [u8]>> = vec![
+        Cow::Borrowed(include_bytes!("../assets/fonts/Allo-Medium.otf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Allo-SemiBold.otf")),
+    ];
+    DEFAULT_UI_FONT.get_or_init(|| {
+        if let Err(error) = text.add_fonts(faces) {
+            log::warn!("Could not load Allo: {error:#}");
+            return WINDOWS_UI_FONT;
+        }
+        // DirectWrite may expose the typographic family or individual legacy families.
+        let family = ["Allo", "Allo Medium"]
+            .into_iter()
+            .find(|family| {
+                let font = gpui::font(*family);
+                text.get_font_for_id(text.resolve_font(&font))
+                    .is_some_and(|resolved| resolved.family == *family)
+            })
+            .unwrap_or(WINDOWS_UI_FONT);
+        log::info!("Default interface font: {family}");
+        family
+    });
+}
+
+pub(crate) fn default_ui_font() -> &'static str {
+    DEFAULT_UI_FONT.get().copied().unwrap_or(WINDOWS_UI_FONT)
+}
 
 /// User-selected UI font (`None` if unchanged).
 static FONT: parking_lot::RwLock<Option<gpui::SharedString>> = parking_lot::RwLock::new(None);
@@ -31,7 +62,7 @@ static FONT: parking_lot::RwLock<Option<gpui::SharedString>> = parking_lot::RwLo
 pub(crate) fn ui_font() -> gpui::SharedString {
     FONT.read()
         .clone()
-        .unwrap_or_else(|| DEFAULT_UI_FONT.into())
+        .unwrap_or_else(|| default_ui_font().into())
 }
 
 /// Sets the UI font (empty string means default). Returns whether it changed.
@@ -477,7 +508,7 @@ pub(crate) const DARK: Palette = Palette {
     kind_c: 0.12,
 };
 
-/// Dark, gray: the dark theme of Arke 0.4 and earlier, a softer gray with white text, kept for
+/// Dark, gray: the dark theme of Gho 0.4 and earlier, a softer gray with white text, kept for
 /// those who prefer it. Contrast on surface/ground: muted 7.6/8.1, subtle 4.8/5.0, signal 6.6/7.5.
 pub(crate) const GRAY: Palette = Palette {
     ground: hex(0x1c1c1c),
@@ -499,30 +530,21 @@ pub(crate) const GRAY: Palette = Palette {
 
 /// What differs between the two dark shades besides the palette.
 struct DarkShade {
-    /// Base of the translucent paper under Mica.
-    mica_paper: u32,
-    /// How much of the frame color lies over Mica (untinted).
-    frame_over_mica: f32,
     /// Neutral selection strength.
     selection: f32,
 }
 
 const BLACK_SHADE: DarkShade = DarkShade {
-    mica_paper: 0x001e_1f22,
-    // Half, so the near-black ground still reads through the material.
-    frame_over_mica: 0.5,
     selection: 0.11,
 };
 const GRAY_SHADE: DarkShade = DarkShade {
-    mica_paper: 0x003a_3a3a,
-    frame_over_mica: 0.35,
     selection: 0.13,
 };
 
 static IS_DARK: AtomicBool = AtomicBool::new(false);
 /// The dark theme uses the gray shade ([`GRAY`]) instead of the near-black one ([`DARK`]).
 static DARK_GRAY: AtomicBool = AtomicBool::new(false);
-static MICA: AtomicBool = AtomicBool::new(false);
+static TRANSPARENCY: AtomicU32 = AtomicU32::new(0);
 /// Bumped on every mode or accent change. Each window remembers the version it drew and repaints fully on mismatch.
 static LOOK: AtomicU32 = AtomicU32::new(0);
 
@@ -538,7 +560,7 @@ pub(crate) fn look() -> u32 {
 
 // --- Accent ---
 
-/// No custom accent; use the theme's Arke orange.
+/// No custom accent; use the theme's Gho orange.
 const NO_ACCENT: u32 = u32::MAX;
 /// Custom accent: light theme signal and its text color, then dark theme signal and its text color (0xRRGGBB).
 static ACCENT: [AtomicU32; 4] = [
@@ -557,7 +579,7 @@ const ACCENT_CONTRAST: f32 = 4.5;
 /// Max OKLCH lightness of the dark theme signal; brighter and text on the wash drops below 10:1.
 const ACCENT_DARK_MAX_L: f32 = 0.75;
 
-/// Settings page swatches (besides Arke orange). Names are locale key suffixes.
+/// Settings page swatches (besides Gho orange). Names are locale key suffixes.
 pub(crate) const ACCENT_PRESETS: [(&str, u32); 9] = [
     ("blue", 0x0078d4),
     ("indigo", 0x5b5fc7),
@@ -575,7 +597,7 @@ pub(crate) fn accent_from_hue(hue: f32) -> u32 {
     pack(in_gamut(0.62, 0.16, hue))
 }
 
-/// Sets the accent (`None` restores Arke orange). Returns whether it changed; windows must repaint if so.
+/// Sets the accent (`None` restores Gho orange). Returns whether it changed; windows must repaint if so.
 pub(crate) fn set_accent(color: Option<u32>) -> bool {
     let values = match color {
         None => [NO_ACCENT; 4],
@@ -606,15 +628,15 @@ pub(crate) fn set_accent(color: Option<u32>) -> bool {
     changed
 }
 
-/// Default accent (Arke orange) as it appears in the light theme, for the settings swatches and hex input.
-pub(crate) const ARKE_ACCENT: u32 = 0x00c2_410c;
+/// Default accent (Gho orange) as it appears in the light theme, for the settings swatches and hex input.
+pub(crate) const GHO_ACCENT: u32 = 0x00c2_410c;
 
 /// Signal color actually used for `color` in the current theme. Swatches use it so they match the result.
 pub(crate) fn accent_preview(color: u32) -> Rgba {
     accent_for(hex(color & 0x00ff_ffff), p()).0
 }
 
-/// Default accent (Arke orange) in the current theme.
+/// Default accent (Gho orange) in the current theme.
 pub(crate) fn accent_default() -> Rgba {
     p().signal
 }
@@ -664,7 +686,7 @@ fn pack(c: Rgba) -> u32 {
     (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b)
 }
 
-/// How strongly `signal` washes selected rows so they stand out from the paper as much as with Arke
+/// How strongly `signal` washes selected rows so they stand out from the paper as much as with Gho
 /// orange: a fixed alpha leaves dark accents (blue, red) fainter than light ones (orange, amber).
 /// Same contrast against the paper also means text on the wash reads the same.
 fn wash_strength(signal: Rgba, palette: &Palette) -> f32 {
@@ -709,49 +731,36 @@ fn contrast(fg: Rgba, bg: Rgba) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Whether Mica is available (Windows 11 and not disabled by environment variable). Set once at startup.
-static MICA_AVAILABLE: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn set_mica_available(on: bool) {
-    MICA_AVAILABLE.store(on, Ordering::Relaxed);
-    MICA.store(on, Ordering::Relaxed);
-}
-
-pub(crate) fn mica_available() -> bool {
-    MICA_AVAILABLE.load(Ordering::Relaxed)
-}
-
-/// Mica window background (Windows 11): the frame becomes translucent and shows the material.
-/// Off when the user picks Solid; cannot turn on where unavailable.
-pub(crate) fn set_mica(on: bool) {
-    let on = on && mica_available();
-    if MICA.swap(on, Ordering::Relaxed) != on {
+pub(crate) fn set_transparency(percent: u8) {
+    let percent = u32::from(percent.min(100));
+    if TRANSPARENCY.swap(percent, Ordering::Relaxed) != percent {
         LOOK.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-pub(crate) fn mica() -> bool {
-    MICA.load(Ordering::Relaxed)
+pub(crate) fn window_background() -> gpui::WindowBackgroundAppearance {
+    if TRANSPARENCY.load(Ordering::Relaxed) == 0 {
+        gpui::WindowBackgroundAppearance::Opaque
+    } else {
+        gpui::WindowBackgroundAppearance::Blurred
+    }
+}
+
+fn background_opacity() -> f32 {
+    1. - TRANSPARENCY.load(Ordering::Relaxed) as f32 / 100.
 }
 
 // --- Background tint ---
 
 /// Frame (sidebar, top bar) tint: light theme ground, dark theme ground (0xRRGGBB).
 static TINT: [AtomicU32; 2] = [AtomicU32::new(NO_ACCENT), AtomicU32::new(NO_ACCENT)];
-/// Paper gets a lighter tint: light and dark surface, plus the translucent paper base under Mica (light, dark).
-static PAPER_TINT: [AtomicU32; 4] = [
-    AtomicU32::new(NO_ACCENT),
-    AtomicU32::new(NO_ACCENT),
-    AtomicU32::new(NO_ACCENT),
-    AtomicU32::new(NO_ACCENT),
-];
+/// A lighter tint for the light and dark content surfaces.
+static PAPER_TINT: [AtomicU32; 2] = [AtomicU32::new(NO_ACCENT), AtomicU32::new(NO_ACCENT)];
 
 /// Max tint chroma (OKLCH): visible without competing with content.
 const TINT_CHROMA: f32 = 0.035;
 /// Paper gets half the tint: same hue as the frame, without skewing file icon and thumbnail colors.
 const PAPER_TINT_CHROMA: f32 = 0.016;
-/// Base color of the translucent paper under Mica in the light theme (dark: [`DarkShade`]).
-const MICA_PAPER_LIGHT: u32 = 0x00ff_ffff;
 
 /// Tints the frame with the hue of `color` (`None` is neutral gray). Returns whether it changed.
 pub(crate) fn set_tint(color: Option<u32>) -> bool {
@@ -766,15 +775,13 @@ pub(crate) fn set_tint(color: Option<u32>) -> bool {
         }
     };
     let paper = match color {
-        None => [NO_ACCENT; 4],
+        None => [NO_ACCENT; 2],
         Some(rgb) => {
             let color = hex(rgb & 0x00ff_ffff);
             let like = |base: Rgba| pack(tint_like(color, base, PAPER_TINT_CHROMA));
             [
                 like(LIGHT.surface),
                 like(dark_palette().surface),
-                like(hex(MICA_PAPER_LIGHT)),
-                like(hex(dark_shade().mica_paper)),
             ]
         }
     };
@@ -853,9 +860,8 @@ fn tint_like(color: Rgba, base: Rgba, max_chroma: f32) -> Rgba {
     in_gamut(lightness, chroma.min(max_chroma), hue)
 }
 
-/// Tinted paper (`which`: 0 is surface, 2 the Mica paper base), or `None` if untinted.
-fn paper_tint(which: usize) -> Option<Rgba> {
-    let value = PAPER_TINT[which + usize::from(is_dark())].load(Ordering::Relaxed);
+fn paper_tint() -> Option<Rgba> {
+    let value = PAPER_TINT[usize::from(is_dark())].load(Ordering::Relaxed);
     (value != NO_ACCENT).then(|| hex(value))
 }
 
@@ -869,9 +875,6 @@ fn ground() -> Rgba {
     }
 }
 
-fn tinted() -> bool {
-    TINT[usize::from(is_dark())].load(Ordering::Relaxed) != NO_ACCENT
-}
 
 /// Switches theme to follow the system light/dark mode. Windows must repaint afterwards.
 pub(crate) fn set_dark(dark: bool) {
@@ -884,7 +887,7 @@ pub(crate) fn is_dark() -> bool {
     IS_DARK.load(Ordering::Relaxed)
 }
 
-/// Picks the dark theme's shade: gray (Arke 0.4's) or near-black. Returns whether it changed;
+/// Picks the dark theme's shade: gray (Gho 0.4's) or near-black. Returns whether it changed;
 /// set it before the accent and tint, which are worked out against the palette.
 pub(crate) fn set_dark_gray(gray: bool) -> bool {
     let changed = DARK_GRAY.swap(gray, Ordering::Relaxed) != gray;
@@ -940,45 +943,19 @@ fn mix(base: Rgba, other: Rgba, t: f32) -> Rgba {
 
 // --- Semantic: surfaces ---
 
-/// Frame the sidebar and top bar are drawn on. Nearly transparent under Mica, with a slight scrim
-/// so text stays readable on bright wallpapers.
+/// Frame behind the sidebar and top bar.
 pub(crate) fn frame() -> Rgba {
-    let base = mix(ground(), signal(), p().frame_tint);
-    if !mica() {
-        return base;
-    }
-    // Use a heavier layer when tinted, otherwise the material washes out the color.
-    alpha(
-        base,
-        if tinted() {
-            0.78
-        } else if is_dark() {
-            dark_shade().frame_over_mica
-        } else {
-            0.35
-        },
-    )
+    alpha(frame_solid(), background_opacity())
 }
 
-/// The frame's color without Mica's transparency, for what is drawn over the content (the
-/// collapsed sidebar opened on hover), which must hide what is under it.
+/// Full-strength frame color for overlays.
 pub(crate) fn frame_solid() -> Rgba {
     mix(ground(), signal(), p().frame_tint)
 }
 
-/// Paper (list, preview): a translucent layer over the material under Mica (like WinUI's Layer), solid surface otherwise.
+/// The content pane and the active top tab use the same background.
 pub(crate) fn paper() -> Rgba {
-    if !mica() {
-        return surface();
-    }
-    let base = paper_tint(2).unwrap_or_else(|| {
-        hex(if is_dark() {
-            dark_shade().mica_paper
-        } else {
-            MICA_PAPER_LIGHT
-        })
-    });
-    alpha(base, if is_dark() { 0.45 } else { 0.7 })
+    surface()
 }
 
 /// Selected items in navigation-style lists (sidebar, recycle bin rows, settings pages): a
@@ -1025,7 +1002,7 @@ pub(crate) fn card() -> Rgba {
 }
 /// Paper: file list, preview.
 pub(crate) fn surface() -> Rgba {
-    paper_tint(0).unwrap_or_else(|| p().surface)
+    paper_tint().unwrap_or_else(|| p().surface)
 }
 /// Overlays: menus, tooltips, dialogs.
 pub(crate) fn overlay() -> Rgba {
@@ -1103,7 +1080,7 @@ pub(crate) fn wash_strong() -> Rgba {
 
 // --- Semantic: signal ---
 
-/// Accent (Arke orange by default): selection, focus, primary buttons, progress.
+/// Accent (Gho orange by default): selection, focus, primary buttons, progress.
 pub(crate) fn signal() -> Rgba {
     accent(0).unwrap_or_else(|| p().signal)
 }
@@ -1204,17 +1181,13 @@ pub(crate) fn elev_1() -> Vec<BoxShadow> {
 }
 /// Raised paper (the list sheet, Home, Settings).
 ///
-/// The first shadow is always the outer edge. In the
-/// dark theme the paper gets a near-black outline plus a faint inner line, except under Mica:
-/// drop shadows are painted as full rectangles under the element, and Mica paper is
-/// translucent, so a dark outline there would darken the whole sheet.
 pub(crate) fn elev_2() -> Vec<BoxShadow> {
     let drop = drop_shadow(
         alpha(p().veil, if is_dark() { 0.35 } else { 0.10 }),
         8.,
         24.,
     );
-    if is_dark() && !mica() {
+    if is_dark() {
         vec![dark_outline(), drop, inner_hairline(line())]
     } else {
         vec![hairline(line()), drop]
@@ -1365,11 +1338,11 @@ pub(crate) fn file_glyph(kind: FileKind) -> Option<(Icon, Rgba)> {
     let neutral = PAPER_NEUTRAL;
     Some(match kind {
         FileKind::Folder | FileKind::Other => return None,
-        FileKind::Pdf => (Icon::FtPdf, hue(25.)),
+        FileKind::Pdf => (Icon::FtPdf, hex(0xc91932)),
         FileKind::Presentation => (Icon::FtSlides, hue(60.)),
-        FileKind::Archive => (Icon::FtArchive, hue(90.)),
+        FileKind::Archive => (Icon::FtArchive, hex(0x008d85)),
         FileKind::Spreadsheet => (Icon::FtSheet, hue(145.)),
-        FileKind::Audio => (Icon::FtAudio, hue(190.)),
+        FileKind::Audio => (Icon::FtAudio, hex(0xa44b8e)),
         FileKind::Document => (Icon::FtDoc, hue(250.)),
         FileKind::Code => (Icon::FtCode, hue(280.)),
         FileKind::Image => (Icon::FtImage, hue(315.)),
@@ -1380,6 +1353,16 @@ pub(crate) fn file_glyph(kind: FileKind) -> Option<(Icon, Rgba)> {
         FileKind::Font => (Icon::FtFont, neutral),
         FileKind::DiskImage => (Icon::FtDisk, neutral),
     })
+}
+
+/// Overlay for layered file badges in both grid and compact list views.
+pub(crate) const fn file_badge_detail(kind: FileKind) -> Option<(Icon, Rgba)> {
+    match kind {
+        FileKind::Pdf => Some((Icon::FtPdfLabel, hex(0xffffff))),
+        FileKind::Audio => Some((Icon::FtAudioPlay, hex(0x272832))),
+        FileKind::Archive => Some((Icon::FtArchivePull, hex(0x075469))),
+        _ => None,
+    }
 }
 
 /// Code colors in the preview: same lightness and chroma as file types, different hues; comments use subtle text.
@@ -1602,7 +1585,7 @@ mod tests {
         }
     }
 
-    /// Selected rows stand out from the paper the same with any preset accent as with Arke orange.
+    /// Selected rows stand out from the paper the same with any preset accent as with Gho orange.
     #[test]
     fn accent_washes_stand_out_alike() {
         for palette in [&LIGHT, &DARK, &GRAY] {
@@ -1696,7 +1679,7 @@ mod tests {
         set_ui_language("zh-CN", "zh-TW");
         let mut el = gpui::div().ui_font();
         let style = el.text_style();
-        assert_eq!(style.font_family.as_deref(), Some(DEFAULT_UI_FONT));
+        assert_eq!(style.font_family.as_deref(), Some(default_ui_font()));
         let fallbacks = style.font_fallbacks.clone();
         assert_eq!(
             fallbacks.as_ref().map(|f| f.fallback_list()[0].as_str()),

@@ -3,7 +3,7 @@
 //! Drive letter -> disk device (matched by `IOCTL_STORAGE_GET_DEVICE_NUMBER` against the
 //! devices SetupAPI lists) -> its parent (the USB mass storage device) ->
 //! `CM_Request_Device_EjectW`. If a program still has files open, Windows vetoes and names
-//! it; Arke reports that and never forces the eject.
+//! it; Gho reports that and never forces the eject.
 
 use std::path::Path;
 

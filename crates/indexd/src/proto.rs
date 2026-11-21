@@ -1,11 +1,11 @@
-//! Protocol between Arke and `arke-indexd`.
+//! Protocol between Gho and `arke-indexd`.
 //!
 //! Byte-mode named pipe; each message is prefixed with a 4-byte little-endian length. Paths are
 //! sent as UTF-16 since Windows file names may not be valid UTF-8. The first message is always
 //! [`Request::Hello`], and a version mismatch drops the connection.
 //!
 //! Later requests ([`Request::List`]) get new tags without a version bump: an older service
-//! doesn't understand them and disconnects, and Arke falls back to its old path.
+//! doesn't understand them and disconnects, and Gho falls back to its old path.
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -17,13 +17,13 @@ use arke_core::journal::{Change, Cursor, Listed};
 /// Protocol version exchanged in [`Request::Hello`] / [`Reply::Hello`]; both sides must match.
 pub const VERSION: u32 = 1;
 /// Pipe the installed service listens on.
-pub const PIPE_NAME: &str = r"\\.\pipe\arke-indexd";
+pub const PIPE_NAME: &str = r"\\.\pipe\gho-indexd";
 /// Windows service name (SCM).
-pub const SERVICE_NAME: &str = "ArkeIndex";
+pub const SERVICE_NAME: &str = "GhoIndex";
 /// Maximum message length.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
-/// Message from Arke to the service.
+/// Message from Gho to the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// First message on every connection.
@@ -52,7 +52,7 @@ pub enum Request {
     },
 }
 
-/// Message from the service to Arke.
+/// Message from the service to Gho.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     /// Answer to [`Request::Hello`].

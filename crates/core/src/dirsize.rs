@@ -526,7 +526,7 @@ mod tests {
     /// subfolder times the way a listing shows them.
     #[test]
     fn real_fs_walk_matches_listing() {
-        let root = std::env::temp_dir().join(format!("arke-dirsize-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gho-dirsize-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(r"a\b")).unwrap();
         std::fs::write(root.join("one"), [0u8; 10]).unwrap();

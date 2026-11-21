@@ -1,5 +1,5 @@
 //! First run (no settings file yet): a small card in the corner offering a Start menu shortcut,
-//! and optionally starting with Windows. Arke is a single exe that may live anywhere, so without
+//! and optionally starting with Windows. Gho is a single exe that may live anywhere, so without
 //! this it can't be found from Start.
 //!
 //! Either button answers it for good (`start_menu_offered`); the same choices stay in

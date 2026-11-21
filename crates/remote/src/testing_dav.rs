@@ -74,7 +74,7 @@ fn connection(stream: std::net::TcpStream, root: &Path) -> std::io::Result<()> {
             (401, Vec::new())
         };
         let challenge = if status == 401 {
-            "WWW-Authenticate: Basic realm=\"arke\"\r\n"
+            "WWW-Authenticate: Basic realm=\"gho\"\r\n"
         } else {
             ""
         };

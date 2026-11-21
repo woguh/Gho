@@ -127,6 +127,7 @@ pub(crate) struct HomePage {
     rename: Option<(PathBuf, Entity<TextInput>)>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    wheel: crate::wheel_scroll::WheelScroll,
 }
 
 impl EventEmitter<HomeEvent> for HomePage {}
@@ -237,12 +238,13 @@ impl HomePage {
             rename: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            wheel: Default::default(),
         };
         this.reload(cx);
         this
     }
 
-    /// Reload recent files (when the home page opens or Arke regains focus).
+    /// Reload recent files (when the home page opens or Gho regains focus).
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
         let shell = Arc::clone(&self.shell);
         let (tx, rx) = flume::bounded::<Vec<RecentFile>>(1);
@@ -734,7 +736,7 @@ impl Render for HomePage {
             |items: Vec<AnyElement>| div().flex().flex_wrap().gap(theme::s_12()).children(items);
         let has_quick = !quick.is_empty();
         let has_net = !net.is_empty();
-        div()
+        let list = div()
             .id("home-scroll")
             .key_context("HomePage")
             .track_focus(&self.focus)
@@ -774,7 +776,8 @@ impl Render for HomePage {
                             .child(Self::section(t!("home.recent")))
                             .child(self.render_recent(cx)),
                     ),
-            )
+            );
+        self.wheel.attach(list, self.scroll.clone())
     }
 }
 

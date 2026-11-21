@@ -5,7 +5,7 @@
 //! - Items that no longer exist stay listed as missing until removed. Existence is rechecked on a
 //!   background thread (on activation, after file operations, when the shelf opens).
 //! - Items moved out of the shelf leave it once the move is done; copies stay.
-//! - Kept across restarts in `%APPDATA%\Arke\shelf.json`, read and written on background threads
+//! - Kept across restarts in `%APPDATA%\Gho\shelf.json`, read and written on background threads
 //!   only (like the folder views; see `folder_views.rs` for why it isn't in `settings.json`).
 
 use std::collections::HashSet;
@@ -18,6 +18,9 @@ use gpui::{App, AppContext, Context, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::folder_views::folder_key;
+
+/// Gho hides Shelf controls while retaining existing saved references.
+pub(crate) const SHOW_IN_UI: bool = false;
 
 /// A burst of changes becomes one write.
 const SAVE_DELAY: Duration = Duration::from_millis(400);
@@ -228,7 +231,7 @@ fn save(path: &Path, items: Vec<ShelfItem>) -> Result<(), ShelfError> {
     std::fs::rename(&tmp, path).map_err(write_err)
 }
 
-/// `%APPDATA%\Arke\shelf.json`, next to the settings.
+/// `%APPDATA%\Gho\shelf.json`, next to the settings.
 pub(crate) fn default_path() -> Option<PathBuf> {
     crate::settings::default_path().map(|p| p.with_file_name("shelf.json"))
 }
@@ -517,7 +520,7 @@ mod tests {
 
     #[test]
     fn file_round_trip_skips_bad_items() {
-        let dir = std::env::temp_dir().join(format!("arke-shelf-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-shelf-test-{}", std::process::id()));
         let file = dir.join("shelf.json");
         let mut shelf = Shelf::default();
         shelf.add([(p(r"C:\a b\c.txt"), false), (p(r"\\nas\share\d"), true)]);

@@ -1,8 +1,8 @@
 //! Settings > About > Backup: export settings to `.json` for another machine, or import a backup.
 //!
-//! - Exports go to Downloads under a unique name and can be revealed in Arke afterwards.
+//! - Exports go to Downloads under a unique name and can be revealed in Gho afterwards.
 //! - Import with Browse (the Windows "Open" dialog, run in its own process so its shell
-//!   extensions never load into Arke, see `win_picker.rs`), by pasting a path and pressing
+//!   extensions never load into Gho, see `win_picker.rs`), by pasting a path and pressing
 //!   Enter, or via the `.json` context menu entry. The previous settings are kept so the import
 //!   can be undone.
 //! - No save dialog: exports go to Downloads under a unique name.
@@ -99,7 +99,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Imports from `path` on a background thread after checking it is an Arke settings file.
+    /// Imports from `path` on a background thread after checking it is an Gho settings file.
     /// On success applies it and keeps the previous settings.
     pub(super) fn import_settings(path: PathBuf, cx: &mut Context<Self>) {
         let name = path.file_name().map_or_else(
@@ -181,7 +181,7 @@ impl Workspace {
         });
     }
 
-    /// Context menu "Import Arke settings" on a `.json`: opens Settings > About and imports it.
+    /// Context menu "Import Gho settings" on a `.json`: opens Settings > About and imports it.
     pub(super) fn import_settings_from_menu(
         &mut self,
         path: PathBuf,
@@ -190,7 +190,7 @@ impl Workspace {
     ) {
         self.open_settings(&super::OpenSettings, window, cx);
         if let Some(page) = &mut self.settings_panel {
-            page.category = super::settings_panel::ABOUT;
+            page.scroll_to_category(super::settings_panel::ABOUT);
             page.expanded.insert("backup");
         }
         Self::import_settings(path, cx);

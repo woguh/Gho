@@ -35,7 +35,9 @@ struct Recording {
 
 impl Page {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        let search = cx.new(|cx| TextInput::new(t!("shortcuts.search").to_string(), cx));
+        let search = cx.new(|cx| {
+            TextInput::new(t!("shortcuts.search").to_string(), cx).with_blinking_caret()
+        });
         let subscription = cx.subscribe_in(&search, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Changed) {
                 cx.notify();
@@ -244,7 +246,7 @@ pub(super) fn section(
                     .child(t!("palette.no_match").to_string()),
             )
         })
-        .children(rows)
+        .children(rows.into_iter().map(super::settings_panel::VisibleSetting))
         .into_any_element();
     vec![bar, list]
 }

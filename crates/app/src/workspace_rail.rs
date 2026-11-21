@@ -17,7 +17,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::sidebar::{SidebarAction, display_name};
-use super::{OpenPalette, ToggleSidebar, Workspace};
+use super::{OpenPalette, ToggleSidebar, TooltipBelowExt as _, Workspace};
 
 /// Sidebar state that isn't a setting.
 #[derive(Default)]
@@ -28,9 +28,18 @@ pub(super) struct SidebarUi {
     /// The lists that scroll on their own: places (pins, This PC, Network) and tabs, in the full
     /// sidebar and in the column of icons.
     pub(super) places_scroll: gpui::ScrollHandle,
+    pub(super) places_wheel: crate::wheel_scroll::WheelScroll,
     pub(super) tabs_scroll: gpui::ScrollHandle,
+    pub(super) tabs_wheel: crate::wheel_scroll::WheelScroll,
     rail_places_scroll: gpui::ScrollHandle,
+    rail_places_wheel: crate::wheel_scroll::WheelScroll,
     rail_tabs_scroll: gpui::ScrollHandle,
+    rail_tabs_wheel: crate::wheel_scroll::WheelScroll,
+    /// Tabs on top: the strip, which scrolls sideways when the tabs don't fit, and the tab last
+    /// scrolled into view there (the active one, once each time it changes).
+    pub(super) strip_scroll: gpui::ScrollHandle,
+    pub(super) strip_wheel: crate::wheel_scroll::WheelScroll,
+    pub(super) strip_revealed: std::cell::Cell<Option<(usize, gpui::Pixels)>>,
     /// The open-over-the-content sidebar just closed and fades out (serial, for the animation id).
     peek_ghost: Option<u64>,
     peek_ghost_task: Option<gpui::Task<()>>,
@@ -165,6 +174,7 @@ impl Workspace {
         .into_owned();
         div()
             .id("sidebar-toggle")
+            .debug_selector(|| "sidebar-toggle".to_owned())
             .a11y_button(label.clone())
             .aria_keyshortcuts("Ctrl+B")
             .size(theme::h_ctl())
@@ -176,7 +186,8 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(theme::wash_strong()))
             .child(icon(Icon::Sidebar, false))
-            .tooltip(super::sidebar::tooltip_text(format!("{label} (Ctrl+B)")))
+            // Below the button like Back and Forward beside it, not at the mouse (#246).
+            .tooltip_below(format!("{label} (Ctrl+B)"))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.toggle_sidebar(&ToggleSidebar, window, cx);
             }))
@@ -230,21 +241,17 @@ impl Workspace {
                     this.open_sidebar_menu(e.position, menu.clone(), cx);
                 }),
             )
-            // Vertical tabs: the toggle sits where the title row is; with tabs on top it is at the
-            // start of the tab strip.
-            .when(!horizontal, |d| {
-                d.child(
-                    div()
-                        .h(theme::h_bar())
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .child(Self::sidebar_toggle(cx)),
-                )
-            })
+            // The toggle sits where the title row is.
+            .child(
+                div()
+                    .h(theme::h_bar())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(Self::sidebar_toggle(cx)),
+            )
             // Back and forward, which the full sidebar has in its title row.
-            .when(!horizontal, |d| d.child(self.rail_nav(cx)))
-            .when(horizontal, |d| d.pt(theme::s_4()))
+            .child(self.rail_nav(cx))
             .child(
                 rail_button(
                     "rail-home",
@@ -271,12 +278,12 @@ impl Workspace {
                     .gap(theme::s_2()),
                 places,
                 &self.sidebar_ui.rail_places_scroll,
+                &self.sidebar_ui.rail_places_wheel,
                 div().w_full().flex_initial().min_h(buttons_h(2.)),
             ))
             .when(!horizontal, |d| {
-                d.children(Self::rail_tab_list(
+                d.children(self.rail_tab_list(
                     tabs,
-                    &self.sidebar_ui.rail_tabs_scroll,
                     cx,
                 ))
             })
@@ -305,8 +312,8 @@ impl Workspace {
 
     /// The vertical tabs (scrolling on their own) and the New tab button.
     fn rail_tab_list(
+        &self,
         tabs: Vec<AnyElement>,
-        scroll: &gpui::ScrollHandle,
         cx: &mut Context<Self>,
     ) -> [AnyElement; 3] {
         // Up to two tabs stay in view however short the window gets; one tab keeps only its own
@@ -323,7 +330,8 @@ impl Workspace {
                     .items_center()
                     .gap(theme::s_2()),
                 tabs,
-                scroll,
+                &self.sidebar_ui.rail_tabs_scroll,
+                &self.sidebar_ui.rail_tabs_wheel,
                 div()
                     .w_full()
                     .flex_initial()
@@ -446,7 +454,9 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        out.push(Self::rail_shelf(cx));
+        if crate::shelf::SHOW_IN_UI {
+            out.push(Self::rail_shelf(cx));
+        }
         out
     }
 
@@ -777,7 +787,6 @@ impl Workspace {
     }
 
     fn peek_body(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let horizontal = Self::horizontal_tabs(cx);
         div()
             .size_full()
             .flex()
@@ -786,7 +795,7 @@ impl Workspace {
             .border_r_1()
             .border_color(theme::line())
             .shadow(theme::elev_float())
-            .when(!horizontal, |d| d.child(self.render_brand_row(cx)))
+            .child(self.render_brand_row(cx))
             .child(self.render_home_button(cx))
             .child(self.render_sidebar(cx))
             .child(self.render_settings_button(cx))

@@ -1,7 +1,7 @@
 //! Pinned Windows commands without waiting for the whole Windows menu (#129).
 //!
 //! The Windows menu takes as long as all its extensions together (`win_menu_parts.rs`). A command
-//! the user pinned to the top of Arke's menu comes from one extension, so that extension is read
+//! the user pinned to the top of Gho's menu comes from one extension, so that extension is read
 //! on its own next to the whole menu, and the pinned row shows as soon as it answers: about 20 ms
 //! for 7-Zip here, against 0.25 to 2 s for the whole menu. The whole menu still fills "Show more
 //! options", and once it is in, the pinned rows come from it.

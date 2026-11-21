@@ -1,5 +1,5 @@
 //! Keeps the folder handler registration (`arke_core::folder_handler`) in step with the "Open
-//! folders in Arke" setting, and implements `arke --restore-explorer`.
+//! folders in Gho" setting, and implements `arke --restore-explorer`.
 //!
 //! The registry and the backup file are reached through traits, so tests drive the whole flow with
 //! in-memory fakes and never touch the real registry.
@@ -12,7 +12,7 @@ use gpui::{App, Entity};
 
 use crate::settings::SettingsStore;
 
-/// Registers and unregisters Arke as the folder handler.
+/// Registers and unregisters Gho as the folder handler.
 pub(crate) struct Handler {
     registry: Arc<dyn Registry>,
     backup: Arc<dyn BackupStore>,
@@ -21,7 +21,7 @@ pub(crate) struct Handler {
 }
 
 impl Handler {
-    /// The real thing: this exe, the current user's registry, `%APPDATA%\Arke`'s backup file.
+    /// The real thing: this exe, the current user's registry, `%APPDATA%\Gho`'s backup file.
     /// `None` when the exe or the settings folder is unknown, or when a test environment asks to
     /// keep the shell alone.
     pub(crate) fn real() -> Option<Self> {
@@ -51,7 +51,7 @@ impl Handler {
     }
 
     /// Makes the registry match `wanted`: on registers (or repairs) the handler, Win+E included
-    /// only with `win_e`; off restores the previous values when Arke registered anything.
+    /// only with `win_e`; off restores the previous values when Gho registered anything.
     pub(crate) fn sync(&self, wanted: bool, win_e: bool) {
         if wanted {
             match folder_handler::apply_scoped(&*self.registry, &*self.backup, &self.exe, win_e) {
@@ -97,7 +97,7 @@ impl Handler {
     }
 }
 
-/// `%APPDATA%\Arke`.
+/// `%APPDATA%\Gho`.
 fn settings_dir() -> Option<PathBuf> {
     crate::settings::default_path()?
         .parent()
@@ -110,10 +110,10 @@ pub(crate) fn shell_allowed() -> bool {
     allowed_here(|name| std::env::var_os(name).is_some())
 }
 
-/// Live checks (`ARKE_TAKEOVER_TEST_ROOT`) and `ARKE_NO_FOLDER_HANDLER` never touch the shell
+/// Live checks (`GHO_TAKEOVER_TEST_ROOT`) and `GHO_NO_FOLDER_HANDLER` never touch the shell
 /// registration; `is_set` answers whether an environment variable exists.
 fn allowed_here(is_set: impl Fn(&str) -> bool) -> bool {
-    !is_set("ARKE_TAKEOVER_TEST_ROOT") && !is_set("ARKE_NO_FOLDER_HANDLER")
+    !is_set("GHO_TAKEOVER_TEST_ROOT") && !is_set("GHO_NO_FOLDER_HANDLER")
 }
 
 /// Follows the setting for the rest of the run. The registry work happens on its own thread; only
@@ -171,7 +171,7 @@ pub(crate) enum RestoreError {
 
 /// Makes File Explorer open folders again (the uninstaller's step). Blocking; call from a
 /// background thread or the uninstaller's own process. Nothing to undo when the environment keeps
-/// the shell alone or Arke never registered.
+/// the shell alone or Gho never registered.
 pub(crate) fn restore_folder_handler() -> Result<(), RestoreError> {
     let Some(handler) = Handler::real() else {
         return Ok(());
@@ -183,7 +183,7 @@ pub(crate) fn restore_folder_handler() -> Result<(), RestoreError> {
     }
 }
 
-/// Whether folders or Win+E are registered to this exe (and not to another copy of Arke).
+/// Whether folders or Win+E are registered to this exe (and not to another copy of Gho).
 pub(crate) fn handled_by_this_exe() -> bool {
     Handler::real().is_some_and(|h| folder_handler::handled_by(&*h.registry, &h.exe))
 }
@@ -209,8 +209,8 @@ mod tests {
     #[test]
     fn the_environment_can_keep_the_shell_alone() {
         assert!(allowed_here(|_| false));
-        assert!(!allowed_here(|n| n == "ARKE_TAKEOVER_TEST_ROOT"));
-        assert!(!allowed_here(|n| n == "ARKE_NO_FOLDER_HANDLER"));
+        assert!(!allowed_here(|n| n == "GHO_TAKEOVER_TEST_ROOT"));
+        assert!(!allowed_here(|n| n == "GHO_NO_FOLDER_HANDLER"));
     }
 
     #[gpui::test]
@@ -219,7 +219,7 @@ mod tests {
         let backup = Arc::new(MemoryBackup::default());
         reg.put(DIR_CMD, "", r#""D:\Other\fm.exe" "%1""#);
         let before = reg.snapshot();
-        let exe = PathBuf::from(r"C:\Apps\Arke\arke.exe");
+        let exe = PathBuf::from(r"C:\Apps\Gho\gho.exe");
         let store = cx.update(|cx| {
             let store = SettingsStore::global(cx);
             store.update(cx, SettingsStore::mark_loaded);
@@ -247,7 +247,7 @@ mod tests {
         });
         wait_for(cx, "registered", || {
             reg.text(DIR_CMD, "")
-                .is_some_and(|t| t.contains(r"C:\Apps\Arke\arke.exe"))
+                .is_some_and(|t| t.contains(r"C:\Apps\Gho\gho.exe"))
         });
         assert!(backup.load().unwrap().is_some(), "backup saved first");
 
@@ -268,7 +268,7 @@ mod tests {
     fn starting_with_the_setting_on_repairs_a_moved_exe(cx: &mut TestAppContext) {
         let reg = Arc::new(MemoryRegistry::default());
         let backup = Arc::new(MemoryBackup::default());
-        folder_handler::apply(&*reg, &*backup, Path::new(r"C:\Old\arke.exe")).unwrap();
+        folder_handler::apply(&*reg, &*backup, Path::new(r"C:\Old\gho.exe")).unwrap();
         cx.update(|cx| {
             let store = SettingsStore::global(cx);
             store.update(cx, |s, cx| {
@@ -280,14 +280,14 @@ mod tests {
                 Handler::new(
                     Arc::clone(&reg) as Arc<dyn Registry>,
                     Arc::clone(&backup) as Arc<dyn BackupStore>,
-                    PathBuf::from(r"E:\New\arke.exe"),
+                    PathBuf::from(r"E:\New\gho.exe"),
                 ),
                 cx,
             );
         });
         wait_for(cx, "repaired", || {
             reg.text(DIR_CMD, "")
-                .is_some_and(|t| t.contains(r"E:\New\arke.exe"))
+                .is_some_and(|t| t.contains(r"E:\New\gho.exe"))
         });
     }
 
@@ -295,7 +295,7 @@ mod tests {
     fn starting_with_the_setting_off_undoes_a_leftover_registration(cx: &mut TestAppContext) {
         let reg = Arc::new(MemoryRegistry::default());
         let backup = Arc::new(MemoryBackup::default());
-        folder_handler::apply(&*reg, &*backup, Path::new(r"C:\Old\arke.exe")).unwrap();
+        folder_handler::apply(&*reg, &*backup, Path::new(r"C:\Old\gho.exe")).unwrap();
         cx.update(|cx| {
             let store = SettingsStore::global(cx);
             store.update(cx, SettingsStore::mark_loaded);
@@ -304,7 +304,7 @@ mod tests {
                 Handler::new(
                     Arc::clone(&reg) as Arc<dyn Registry>,
                     Arc::clone(&backup) as Arc<dyn BackupStore>,
-                    PathBuf::from(r"C:\Old\arke.exe"),
+                    PathBuf::from(r"C:\Old\gho.exe"),
                 ),
                 cx,
             );

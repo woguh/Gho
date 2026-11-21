@@ -31,13 +31,14 @@ use gpui::{
 use super::layout;
 use super::{
     CopyFiles, CutFiles, DeleteFiles, ErrorAction, Escape, Explorer, ExplorerEvent, FocusOtherPane,
-    GoBack, GoForward, GoUp, NewFolder, OpenSelected, PasteFiles, Refresh, RenameFile, ViewColumns,
+    GoBack, GoForward, GoUp, NewFolder, OpenSelected, PasteFiles, RenameFile, ViewColumns,
     ViewDetails, ViewMode,
 };
 use super::{DragPreview, DraggedFiles, drop_external_into, drop_into};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::media::MediaKey;
+use crate::settings::GlobalSettings;
 use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
@@ -72,7 +73,7 @@ fn rename_balloon_w() -> gpui::Pixels {
 }
 /// Above this many selected items the total size isn't computed (avoids a long walk on every
 /// render)
-pub(super) const SIZE_SUM_MAX: usize = 5_000;
+const SIZE_SUM_MAX: usize = 5_000;
 /// Below this pane width context bar buttons show icons only
 fn compact_bar() -> gpui::Pixels {
     crate::theme::scaled_px(860.)
@@ -81,63 +82,9 @@ fn compact_bar() -> gpui::Pixels {
 fn peer_labels_min() -> gpui::Pixels {
     crate::theme::scaled_px(600.)
 }
-/// Scrollbar width (subtracted when computing grid columns)
-fn scrollbar_gutter() -> gpui::Pixels {
-    crate::theme::scaled_px(12.)
-}
 
 impl Explorer {
     // ───────────────────────── Top bar (on the frame) ─────────────────────────
-
-    /// Back and forward (right click: their history menus).
-    pub(super) fn history_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
-        let (can_back, can_forward) = self
-            .global_nav
-            .unwrap_or_else(|| (self.can_go(true), self.can_go(false)));
-        [
-            div()
-                .on_mouse_down(MouseButton::Right, history_menu_listener(true, cx))
-                .child(crate::spring::back_target(
-                    "list",
-                    crate::spring::Target::Explorer(cx.entity().downgrade()),
-                    can_back,
-                    ghost_button(
-                        "back",
-                        Icon::ArrowLeft,
-                        can_back,
-                        t!("nav.back"),
-                        cx.listener(|_, _: &ClickEvent, _, cx| {
-                            cx.emit(ExplorerEvent::HistoryButton(true));
-                        }),
-                    ),
-                    cx,
-                ))
-                .into_any_element(),
-            div()
-                .on_mouse_down(MouseButton::Right, history_menu_listener(false, cx))
-                .child(ghost_button(
-                    "forward",
-                    Icon::ArrowRight,
-                    can_forward,
-                    t!("nav.forward"),
-                    cx.listener(|_, _: &ClickEvent, _, cx| {
-                        cx.emit(ExplorerEvent::HistoryButton(false));
-                    }),
-                ))
-                .into_any_element(),
-        ]
-    }
-
-    pub(super) fn refresh_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        ghost_button(
-            "refresh",
-            Icon::Refresh,
-            self.model.is_some(),
-            t!("nav.refresh"),
-            cx.listener(|this, _: &ClickEvent, w, cx| this.refresh(&Refresh, w, cx)),
-        )
-        .into_any_element()
-    }
 
     /// The search box at `width` (see [`super::top_bar`]). At the width of a button it shows only
     /// its magnifier until clicked (or Ctrl+F).
@@ -238,7 +185,7 @@ impl Explorer {
                     && !self.panel_dismissed
                     && (self.query.is_empty() || self.scope_strip_open)
                     && !self.filter_input.read(cx).menu_open(),
-                |d| d.child(self.render_scope_strip(window, cx)),
+                |d| d.child(self.render_scope_strip(width, window, cx)),
             )
     }
 
@@ -394,31 +341,25 @@ impl Explorer {
             ))
     }
 
-    pub(super) fn render_selection_actions(
-        &self,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // `compact` decides whether the summary includes the total size; action buttons are always
-        // icon-only to keep the bar uncluttered.
-        let narrow = compact;
+    pub(super) fn render_selection_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        // Action buttons stay icon-only to leave room for the selection summary.
         let compact = true;
         let count = self.selection.len();
-        // Split view shows only the count, leaving room for "Copy to/Move to <destination>".
+        let bottom = Self::selection_summary_at_bottom(cx);
+        // Split view uses a shorter count label to leave room for file actions.
         let mut summary = if self.pane.split {
             t!("sel.count_short", count = format_count(count)).into_owned()
         } else {
             t!("sel.count", count = format_count(count)).into_owned()
         };
-        // Skip the total size when narrow (including split view) to leave room for actions.
-        if let Some(size) = self.selected_size().filter(|_| !narrow) {
-            let _ = write!(summary, " · {}", format_size(size));
-        }
         // Split view with both sides on different folders: Copy to/Move to take the room of the
         // regular buttons. Same folder: they'd copy items onto themselves, so they're left out and
         // the regular buttons come back.
         if self.selection_folds() {
             return self.render_folded_selection(count, cx);
+        }
+        if !bottom {
+            let _ = write!(summary, " · {}", self.selection_summary_size());
         }
         let peer_actions = self.render_peer_actions(cx);
         let crowded = peer_actions.is_some();
@@ -429,23 +370,20 @@ impl Explorer {
             .items_center()
             .gap(theme::s_4())
             .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(theme::s_8())
-                    .mr(theme::s_4())
-                    .font_weight(theme::FW_STRONG)
-                    .child(
-                        div()
-                            .size(theme::s_6())
-                            .rounded(theme::R_FULL)
-                            .bg(theme::signal()),
-                    )
-                    .child(summary),
-            )
-            .child(vertical_divider())
+            .when(!bottom, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(theme::s_8())
+                        .mr(theme::s_4())
+                        .font_weight(theme::FW_STRONG)
+                        .child(div().size(theme::s_6()).rounded(theme::R_FULL).bg(theme::signal()))
+                        .child(summary),
+                )
+                .child(vertical_divider())
+            })
             .children(peer_actions)
             // Omitted next to Copy to/Move to at half width: Enter, Ctrl+X, Ctrl+C and the context
             // menu still work.
@@ -513,40 +451,37 @@ impl Explorer {
         self.paper_width < theme::scaled_px(needs)
     }
 
-    /// The selection in a narrow pane: "● 3" (the tooltip has the whole summary) and "⋯", which
+    /// The selection in a narrow pane: a compact count and size and "⋯", which
     /// opens the selection's context menu under it: open, cut, copy, rename, delete, copy or
     /// move to the other side are all there.
     fn render_folded_selection(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let mut summary = t!("sel.count", count = format_count(count)).into_owned();
-        if let Some(size) = self.selected_size() {
-            let _ = write!(summary, " · {}", format_size(size));
-        }
+        let bottom = Self::selection_summary_at_bottom(cx);
+        let count_label = format_count(count);
         div()
             .debug_selector(|| "selection-actions".to_owned())
             .flex()
             .flex_none()
             .items_center()
             .gap(theme::s_2())
-            .child(
-                div()
-                    .id("sel-count")
-                    .debug_selector(|| "sel-count".to_owned())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(theme::s_6())
-                    .h(theme::h_ctl_sm())
-                    .px(theme::s_6())
-                    .font_weight(theme::FW_STRONG)
-                    .child(
-                        div()
-                            .size(theme::s_6())
-                            .rounded(theme::R_FULL)
-                            .bg(theme::signal()),
-                    )
-                    .child(format_count(count))
-                    .tooltip_below(summary),
-            )
+            .when(!bottom, |d| {
+                let size = self.selection_summary_size();
+                let summary = t!("sel.count", count = count_label.clone()).into_owned();
+                d.child(
+                    div()
+                        .id("sel-count")
+                        .debug_selector(|| "sel-count".to_owned())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(theme::s_6())
+                        .h(theme::h_ctl_sm())
+                        .px(theme::s_6())
+                        .font_weight(theme::FW_STRONG)
+                        .child(div().size(theme::s_6()).rounded(theme::R_FULL).bg(theme::signal()))
+                        .child(format!("{count_label} · {size}"))
+                        .tooltip_below(format!("{summary} · {size}")),
+                )
+            })
             .child(
                 div()
                     .id("sel-more")
@@ -622,14 +557,20 @@ impl Explorer {
         )
     }
 
-    /// Item `ix` is a drop target if it's a folder.
-    fn drop_dir(&self, ix: usize) -> Option<PathBuf> {
+    /// Where a drop on item `ix` goes, and whether the item itself is that target (drawn as
+    /// one). A folder takes drops itself. A file inside a folder expanded in the list passes them
+    /// to that folder, which is where it sits (#260): dropped on the folder's own file, a file
+    /// stays put instead of moving up a level. Other files take none (the list's folder does).
+    pub(super) fn drop_dir(&self, ix: usize) -> Option<(PathBuf, bool)> {
         if self.search_mode {
             return None;
         }
         let model = self.model.as_ref()?;
         let entry = self.view()?.get(ix)?.clone();
-        entry.is_dir_like().then(|| model.path.join(&*entry.name))
+        if entry.is_dir_like() {
+            return Some((model.path.join(&*entry.name), true));
+        }
+        arke_core::tree::parent(&entry.name).map(|parent| (model.path.join(parent), false))
     }
 
     /// Total size of the selection (folders excluded). Skipped when too many are selected.
@@ -654,6 +595,65 @@ impl Explorer {
             }
         }
         any_file.then_some(total)
+    }
+
+    fn selection_summary_at_bottom(cx: &App) -> bool {
+        cx.try_global::<GlobalSettings>()
+            .is_some_and(|global| global.0.read(cx).settings.selection_bottom_right)
+    }
+
+    fn selection_summary_size(&self) -> String {
+        let count = self.selection.len();
+        let total = self.view().and_then(|entries| {
+            let mut bytes = 0u64;
+            let mut matched = 0;
+            for entry in entries.iter().filter(|entry| self.selection.contains(&entry.name)) {
+                let size = if entry.is_dir_like() {
+                    match self.folder_size(&entry.name) {
+                        super::sizes::FolderSize::Known { bytes, .. } => bytes,
+                        _ => return None,
+                    }
+                } else {
+                    entry.size
+                };
+                bytes = bytes.saturating_add(size);
+                matched += 1;
+                if matched == count {
+                    return Some(bytes);
+                }
+            }
+            None
+        });
+        total.map_or_else(|| "—".to_owned(), format_size)
+    }
+
+    fn selection_footer(&self) -> Option<AnyElement> {
+        if self.selection.is_empty() || (self.pane.split && !self.pane.active) {
+            return None;
+        }
+        let label = t!("sel.count", count = format_count(self.selection.len())).into_owned();
+        let size = self.selection_summary_size();
+        let badge = div()
+            .flex()
+            .items_center()
+            .gap(theme::s_8())
+            .px(theme::s_16())
+            .h_full()
+            .id("selection-footer")
+            .rounded_tl(theme::r_12())
+            .rounded_tr(theme::r_12())
+            .bg(theme::frame_solid())
+            .text_size(theme::fs_13())
+            .font_weight(theme::FW_STRONG)
+            .whitespace_nowrap()
+            .child(label)
+            .child(div().text_color(theme::text_muted()).child(size));
+        Some(crate::motion::appear(
+            badge,
+            "selection-footer-enter",
+            0.,
+            f32::from(theme::h_ctl()),
+        ))
     }
 
     /// Info on the left of the context bar (replaces the old status bar).
@@ -688,7 +688,8 @@ impl Explorer {
             }
             return parts;
         }
-        if let Some(model) = &self.model {
+        // Once the list says "Loading", the old folder's counts would read as the new one's.
+        if let Some(model) = self.model.as_ref().filter(|_| !self.show_loading) {
             let total = format_count(model.entries.len());
             parts.push(if self.is_filtering() {
                 let shown = self.view().map_or(0, |v| v.len());
@@ -792,7 +793,7 @@ impl Explorer {
         is_selected: bool,
         is_cursor: bool,
         focused: bool,
-        drop_dir: Option<PathBuf>,
+        drop_dir: Option<(PathBuf, bool)>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let source = cx.entity().downgrade();
@@ -821,18 +822,20 @@ impl Explorer {
                     }
                 }
             }))
-            // Drop: folders
-            .when_some(drop_dir, move |d, dir| {
+            // Drop: folders, and files inside an expanded folder (into that folder).
+            .when_some(drop_dir, move |d, (dir, own)| {
                 let external = dir.clone();
                 let check = dir.clone();
                 d.can_drop(move |value, _, cx| super::accepts_drop(value, &check, cx))
-                    .drag_over::<DraggedFiles>(|s, _, _, _| {
-                    s.bg(theme::signal_wash()).border_color(theme::signal_line())
-                })
-                .drag_over::<ExternalPaths>(|s, _, _, _| {
-                    s.bg(theme::signal_wash()).border_color(theme::signal_line())
-                })
-                .on_drag_move({
+                    .when(own, |d| {
+                        d.drag_over::<DraggedFiles>(|s, _, _, _| {
+                            s.bg(theme::signal_wash()).border_color(theme::signal_line())
+                        })
+                        .drag_over::<ExternalPaths>(|s, _, _, _| {
+                            s.bg(theme::signal_wash()).border_color(theme::signal_line())
+                        })
+                    })
+                    .on_drag_move({
                     let dir = dir.clone();
                     move |e: &gpui::DragMoveEvent<DraggedFiles>, _, cx| {
                         super::report_drop_target(&dir, e, cx);
@@ -1184,9 +1187,9 @@ impl Explorer {
                             .group(Self::check_group(ix))
                             .children(check)
                             .children(badge)
-                            .w(tile.w)
                             .h(tile.h)
-                            .flex_none()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .items_center()
@@ -1210,23 +1213,23 @@ impl Explorer {
                             .into_any_element()
                     })
                     .collect();
+                let empty_slots = self.grid_cols.saturating_sub(tiles.len());
                 div()
+                    .w_full()
                     .flex()
                     .px(theme::s_8())
                     .children(tiles)
+                    .children((0..empty_slots).map(|_| {
+                        div().flex_1().min_w_0().px(theme::s_4())
+                    }))
                     .into_any_element()
             })
             .collect()
     }
 
     fn grid_list(&mut self, len: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        // Pane width (preview pane already excluded) minus paper margin, list padding and
-        // scrollbar.
-        let avail = self.pane_width
-            - theme::s_8()
-            - theme::s_32()
-            - scrollbar_gutter()
-            - layout::list_gutter();
+        // Pane width (preview already excluded) minus the paper margin and both grid gutters.
+        let avail = self.pane_width - theme::s_8() - theme::s_16();
         let tile = self.tile();
         self.grid_cols = ((avail / tile.w).floor() as usize).max(1);
         if std::mem::take(&mut self.recenter_grid)
@@ -1315,9 +1318,11 @@ impl Explorer {
     /// List with an overlay scrollbar (drawn only when content exceeds one page).
     fn with_scrollbar(
         &self,
-        list: impl IntoElement,
+        list: gpui::UniformList,
         handle: &gpui::UniformListScrollHandle,
     ) -> AnyElement {
+        let base = handle.0.borrow().base_handle.clone();
+        let wheel = if self.search_mode { &self.search_wheel_scroll } else { &self.wheel_scroll };
         div()
             .relative()
             .flex()
@@ -1325,9 +1330,9 @@ impl Explorer {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(list)
+            .child(wheel.attach(list, base.clone()))
             .child(crate::scrollbar::scrollbar(
-                handle.0.borrow().base_handle.clone(),
+                base,
                 Rc::clone(&self.scrollbar_drag),
             ))
             .into_any_element()
@@ -2933,6 +2938,17 @@ pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
             .into_any_element();
     }
     let glyph = theme::file_glyph(kind);
+    if let Some((icon, color)) = glyph
+        && let Some((detail, detail_color)) = theme::file_badge_detail(kind)
+    {
+        let (fill, line) = theme::page_colors();
+        return base
+            .child(layer(Icon::PageFill, fill))
+            .child(layer(Icon::PageLine, line))
+            .child(layer(icon, color))
+            .child(layer(detail, detail_color))
+            .into_any_element();
+    }
     // Small icons: tint the paper with the kind color and enlarge the glyph around its center,
     // staying within the paper.
     let (fill, line) = match glyph {
@@ -3080,6 +3096,7 @@ impl Render for Explorer {
         crate::a11y::sync(window);
         self.before_render(window, cx);
         let searching = self.search_box_state(window, cx) == layout::SearchBox::Typing;
+        let bottom_summary = Self::selection_summary_at_bottom(cx);
         div()
             .id("explorer")
             .key_context("Explorer")
@@ -3109,7 +3126,7 @@ impl Render for Explorer {
                     .mb(theme::s_8())
                     .rounded(theme::r_12())
                     .bg(theme::paper())
-                    .shadow(theme::elev_2())
+                    .when(!bottom_summary, |d| d.shadow(theme::elev_2()))
                     .children(backdrop_layer())
                     .child(self.render_pane_row(window, cx))
                     .child(
@@ -3137,6 +3154,22 @@ impl Render for Explorer {
                             )
                             .children(self.render_preview_appearing(cx)),
                     )
+                    // Anchor only the badge. The list's existing scroll tail lets the last item
+                    // scroll clear of the corner even when the files fill the pane's width.
+                    .when(bottom_summary && !self.search_mode, |d| {
+                        d.when_some(self.selection_footer(), |d, badge| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .bottom_0()
+                                    .flex()
+                                    .h(theme::h_ctl())
+                                    .overflow_hidden()
+                                    .child(badge),
+                            )
+                        })
+                    })
                     .children((self.pane.split && self.pane.active).then(active_outline))
                     .children(searching.then(search_outline))
                     .children(self.render_toast_stack(cx)),
@@ -3422,6 +3455,7 @@ pub(super) fn date_cell(
     time: Option<std::time::SystemTime>,
     width: Pixels,
     shell: &dyn crate::shell::Shell,
+    full: bool,
 ) -> impl IntoElement {
     div()
         .w(width)
@@ -3429,29 +3463,12 @@ pub(super) fn date_cell(
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
         .child(time.map_or_default(|t| {
-            if crate::prefs::full_dates() {
+            if full {
                 shell.format_time(t)
             } else {
                 shell.format_time_short(t)
             }
         }))
-}
-
-/// Right click on the back or forward button: asks the workspace to list that direction's
-/// folders.
-fn history_menu_listener(
-    back: bool,
-    cx: &mut Context<Explorer>,
-) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-        if !this.history_menu(back).is_empty() {
-            cx.stop_propagation();
-            cx.emit(ExplorerEvent::HistoryMenu {
-                back,
-                position: e.position,
-            });
-        }
-    })
 }
 
 /// Cloud file state after the name, like Explorer: a cloud for online-only; inside sync roots a

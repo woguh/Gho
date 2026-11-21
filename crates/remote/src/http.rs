@@ -89,7 +89,7 @@ const CHUNK: usize = 256 * 1024;
 impl WinHttp {
     /// Opens the session (no network access yet).
     pub fn new() -> RemoteResult<Self> {
-        let agent = wide("Arke");
+        let agent = wide("Gho");
         // SAFETY: agent is NUL-terminated and outlives the call.
         let session = Handle(unsafe {
             WinHttpOpen(

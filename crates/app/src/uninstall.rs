@@ -1,34 +1,34 @@
-//! Removing Arke from this PC: Settings > About > "Remove Arke from this PC", or
+//! Removing Gho from this PC: Settings > About > "Remove Gho from this PC", or
 //! `arke --uninstall [--keep-settings] [--quiet] [--dry-run]` for package managers and scripts.
 //!
 //! Steps, each reported; a failed step doesn't stop the rest:
 //! 1. Quit the resident process (it holds the log and index files open).
 //! 2. Remove the search service, if installed (administrator approval, `--indexd uninstall`).
 //! 3. Hand folders back to File Explorer (`folder_handler.rs`); a kept settings file gets "Open
-//!    folders in Arke" turned off.
+//!    folders in Gho" turned off.
 //! 4. Delete the Start menu and "Start with Windows" shortcuts.
-//! 5. Delete saved SFTP/WebDAV passwords (Credential Manager, `Arke:<host>`).
+//! 5. Delete saved SFTP/WebDAV passwords (Credential Manager, `Gho:<host>`).
 //! 6. Clear the taskbar jump list.
-//! 7. Delete `%LOCALAPPDATA%\Arke` (index, log, downloaded updates) and, unless settings are
-//!    kept, `%APPDATA%\Arke` (settings, workspaces, trusted host keys).
+//! 7. Delete `%LOCALAPPDATA%\Gho` (index, log, downloaded updates) and, unless settings are
+//!    kept, `%APPDATA%\Gho` (settings, workspaces, trusted host keys).
 //! 8. Delete the exe once this process has exited (a hidden `cmd` that retries until the file is
 //!    free), unless Scoop or winget installed it: then the package manager owns it. A copy the
 //!    installer put in place is left to its uninstaller, which runs this with `--quiet` first and
 //!    then removes the files, the Start menu shortcut and the entry in Settings > Apps; "Remove
-//!    Arke from this PC" starts that uninstaller instead.
+//!    Gho from this PC" starts that uninstaller instead.
 //!
-//! - Another copy of Arke for this user (see [`other_copies`]) shares the search service, the folder
+//! - Another copy of Gho for this user (see [`other_copies`]) shares the search service, the folder
 //!   handler, saved passwords, the jump list and both data folders. While one is left, only this
 //!   copy's exe (and what points at it: the folder handler, the "Start with Windows" shortcut)
 //!   goes, and only a resident process running this exe is asked to quit.
-//! - Only Arke's own folders are deleted: a folder must be exactly `<base>\Arke` under the
+//! - Only Gho's own folders are deleted: a folder must be exactly `<base>\Gho` under the
 //!   expected base and never a drive root or a profile folder, otherwise it is refused.
 //! - The app doesn't remove itself in-process: it starts `arke --uninstall --wait-pid <pid>` and
 //!   quits, so nothing of its own is open while the files go. That process shows the summary.
 //! - Without `--quiet`, the command line asks first in a message box (a GUI program can't read
 //!   the terminal reliably) and shows the summary the same way; `--quiet` asks nothing and only
 //!   prints. The administrator prompt for the search service can't be skipped.
-//! - `ARKE_UNINSTALL_SANDBOX` (automated checks with a temporary profile) leaves out the steps that
+//! - `GHO_UNINSTALL_SANDBOX` (automated checks with a temporary profile) leaves out the steps that
 //!   reach beyond the profile folders: the search service, saved passwords and the jump list.
 
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ use rust_i18n::t;
 
 use crate::update::PackageManager;
 
-/// `arke.exe --uninstall ...`
+/// `gho.exe --uninstall ...`
 pub(crate) const ARG: &str = "--uninstall";
 const KEEP_SETTINGS: &str = "--keep-settings";
 const QUIET: &str = "--quiet";
@@ -46,7 +46,7 @@ const DRY_RUN: &str = "--dry-run";
 /// Internal: the app that started the uninstall; waited for before anything is removed.
 const WAIT_PID: &str = "--wait-pid";
 /// Test-only: leave out steps that reach beyond the (temporary) profile folders.
-const SANDBOX_ENV: &str = "ARKE_UNINSTALL_SANDBOX";
+const SANDBOX_ENV: &str = "GHO_UNINSTALL_SANDBOX";
 
 /// Command line options of `--uninstall`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -84,13 +84,13 @@ pub(crate) struct Machine {
     pub(crate) local_appdata: Option<PathBuf>,
     /// The package manager that owns the exe.
     pub(crate) manager: Option<PackageManager>,
-    /// The installer put the exe here (`installer/arke.iss`); its uninstaller removes it.
+    /// The installer put the exe here (`installer/gho.iss`); its uninstaller removes it.
     pub(crate) setup: bool,
     /// The search service is installed.
     pub(crate) service: bool,
-    /// Only touch the profile folders and the exe (see `ARKE_UNINSTALL_SANDBOX`).
+    /// Only touch the profile folders and the exe (see `GHO_UNINSTALL_SANDBOX`).
     pub(crate) sandbox: bool,
-    /// Other copies of Arke this user keeps ([`other_copies`]).
+    /// Other copies of Gho this user keeps ([`other_copies`]).
     pub(crate) others: Vec<PathBuf>,
     /// What every copy shares but that points at this exe, so it goes with it.
     pub(crate) ours: Ours,
@@ -149,10 +149,10 @@ impl Machine {
     }
 }
 
-/// The installer's entry in Settings > Apps (`AppId` in `installer/arke.iss`).
-const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{3593FF9D-559F-4CAF-98F5-21A310C846D4}_is1";
+/// The installer's entry in Settings > Apps (`AppId` in `installer/gho.iss`).
+const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{F718A1A2-3A5E-422E-B87B-55CD9FD57EF6}_is1";
 
-/// Other copies of Arke this user has: installed by the installer (for this user or for all
+/// Other copies of Gho this user has: installed by the installer (for this user or for all
 /// users), by winget or by Scoop, in the usual per-user folder, or running now in this session
 /// (a portable copy). They share the search service, the folder handler, saved passwords, the
 /// jump list and the data folders with this one. Only reads.
@@ -164,22 +164,10 @@ pub(crate) fn other_copies(exe: &Path) -> Vec<PathBuf> {
         .filter_map(|root| {
             crate::win::read_reg_string(root, SETUP_UNINSTALL_KEY, "InstallLocation")
         })
-        .map(|dir| PathBuf::from(dir).join("arke.exe"))
+        .map(|dir| PathBuf::from(dir).join("gho.exe"))
         .collect();
     if let Some(local) = env("LOCALAPPDATA") {
-        candidates.push(local.join(r"Programs\Arke\arke.exe"));
-        // winget's portable install: Packages\Koimsurai.Arke_<source>\arke.exe
-        if let Ok(dirs) = std::fs::read_dir(local.join(r"Microsoft\WinGet\Packages")) {
-            candidates.extend(
-                dirs.flatten()
-                    .filter(|d| {
-                        d.file_name()
-                            .to_string_lossy()
-                            .starts_with("Koimsurai.Arke_")
-                    })
-                    .map(|d| d.path().join("arke.exe")),
-            );
-        }
+        candidates.push(local.join(r"Programs\Gho\gho.exe"));
     }
     let scoop_roots = [
         env("SCOOP"),
@@ -191,7 +179,7 @@ pub(crate) fn other_copies(exe: &Path) -> Vec<PathBuf> {
         scoop_roots
             .into_iter()
             .flatten()
-            .map(|root| root.join(r"apps\arke\current\arke.exe")),
+            .map(|root| root.join(r"apps\gho\current\gho.exe")),
     );
     candidates.extend(running_copies());
     distinct_others(exe, candidates)
@@ -209,8 +197,8 @@ fn distinct_others(exe: &Path, candidates: impl IntoIterator<Item = PathBuf>) ->
     out
 }
 
-/// The exes of Arke processes in this session (`arke*.exe`, not the search service, which runs
-/// in session 0 as `arke-indexd.exe`).
+/// The exes of Gho processes in this session (`arke*.exe`, not the search service, which runs
+/// in session 0 as `gho-indexd.exe`).
 fn running_copies() -> Vec<PathBuf> {
     use windows::Win32::System::ProcessStatus::EnumProcesses;
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
@@ -240,7 +228,7 @@ fn running_copies() -> Vec<PathBuf> {
             let stem = path
                 .file_stem()
                 .map_or_default(|n| n.to_string_lossy().to_lowercase());
-            is_exe && stem.starts_with("arke") && stem != "arke-indexd"
+            is_exe && (stem == "gho" || (stem.starts_with("gho-") && stem != "gho-indexd"))
         })
         .collect()
 }
@@ -265,16 +253,16 @@ pub(crate) enum Step {
     DeleteShortcut(Shortcut, PathBuf),
     ForgetPasswords,
     ClearJumpList,
-    /// `%LOCALAPPDATA%\Arke`: rebuilt by Arke, nothing of the user's.
+    /// `%LOCALAPPDATA%\Gho`: rebuilt by Gho, nothing of the user's.
     DeleteData(PathBuf),
-    /// `%APPDATA%\Arke`: settings, workspaces, trusted host keys.
+    /// `%APPDATA%\Gho`: settings, workspaces, trusted host keys.
     DeleteSettings(PathBuf),
     KeepSettings(PathBuf),
     DeleteExe(PathBuf),
     KeepExe(PackageManager),
     /// The installer's uninstaller removes the files and the Start menu shortcut.
     LeaveToSetup,
-    /// Another copy of Arke stays, with everything it shares with this one.
+    /// Another copy of Gho stays, with everything it shares with this one.
     KeepShared(PathBuf),
 }
 
@@ -283,7 +271,7 @@ pub(crate) fn plan(m: &Machine, keep_settings: bool) -> Vec<Step> {
     if let Some(other) = m.others.first() {
         return plan_with_other_copy(m, other);
     }
-    let arke = |base: &PathBuf| base.join("Arke");
+    let arke = |base: &PathBuf| base.join("Gho");
     let mut steps = vec![Step::QuitArke];
     if m.service {
         steps.push(Step::RemoveService);
@@ -330,7 +318,7 @@ pub(crate) fn plan(m: &Machine, keep_settings: bool) -> Vec<Step> {
     steps
 }
 
-/// [`plan`] while `other` (another copy of Arke) stays: only this copy and what points at it go.
+/// [`plan`] while `other` (another copy of Gho) stays: only this copy and what points at it go.
 fn plan_with_other_copy(m: &Machine, other: &Path) -> Vec<Step> {
     let mut steps = vec![Step::QuitArke, Step::KeepShared(other.to_path_buf())];
     if m.ours.folder_handler {
@@ -340,7 +328,7 @@ fn plan_with_other_copy(m: &Machine, other: &Path) -> Vec<Step> {
             settings: m
                 .appdata
                 .as_ref()
-                .map(|a| a.join("Arke").join("settings.json")),
+                .map(|a| a.join("Gho").join("settings.json")),
         });
     }
     if let Some(appdata) = &m.appdata {
@@ -369,19 +357,19 @@ fn plan_with_other_copy(m: &Machine, other: &Path) -> Vec<Step> {
 /// Why a path was not deleted.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Refused {
-    /// Not Arke's own folder (or file), so it is never deleted.
+    /// Not Gho's own folder (or file), so it is never deleted.
     #[error("{}", t!("uninstall.refused", path = .0.display().to_string()))]
     NotArke(PathBuf),
 }
 
-/// Checks that `folder` is Arke's own: `<base>\Arke`, where `base` is an absolute folder below a
+/// Checks that `folder` is Gho's own: `<base>\Gho`, where `base` is an absolute folder below a
 /// drive root and not the folder holding user profiles (`C:\Users`).
 pub(crate) fn check_folder(folder: &Path) -> Result<(), Refused> {
     let refuse = || Refused::NotArke(folder.to_path_buf());
     let named_arke = folder
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("Arke"));
+        .is_some_and(|n| n.eq_ignore_ascii_case("Gho"));
     let base = folder.parent().ok_or_else(refuse)?;
     let base_is_root = base.parent().is_none();
     let base_holds_profiles = base
@@ -449,7 +437,7 @@ pub(crate) enum Outcome {
 }
 
 /// Ends every other process running `exe` (this one excepted) and returns how many: what is
-/// left once the resident Arke has quit is context menu helpers finishing a command.
+/// left once the resident Gho has quit is context menu helpers finishing a command.
 fn stop_other_copies(exe: &Path) -> usize {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::ProcessStatus::EnumProcesses;
@@ -542,11 +530,11 @@ fn run_step(step: &Step, exe: &Path) -> Outcome {
         Step::QuitArke => {
             use crate::instance::Quit;
             let quit = crate::instance::quit_resident_of(exe, Duration::from_secs(15));
-            // A context menu helper that just ran a command stays a while after Arke quits
-            // (`shell_host.rs`) and keeps the exe busy; Arke is going, so it goes too.
+            // A context menu helper that just ran a command stays a while after Gho quits
+            // (`shell_host.rs`) and keeps the exe busy; Gho is going, so it goes too.
             let stopped = stop_other_copies(exe);
             if stopped > 0 {
-                log::info!("uninstall: stopped {stopped} leftover Arke processes");
+                log::info!("uninstall: stopped {stopped} leftover Gho processes");
             }
             match quit {
                 Quit::Gone => Outcome::Done(None),
@@ -605,7 +593,7 @@ fn run_step(step: &Step, exe: &Path) -> Outcome {
     }
 }
 
-/// Deletes one of Arke's folders after [`check_folder`].
+/// Deletes one of Gho's folders after [`check_folder`].
 fn delete_folder(folder: &Path) -> Outcome {
     if let Err(refused) = check_folder(folder) {
         return Outcome::Failed(refused.to_string());
@@ -672,7 +660,7 @@ fn message_box(text: &str, ask: bool, warning: bool) -> bool {
     };
     use windows::core::PCWSTR;
     let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let title: Vec<u16> = "Arke".encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "Gho".encode_utf16().chain(std::iter::once(0)).collect();
     let mut style = MB_SETFOREGROUND;
     style |= if ask { MB_YESNO | MB_DEFBUTTON2 } else { MB_OK };
     style |= if ask || warning {
@@ -696,7 +684,7 @@ pub(crate) fn run_cli(args: &[String]) -> std::process::ExitCode {
     }
     // Asks the service manager only; nothing is changed.
     let Some(machine) = Machine::detect(arke_indexd::client::installed()) else {
-        console::stderr("arke: cannot find its own exe\n");
+        console::stderr("gho: cannot find its own exe\n");
         return std::process::ExitCode::FAILURE;
     };
     let steps = plan(&machine, options.keep_settings);
@@ -754,7 +742,7 @@ pub(crate) fn start_from_app(keep_settings: bool) -> std::io::Result<()> {
     if crate::update::installed_by_setup()
         && let Some(dir) = exe.parent()
     {
-        // The installer's uninstaller: it runs `--uninstall --quiet` for Arke's own changes, then
+        // The installer's uninstaller: it runs `--uninstall --quiet` for Gho's own changes, then
         // removes the files and the entry in Settings > Apps. The user already confirmed here.
         return std::process::Command::new(dir.join(crate::update::SETUP_UNINSTALLER))
             .arg("/SILENT")
@@ -773,7 +761,7 @@ pub(crate) fn start_from_app(keep_settings: bool) -> std::io::Result<()> {
         .arg(WAIT_PID)
         .arg(std::process::id().to_string())
         // The summary in the language the app shows now (the settings may be gone by then).
-        .env("ARKE_LANG", &*rust_i18n::locale())
+        .env("GHO_LANG", &*rust_i18n::locale())
         .current_dir(std::env::temp_dir())
         .creation_flags(CREATE_NO_WINDOW);
     if keep_settings {
@@ -788,7 +776,7 @@ mod tests {
 
     fn machine(root: &Path) -> Machine {
         Machine {
-            exe: root.join("Tools").join("arke.exe"),
+            exe: root.join("Tools").join("gho.exe"),
             appdata: Some(root.join("Roaming")),
             local_appdata: Some(root.join("Local")),
             manager: None,
@@ -835,20 +823,20 @@ mod tests {
                 Step::DeleteShortcut(
                     Shortcut::StartMenu,
                     PathBuf::from(
-                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Arke.lnk"
+                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Gho.lnk"
                     )
                 ),
                 Step::DeleteShortcut(
                     Shortcut::Startup,
                     PathBuf::from(
-                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Arke.lnk"
+                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Gho.lnk"
                     )
                 ),
                 Step::ForgetPasswords,
                 Step::ClearJumpList,
-                Step::DeleteData(PathBuf::from(r"C:\Users\me\AppData\Local\Arke")),
-                Step::DeleteSettings(PathBuf::from(r"C:\Users\me\AppData\Roaming\Arke")),
-                Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\arke.exe")),
+                Step::DeleteData(PathBuf::from(r"C:\Users\me\AppData\Local\Gho")),
+                Step::DeleteSettings(PathBuf::from(r"C:\Users\me\AppData\Roaming\Gho")),
+                Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\gho.exe")),
             ]
         );
     }
@@ -858,7 +846,7 @@ mod tests {
     #[test]
     fn another_copy_keeps_what_is_shared() {
         let root = Path::new(r"C:\Users\me\AppData");
-        let other = PathBuf::from(r"C:\Users\me\AppData\Local\Programs\Arke\arke.exe");
+        let other = PathBuf::from(r"C:\Users\me\AppData\Local\Programs\Gho\gho.exe");
         let mut m = machine(root);
         m.service = true;
         m.others = vec![other.clone()];
@@ -871,22 +859,22 @@ mod tests {
                     Step::KeepShared(other.clone()),
                     Step::RestoreFolderHandler {
                         settings: Some(PathBuf::from(
-                            r"C:\Users\me\AppData\Roaming\Arke\settings.json"
+                            r"C:\Users\me\AppData\Roaming\Gho\settings.json"
                         )),
                     },
                     Step::DeleteShortcut(
                         Shortcut::StartMenu,
                         PathBuf::from(
-                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Arke.lnk"
+                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Gho.lnk"
                         )
                     ),
                     Step::DeleteShortcut(
                         Shortcut::Startup,
                         PathBuf::from(
-                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Arke.lnk"
+                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Gho.lnk"
                         )
                     ),
-                    Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\arke.exe")),
+                    Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\gho.exe")),
                 ]
             );
         }
@@ -907,11 +895,11 @@ mod tests {
     #[test]
     fn other_copies_are_existing_files_listed_once() {
         let dir =
-            std::env::temp_dir().join(format!("arke-uninstall-others-{}", std::process::id()));
+            std::env::temp_dir().join(format!("gho-uninstall-others-{}", std::process::id()));
         let (me, other, missing) = (
-            dir.join("a").join("arke.exe"),
-            dir.join("b").join("arke.exe"),
-            dir.join("c").join("arke.exe"),
+            dir.join("a").join("gho.exe"),
+            dir.join("b").join("gho.exe"),
+            dir.join("c").join("gho.exe"),
         );
         for exe in [&me, &other] {
             std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
@@ -925,17 +913,17 @@ mod tests {
 
     #[test]
     fn matches_its_own_exe_only() {
-        let exe = Path::new(r"C:\Users\me\AppData\Local\Programs\Arke\arke.exe");
+        let exe = Path::new(r"C:\Users\me\AppData\Local\Programs\Gho\gho.exe");
         assert!(crate::instance::same_file(
             Path::new(r"c:\users\ME\appdata\local\programs\arke\ARKE.EXE"),
             exe
         ));
         assert!(!crate::instance::same_file(
-            Path::new(r"D:\Arke\arke.exe"),
+            Path::new(r"D:\Gho\gho.exe"),
             exe
         ));
         assert!(!crate::instance::same_file(
-            Path::new(r"C:\Users\me\AppData\Local\Programs\Arke\arke.exe.old"),
+            Path::new(r"C:\Users\me\AppData\Local\Programs\Gho\gho.exe.old"),
             exe
         ));
     }
@@ -944,7 +932,7 @@ mod tests {
     fn leaves_an_installed_copy_to_its_uninstaller() {
         let root = Path::new(r"C:\Users\me\AppData");
         let mut m = machine(root);
-        m.exe = PathBuf::from(r"C:\Users\me\AppData\Local\Programs\Arke\arke.exe");
+        m.exe = PathBuf::from(r"C:\Users\me\AppData\Local\Programs\Gho\gho.exe");
         m.setup = true;
         let steps = plan(&m, false);
         assert_eq!(steps.last(), Some(&Step::LeaveToSetup));
@@ -954,7 +942,7 @@ mod tests {
                 .any(|s| matches!(s, Step::DeleteShortcut(Shortcut::StartMenu, _))),
             "the installer's shortcut goes with its uninstaller"
         );
-        assert!(steps.contains(&Step::DeleteSettings(root.join("Roaming").join("Arke"))));
+        assert!(steps.contains(&Step::DeleteSettings(root.join("Roaming").join("Gho"))));
         assert!(
             steps
                 .iter()
@@ -966,7 +954,7 @@ mod tests {
     fn keeps_settings_and_package_managed_exes() {
         let root = Path::new(r"C:\Users\me\AppData");
         let mut m = machine(root);
-        m.exe = PathBuf::from(r"C:\Users\me\scoop\apps\arke\current\arke.exe");
+        m.exe = PathBuf::from(r"C:\Users\me\scoop\apps\gho\current\gho.exe");
         m.manager = crate::update::package_manager_for(&m.exe, &[]);
         let steps = plan(&m, true);
         assert!(
@@ -975,11 +963,11 @@ mod tests {
         );
         assert!(steps.contains(&Step::RestoreFolderHandler {
             settings: Some(PathBuf::from(
-                r"C:\Users\me\AppData\Roaming\Arke\settings.json"
+                r"C:\Users\me\AppData\Roaming\Gho\settings.json"
             ))
         }));
         assert!(steps.contains(&Step::KeepSettings(PathBuf::from(
-            r"C:\Users\me\AppData\Roaming\Arke"
+            r"C:\Users\me\AppData\Roaming\Gho"
         ))));
         assert!(
             !steps.iter().any(|s| matches!(s, Step::DeleteSettings(_))),
@@ -988,16 +976,16 @@ mod tests {
         // Passwords go even when settings stay.
         assert!(steps.contains(&Step::ForgetPasswords));
         assert_eq!(steps.last(), Some(&Step::KeepExe(PackageManager::Scoop)));
-        // winget's portable folder too; a plain folder is Arke's to delete.
+        // winget's portable folder too; a plain folder is Gho's to delete.
         let winget = PathBuf::from(
-            r"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Koimsurai.Arke_x\arke.exe",
+            r"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Gho.Gho_x\gho.exe",
         );
         m.manager = crate::update::package_manager_for(&winget, &[]);
         assert_eq!(
             plan(&m, false).last(),
             Some(&Step::KeepExe(PackageManager::Winget))
         );
-        m.exe = PathBuf::from(r"D:\Apps\Arke\arke.exe");
+        m.exe = PathBuf::from(r"D:\Apps\Gho\gho.exe");
         m.manager = crate::update::package_manager_for(&m.exe, &[]);
         assert_eq!(
             plan(&m, false).last(),
@@ -1007,7 +995,7 @@ mod tests {
 
     #[test]
     fn sandbox_and_missing_folders_leave_steps_out() {
-        let mut m = machine(Path::new(r"C:\Temp\arke-test"));
+        let mut m = machine(Path::new(r"C:\Temp\gho-test"));
         m.sandbox = true;
         m.appdata = None;
         let steps = plan(&m, false);
@@ -1019,22 +1007,22 @@ mod tests {
                 .any(|s| matches!(s, Step::DeleteShortcut(..) | Step::DeleteSettings(_)))
         );
         assert!(steps.contains(&Step::DeleteData(PathBuf::from(
-            r"C:\Temp\arke-test\Local\Arke"
+            r"C:\Temp\gho-test\Local\Gho"
         ))));
     }
 
     #[test]
     fn refuses_folders_that_are_not_arkes_own() {
-        assert!(check_folder(Path::new(r"C:\Users\me\AppData\Roaming\Arke")).is_ok());
+        assert!(check_folder(Path::new(r"C:\Users\me\AppData\Roaming\Gho")).is_ok());
         assert!(check_folder(Path::new(r"C:\Users\me\AppData\Local\arke")).is_ok());
         for bad in [
-            r"C:\Arke",
+            r"C:\Gho",
             r"C:\",
             r"C:\Users\me\AppData\Roaming",
-            r"C:\Users\Arke",
-            r"Arke",
-            r"AppData\Arke",
-            r"C:\Users\me\AppData\Roaming\Arke\..",
+            r"C:\Users\Gho",
+            r"Gho",
+            r"AppData\Gho",
+            r"C:\Users\me\AppData\Roaming\Gho\..",
             r"C:\Users\me\AppData\Roaming\Arkey",
         ] {
             assert!(check_folder(Path::new(bad)).is_err(), "{bad}");
@@ -1043,10 +1031,10 @@ mod tests {
 
     #[test]
     fn deletes_only_the_arke_folder_in_a_temp_profile() {
-        let root = std::env::temp_dir().join(format!("arke-test-uninstall-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gho-test-uninstall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let roaming = root.join("Roaming");
-        let arke = roaming.join("Arke");
+        let arke = roaming.join("Gho");
         std::fs::create_dir_all(arke.join("sub")).unwrap();
         std::fs::write(arke.join("settings.json"), b"{}").unwrap();
         std::fs::write(arke.join("sub").join("x.json"), b"{}").unwrap();
@@ -1066,15 +1054,15 @@ mod tests {
 
     #[test]
     fn exe_deletion_quotes_the_path_and_retries() {
-        let exe = Path::new(r"C:\Program Files (x86)\My Tools & Co\arke.exe");
+        let exe = Path::new(r"C:\Program Files (x86)\My Tools & Co\gho.exe");
         assert!(check_exe(exe).is_ok());
         let command = delete_exe_command(exe);
-        assert!(command.contains(r#"del /f /q "C:\Program Files (x86)\My Tools & Co\arke.exe""#));
-        assert!(command.contains(r#""C:\Program Files (x86)\My Tools & Co\arke.exe.old""#));
+        assert!(command.contains(r#"del /f /q "C:\Program Files (x86)\My Tools & Co\gho.exe""#));
+        assert!(command.contains(r#""C:\Program Files (x86)\My Tools & Co\gho.exe.old""#));
         assert!(command.contains("for /l %i in (1,1,60)"));
-        assert!(check_exe(Path::new(r"C:\x\100%\arke.exe")).is_err());
+        assert!(check_exe(Path::new(r"C:\x\100%\gho.exe")).is_err());
         assert!(check_exe(Path::new(r"C:\x\arke.dll")).is_err());
-        assert!(check_exe(Path::new(r"arke.exe")).is_err());
+        assert!(check_exe(Path::new(r"gho.exe")).is_err());
     }
 
     #[test]

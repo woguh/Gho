@@ -1,9 +1,9 @@
-//! Arke's optional background service `arke-indexd`, plus the parts Arke itself uses (protocol,
+//! Gho's optional background service `arke-indexd`, plus the parts Gho itself uses (protocol,
 //! client).
 //!
 //! The service (journal reading, pipe server, install) also lives here, entered through
-//! [`cli::run`]: release builds run it as `arke.exe --indexd <command>`, and development can use
-//! the standalone `arke-indexd.exe`.
+//! [`cli::run`]: release builds run it as `gho.exe --indexd <command>`, and development can use
+//! the standalone `gho-indexd.exe`.
 
 #![cfg_attr(
     test,

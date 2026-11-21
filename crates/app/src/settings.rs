@@ -1,6 +1,6 @@
 //! User settings: pins, favorite tiles, recent folders, tab layout, density, and the Settings page toggles.
 //!
-//! Stored in `%APPDATA%\Arke\settings.json`, never the registry. Reads and writes happen on background
+//! Stored in `%APPDATA%\Gho\settings.json`, never the registry. Reads and writes happen on background
 //! threads. Startup renders with defaults and updates once the file is read. Writes are debounced to
 //! coalesce bursts, and go to a temp file that is then renamed so a crash cannot leave a broken file.
 //!
@@ -23,7 +23,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// and the file is applied when it arrives (e.g. %APPDATA% on a slow network).
 const STARTUP_WAIT: Duration = Duration::from_millis(60);
 /// Most windows a restored session opens: each takes a moment to open, and many at once would
-/// keep a second `arke.exe` waiting.
+/// keep a second `gho.exe` waiting.
 pub(crate) const RESTORED_WINDOWS_MAX: usize = 20;
 /// Number of recent folders to remember.
 pub(crate) const RECENT_MAX: usize = 50;
@@ -53,9 +53,9 @@ pub(crate) enum PinSlot {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TabLayout {
     /// Tabs in the sidebar (Arc).
-    #[default]
     Vertical,
     /// Tabs on top (browsers, Windows 11 Explorer).
+    #[default]
     Horizontal,
 }
 
@@ -88,7 +88,7 @@ pub(crate) enum ThemeMode {
 #[serde(from = "String", into = "String")]
 pub(crate) enum Accent {
     #[default]
-    Arke,
+    Gho,
     Windows,
     /// 0xRRGGBB
     Color(u32),
@@ -121,7 +121,7 @@ impl From<String> for Accent {
     fn from(text: String) -> Self {
         match text.trim().to_ascii_lowercase().as_str() {
             "windows" => Self::Windows,
-            other => Self::parse_hex(other).map_or(Self::Arke, Self::Color),
+            other => Self::parse_hex(other).map_or(Self::Gho, Self::Color),
         }
     }
 }
@@ -129,7 +129,7 @@ impl From<String> for Accent {
 impl From<Accent> for String {
     fn from(accent: Accent) -> Self {
         match accent {
-            Accent::Arke => "arke".into(),
+            Accent::Gho => "arke".into(),
             Accent::Windows => "windows".into(),
             Accent::Color(color) => Accent::hex(color).to_ascii_lowercase(),
         }
@@ -166,23 +166,13 @@ impl From<Tint> for String {
     }
 }
 
-/// Background of the dark theme: near-black (since 0.5) or the gray of Arke 0.4 and earlier.
+/// Background of the dark theme: near-black (since 0.5) or the gray of Gho 0.4 and earlier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DarkShade {
     #[default]
     Black,
     Gray,
-}
-
-/// Window background material. Mica needs Windows 11; everything else is solid.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Material {
-    #[default]
-    Mica,
-    MicaAlt,
-    Solid,
 }
 
 /// Where a new window opens when no path is given.
@@ -194,7 +184,7 @@ pub(crate) enum StartLocation {
     Home,
     /// The last folder visited.
     LastFolder,
-    /// Every window open when Arke last quit, with all its tabs and splits, like a browser. If a
+    /// Every window open when Gho last quit, with all its tabs and splits, like a browser. If a
     /// window is already open, new windows open Home.
     LastSession,
     /// Home page (recent files, drives, network locations).
@@ -414,9 +404,9 @@ pub(crate) enum Language {
 }
 
 impl Language {
-    /// Locale for this option. `ARKE_LANG` always wins (tests, debugging).
+    /// Locale for this option. `GHO_LANG` always wins (tests, debugging).
     pub(crate) fn locale(self) -> String {
-        if std::env::var_os("ARKE_LANG").is_some() {
+        if std::env::var_os("GHO_LANG").is_some() {
             return crate::win::ui_locale();
         }
         match self {
@@ -451,9 +441,12 @@ pub(crate) struct Settings {
     pub(crate) favorites: Option<Vec<PathBuf>>,
     /// Recycle Bin row at the end of the pinned list.
     pub(crate) recycle_pinned: bool,
+    pub(crate) recycle_large_icons: bool,
     /// Recent folders, newest first (for Ctrl+T).
     pub(crate) recent: Vec<PathBuf>,
     pub(crate) tab_layout: TabLayout,
+    pub(crate) show_network_sidebar: bool,
+    pub(crate) icon_grid_size: Option<crate::explorer::IconSize>,
     /// Opening a folder in a new tab switches to a tab already showing it instead.
     pub(crate) one_tab_per_folder: bool,
     /// What Ctrl+T does (#90).
@@ -461,7 +454,7 @@ pub(crate) struct Settings {
     pub(crate) density: Density,
     /// Preview pane on the right.
     pub(crate) preview_pane: bool,
-    /// Space hands the item to QuickLook (QL-Win) instead of Arke's Quick Look (offered only
+    /// Space hands the item to QuickLook (QL-Win) instead of Gho's Quick Look (offered only
     /// when it is installed).
     pub(crate) space_quicklook: bool,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
@@ -498,9 +491,11 @@ pub(crate) struct Settings {
     pub(crate) sidebar_peek: bool,
     pub(crate) accent: Accent,
     pub(crate) tint: Tint,
-    pub(crate) material: Material,
+    pub(crate) window_transparency: u8,
     /// UI font name; empty means default.
     pub(crate) font: String,
+    /// Fonts explicitly added to the short font picker.
+    pub(crate) added_fonts: Vec<String>,
     /// Image drawn under the file list.
     pub(crate) background_image: Option<PathBuf>,
     /// Background image opacity in percent.
@@ -529,13 +524,13 @@ pub(crate) struct Settings {
     pub(crate) remember_folder_views: bool,
     /// Keep running in the background after the last window closes, for faster reopening.
     pub(crate) keep_running: bool,
-    /// Show folders opened from anywhere in Arke instead of File Explorer (`win_takeover.rs`).
-    /// Only while Arke runs in the background; needs `keep_running`.
+    /// Show folders opened from anywhere in Gho instead of File Explorer (`win_takeover.rs`).
+    /// Only while Gho runs in the background; needs `keep_running`.
     pub(crate) open_folders_in_arke: bool,
     /// With `open_folders_in_arke`, Win+E and File Explorer started from the taskbar or Start
-    /// (the same verb) open Arke too. Off: File Explorer started on purpose stays File Explorer.
+    /// (the same verb) open Gho too. Off: File Explorer started on purpose stays File Explorer.
     pub(crate) win_e_opens_arke: bool,
-    /// One window: folders from other programs (#11), Win+E and Arke started again open as a tab
+    /// One window: folders from other programs (#11), Win+E and Gho started again open as a tab
     /// in the window used last instead of a window of their own. "Open in new window" still opens
     /// one. Before 0.7 `open_external_in_tab` (see [`Settings::migrate_single_window`]).
     pub(crate) single_window: bool,
@@ -575,6 +570,8 @@ pub(crate) struct Settings {
     pub(crate) details_tree: bool,
     /// Full date and time for modified dates instead of the short form ("Today 07:49").
     pub(crate) full_dates: bool,
+    /// Put the selection summary in the footer of the active file pane.
+    pub(crate) selection_bottom_right: bool,
     /// Visible columns in details view.
     pub(crate) show_modified: bool,
     /// Created column in details view, hidden by default.
@@ -599,7 +596,7 @@ pub(crate) struct Settings {
     pub(crate) decimal_sizes: bool,
     /// Notification area icon while running in the background.
     pub(crate) tray_icon: bool,
-    /// Arke context menu entries turned off (keys from `workspace_menuprefs.rs`).
+    /// Gho context menu entries turned off (keys from `workspace_menuprefs.rs`).
     pub(crate) menu_hidden: Vec<String>,
     /// Windows commands pinned to the main menu from "More options" (`explorer_menu::pin_key` keys, in pin order).
     pub(crate) menu_pinned: Vec<String>,
@@ -620,7 +617,7 @@ pub(crate) struct Settings {
     /// version, only for a newer one.
     pub(crate) update_dismissed: Option<String>,
     /// What's new (`whats_new.rs`): open it after an update, and the version it last saw (`None`
-    /// before Arke 0.4 recorded it).
+    /// before Gho 0.4 recorded it).
     pub(crate) whats_new_auto: bool,
     pub(crate) whats_new_seen: Option<String>,
     /// "Open with": custom apps (exe paths) and detected editors to hide.
@@ -628,7 +625,7 @@ pub(crate) struct Settings {
     pub(crate) open_with_hidden: Vec<PathBuf>,
     /// Start in the background at Windows sign-in, via a shortcut in the Startup folder (no registry).
     pub(crate) autostart: bool,
-    /// A shortcut in the Start menu (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Arke.lnk`),
+    /// A shortcut in the Start menu (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Gho.lnk`),
     /// rewritten at every start so it follows a moved exe. No registry.
     pub(crate) start_menu: bool,
     /// The first-run card offering the Start menu shortcut was answered or dismissed.
@@ -636,7 +633,7 @@ pub(crate) struct Settings {
     /// The tabs of the window used last (the first of `session_windows`), which versions before
     /// 0.7 read as the whole last session.
     pub(crate) session: Session,
-    /// Every window open when Arke last quit, the one used last first, for "New windows open to:
+    /// Every window open when Gho last quit, the one used last first, for "New windows open to:
     /// Last tabs" (`session.rs`).
     pub(crate) session_windows: Vec<SessionWindow>,
     /// Last window position and size.
@@ -651,8 +648,11 @@ impl Default for Settings {
             pinned: Vec::new(),
             favorites: None,
             recycle_pinned: true,
+            recycle_large_icons: true,
             recent: Vec::new(),
             tab_layout: TabLayout::default(),
+            show_network_sidebar: false,
+            icon_grid_size: Some(crate::explorer::IconSize::from_px(120.)),
             one_tab_per_folder: true,
             new_tab: NewTabAction::default(),
             density: Density::default(),
@@ -669,19 +669,20 @@ impl Default for Settings {
             net_places: Vec::new(),
             remote_places: Vec::new(),
             place_names: crate::place_names::Names::new(),
-            theme: ThemeMode::default(),
-            accent: Accent::default(),
+            theme: ThemeMode::Dark,
+            accent: Accent::Color(0x0e_8a_8a),
             tint: Tint::default(),
-            material: Material::default(),
-            dark_shade: DarkShade::default(),
+            window_transparency: 20,
+            dark_shade: DarkShade::Gray,
             sidebar_collapsed: false,
             sidebar_peek: true,
             font: String::new(),
+            added_fonts: Vec::new(),
             background_image: None,
             background_opacity: 20,
-            ui_scale: 100,
-            sidebar_width: 0.,
-            show_hidden: false,
+            ui_scale: 110,
+            sidebar_width: 246.,
+            show_hidden: true,
             start_location: StartLocation::default(),
             show_extensions: true,
             show_thumbnails: true,
@@ -691,7 +692,7 @@ impl Default for Settings {
             folders: FolderOrder::default(),
             default_view: ViewMode::default(),
             remember_folder_views: true,
-            keep_running: true,
+            keep_running: false,
             open_folders_in_arke: false,
             win_e_opens_arke: false,
             single_window: true,
@@ -706,30 +707,41 @@ impl Default for Settings {
             use_teracopy: false,
             double_click_up: false,
             folder_sizes: true,
-            hide_dotfiles: false,
+            hide_dotfiles: true,
             show_protected: false,
             single_click: false,
             full_dates: false,
+            selection_bottom_right: true,
             show_modified: true,
             show_created: false,
-            column_widths: ColumnWidths::default(),
+            column_widths: ColumnWidths {
+                name: Some(439),
+                modified: Some(201),
+                kind: Some(111),
+                ..ColumnWidths::default()
+            },
             preview_width: None,
-            column_view_widths: ColumnViewWidths::default(),
+            column_view_widths: ColumnViewWidths {
+                parent: Some(162),
+                current: Some(576),
+            },
             show_type: true,
             show_size: true,
             show_extension: false,
             show_attributes: false,
             show_link_target: false,
-            column_order: Vec::new(),
+            column_order: ["modified", "created", "type", "size", "extension", "attributes", "link_target"]
+                .map(str::to_owned).to_vec(),
             decimal_sizes: false,
             tray_icon: true,
-            menu_hidden: Vec::new(),
+            menu_hidden: ["open_with", "set_background", "search_folder", "terminal"]
+                .map(str::to_owned).to_vec(),
             menu_pinned: Vec::new(),
             menu_pin_owners: std::collections::BTreeMap::new(),
             shortcuts: std::collections::BTreeMap::new(),
             recent_commands: Vec::new(),
             update_channel_choice: None,
-            update_auto: true,
+            update_auto: false,
             update_checked: None,
             update_dismissed: None,
             whats_new_auto: true,
@@ -738,7 +750,7 @@ impl Default for Settings {
             open_with_hidden: Vec::new(),
             show_checkboxes: false,
             group_rows: false,
-            details_tree: false,
+            details_tree: true,
             autostart: false,
             start_menu: false,
             start_menu_offered: false,
@@ -980,7 +992,7 @@ pub(crate) struct SettingsStore {
     pub(crate) loaded: bool,
     /// Last folder before the previous exit (first recent entry at load time), for "Open at last location".
     pub(crate) last_session_folder: Option<PathBuf>,
-    /// There was no settings file at startup: Arke runs for the first time with this profile.
+    /// There was no settings file at startup: Gho runs for the first time with this profile.
     pub(crate) first_run: bool,
     path: Option<PathBuf>,
     save_task: Option<Task<()>>,
@@ -1008,7 +1020,14 @@ impl SettingsStore {
                     // A broken file is not a first run: it is kept, and defaults are used.
                     let first_run = loaded.is_none() && !path.exists();
                     // No file (first run) still has to report "loaded" with defaults, otherwise nothing is saved until the next launch.
-                    let _ = tx.send((loaded.unwrap_or_default(), first_run));
+                    let settings = loaded.unwrap_or_else(|| {
+                        if first_run {
+                            import_legacy_pins(&path)
+                        } else {
+                            Settings::default()
+                        }
+                    });
+                    let _ = tx.send((settings, first_run));
                 });
             if spawned.is_ok() {
                 // Wait briefly. The UI thread does not touch the file, it only waits for the background result.
@@ -1176,12 +1195,12 @@ fn save_change(path: &Path, settings: &Settings, change: u64, written: &parking_
     }
 }
 
-/// `%APPDATA%\Arke\settings.json` (string handling only).
+/// `%APPDATA%\Gho\settings.json` (string handling only).
 pub(crate) fn default_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Arke").join("settings.json"))
+    std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Gho").join("settings.json"))
 }
 
-/// Turns "Open folders in Arke" off in the settings file (for `--restore-explorer`, which runs
+/// Turns "Open folders in Gho" off in the settings file (for `--restore-explorer`, which runs
 /// without the UI). A missing file counts as off; an unreadable one is left untouched.
 pub(crate) fn turn_off_takeover(path: &Path) -> bool {
     if !path.exists() {
@@ -1197,7 +1216,7 @@ pub(crate) fn turn_off_takeover(path: &Path) -> bool {
     save(path, &settings).is_ok()
 }
 
-/// The "Win+E and the File Explorer icon open Arke too" switch, read straight from the settings
+/// The "Win+E and the File Explorer icon open Gho too" switch, read straight from the settings
 /// file before anything else starts (the folder handler deciding where Home goes). Off when the
 /// file is missing or unreadable; nothing is written.
 pub(crate) fn home_opens_arke() -> bool {
@@ -1220,6 +1239,34 @@ fn win_e_switch(bytes: &[u8]) -> bool {
 fn load(path: &Path) -> Option<Settings> {
     let bytes = std::fs::read(path).ok()?;
     parse_settings(&bytes, path)
+}
+
+fn import_legacy_pins(path: &Path) -> Settings {
+    #[derive(Deserialize)]
+    struct LegacyPreferences {
+        favorites: Vec<PathBuf>,
+    }
+
+    let mut settings = Settings::default();
+    if default_path().as_deref() != Some(path) {
+        return settings;
+    }
+    let Some(legacy) = std::env::var_os("LOCALAPPDATA")
+        .map(|dir| PathBuf::from(dir).join("Gho").join("settings.json"))
+        .filter(|legacy| legacy != path)
+    else {
+        return settings;
+    };
+    if let Ok(bytes) = std::fs::read(legacy)
+        && let Ok(previous) = serde_json::from_slice::<LegacyPreferences>(&bytes)
+    {
+        for pin in previous.favorites {
+            if pin.is_absolute() && !settings.pinned.contains(&pin) {
+                settings.pinned.push(pin);
+            }
+        }
+    }
+    settings
 }
 
 /// Parses the settings file. Strips a leading BOM first: Notepad and PowerShell add one for UTF-8 and
@@ -1357,15 +1404,15 @@ pub(crate) enum BackupError {
     /// The file is not JSON.
     #[error("{}", rust_i18n::t!("backup.not_json"))]
     NotJson(#[source] serde_json::Error),
-    /// The file is JSON but not Arke settings.
+    /// The file is JSON but not Gho settings.
     #[error("{}", rust_i18n::t!("backup.not_arke"))]
     NotArke,
-    /// The file looks like Arke settings but a field does not fit.
+    /// The file looks like Gho settings but a field does not fit.
     #[error("{}", rust_i18n::t!("backup.broken", error = .0))]
     Broken(#[source] serde_json::Error),
 }
 
-/// Marker in exported files so import only accepts Arke settings, not arbitrary JSON.
+/// Marker in exported files so import only accepts Gho settings, not arbitrary JSON.
 const EXPORT_MARK: &str = "arke_settings_export";
 
 impl Settings {
@@ -1398,7 +1445,7 @@ pub(crate) fn export_json(settings: &Settings) -> Result<Vec<u8>, BackupError> {
     serde_json::to_vec_pretty(&value).map_err(BackupError::Serialize)
 }
 
-/// Parses an exported file (pure). Also accepts Arke's own `settings.json` (marker present, or settings-only fields).
+/// Parses an exported file (pure). Also accepts Gho's own `settings.json` (marker present, or settings-only fields).
 pub(crate) fn parse_export(bytes: &[u8]) -> Result<Settings, BackupError> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(BackupError::NotJson)?;
@@ -1528,7 +1575,7 @@ mod tests {
         assert!(!json.contains("open_external_in_tab"), "{json}");
     }
 
-    /// A file with both the old switch and single window mode (an older Arke ran after 0.7 and
+    /// A file with both the old switch and single window mode (an older Gho ran after 0.7 and
     /// kept the key it knew) is read, not replaced by the defaults; the new key wins.
     #[test]
     fn both_tab_switches_in_one_file_still_read() {
@@ -1549,7 +1596,7 @@ mod tests {
     /// leaves the newer one in the file.
     #[test]
     fn an_older_write_never_replaces_a_newer_one() {
-        let dir = std::env::temp_dir().join(format!("arke-save-order-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-save-order-{}", std::process::id()));
         let path = dir.join("settings.json");
         let written = parking_lot::Mutex::new(0);
         let with_recent = |p: &str| Settings {
@@ -1771,7 +1818,7 @@ mod tests {
 
     #[test]
     fn round_trips_and_tolerates_missing_fields() {
-        let dir = std::env::temp_dir().join(format!("arke-settings-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-settings-test-{}", std::process::id()));
         let path = dir.join("settings.json");
         let mut s = Settings::default();
         s.toggle_pin(Path::new(r"C:\a"), &[]);
@@ -1790,9 +1837,9 @@ mod tests {
         std::fs::write(&path, br#"{"pinned":["D:\\x"]}"#).unwrap();
         let old = load(&path).unwrap();
         assert_eq!(old.pinned, [PathBuf::from(r"D:\x")]);
-        assert_eq!(old.tab_layout, TabLayout::Vertical);
+        assert_eq!(old.tab_layout, TabLayout::Horizontal);
         assert!(
-            old.show_extensions && old.show_thumbnails && old.keep_running && old.fast_recycle,
+            old.show_extensions && old.show_thumbnails && !old.keep_running && old.fast_recycle,
             "new switches default to on"
         );
         assert!(
@@ -1822,7 +1869,7 @@ mod tests {
         assert_eq!(blue.density, Density::Compact);
         std::fs::write(&path, br#"{"accent":"sparkly","density":"compact"}"#).unwrap();
         let odd = load(&path).unwrap();
-        assert_eq!(odd.accent, Accent::Arke);
+        assert_eq!(odd.accent, Accent::Gho);
         assert_eq!(odd.density, Density::Compact);
         let windows = Settings {
             accent: Accent::Windows,
@@ -1832,10 +1879,7 @@ mod tests {
         assert_eq!(load(&path).unwrap().accent, Accent::Windows);
         std::fs::write(&path, br#"{"tint":"accent","material":"mica_alt"}"#).unwrap();
         let look = load(&path).unwrap();
-        assert_eq!(
-            (look.tint, look.material),
-            (Tint::Accent, Material::MicaAlt)
-        );
+        assert_eq!((look.tint, look.window_transparency), (Tint::Accent, 0));
         std::fs::write(&path, br##"{"tint":"#102030"}"##).unwrap();
         assert_eq!(load(&path).unwrap().tint, Tint::Color(0x10_2030));
         assert_eq!(Accent::parse_hex("#0af"), Some(0x00aaff));
@@ -1916,7 +1960,7 @@ mod tests {
 
     #[test]
     fn uninstall_keeps_settings_but_turns_takeover_off() {
-        let dir = std::env::temp_dir().join(format!("arke-test-takeover-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-test-takeover-{}", std::process::id()));
         let path = dir.join("settings.json");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(turn_off_takeover(&path), "no file, nothing to do");

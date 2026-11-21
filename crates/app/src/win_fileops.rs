@@ -4,7 +4,7 @@
 //!   progress, conflicts, confirmations and the Recycle Bin. Each operation initializes
 //!   an STA on the caller's background thread.
 //! - The clipboard uses CF_HDROP + "Preferred DropEffect", the format Explorer reads and
-//!   writes, so copy/paste works between Arke and Explorer in both directions.
+//!   writes, so copy/paste works between Gho and Explorer in both directions.
 //!
 //! Everything here can block (dialogs, clipboard held by another app, network paths), so
 //! call only from background threads.
@@ -110,7 +110,7 @@ mod recorder {
     #[windows::core::implement(IFileOperationProgressSink)]
     pub(super) struct Recorder {
         pub(super) done: std::cell::RefCell<Vec<Done>>,
-        /// Set when Arke draws its own progress: progress goes here, cancel is read here.
+        /// Set when Gho draws its own progress: progress goes here, cancel is read here.
         pub(super) progress: Option<std::sync::Arc<crate::shell::OpProgress>>,
         /// Failed items (path when known, display name, reason), reported together when Windows
         /// shows no error UI.
@@ -559,7 +559,7 @@ pub(crate) fn perform_undoable(
 }
 
 thread_local! {
-    /// Hide Windows' progress window for the operation on this thread; Arke draws its own.
+    /// Hide Windows' progress window for the operation on this thread; Gho draws its own.
     static HIDE_PROGRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -570,7 +570,7 @@ pub(crate) fn perform_tracked(
     owner: Option<isize>,
     progress: &std::sync::Arc<crate::shell::OpProgress>,
 ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
-    // Permanent deletes are done by Arke (no Windows error UI, links removed without touching
+    // Permanent deletes are done by Gho (no Windows error UI, links removed without touching
     // their targets; see win_purge.rs). Nothing to undo.
     if let FileOp::Delete {
         paths,
@@ -687,7 +687,7 @@ fn perform_recorded(
         }
     }
     explain(&mut failed);
-    // With Arke's own progress there is no error UI (FOF_NOERRORUI); report failures at the end.
+    // With Gho's own progress there is no error UI (FOF_NOERRORUI); report failures at the end.
     let result = match result {
         Ok(_) if !failed.is_empty() => Err(ShellError::Items { failed }),
         other => other,
@@ -854,7 +854,7 @@ pub(crate) fn undo(
     undo_with(undo, owner, silent, None)
 }
 
-/// Undo with progress shown in Arke instead of Windows' progress window.
+/// Undo with progress shown in Gho instead of Windows' progress window.
 pub(crate) fn undo_tracked(
     undo: &Undo,
     owner: Option<isize>,
@@ -951,7 +951,7 @@ pub(crate) fn in_recycle_bin(path: &Path) -> bool {
         && parts.next().is_none()
 }
 
-/// Permanently deletes Recycle Bin items (Arke has already asked) with Arke's own walk, not
+/// Permanently deletes Recycle Bin items (Gho has already asked) with Gho's own walk, not
 /// the copy engine: no Windows dialogs, progress and cancel through `progress`, per-item
 /// failures reported while the rest continues (see [`crate::win_purge::purge_bin`]). If any
 /// item is outside the Recycle Bin, the whole batch is rejected and nothing is deleted.
@@ -1050,7 +1050,7 @@ fn run(
                 if *recycle {
                     flags |= FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE;
                 } else {
-                    // Arke has already confirmed the permanent delete.
+                    // Gho has already confirmed the permanent delete.
                     flags |= FOF_NOCONFIRMATION;
                 }
                 let mut queued = 0usize;
@@ -1120,7 +1120,7 @@ unsafe fn finish(
     silent: bool,
 ) -> Result<OpOutcome, ShellError> {
     let flags = if silent { flags | FOF_NO_UI } else { flags };
-    // With Arke's own progress: no progress window (FOF_SILENT) and no error UI
+    // With Gho's own progress: no progress window (FOF_SILENT) and no error UI
     // (FOF_NOERRORUI; failures are skipped and reported at the end). Confirmations remain.
     let flags = if HIDE_PROGRESS.get() {
         flags | windows::Win32::UI::Shell::FOF_SILENT | windows::Win32::UI::Shell::FOF_NOERRORUI
@@ -1131,7 +1131,7 @@ unsafe fn finish(
     unsafe {
         fo.SetOperationFlags(flags)?;
         if let (Some(hwnd), false) = (owner, silent) {
-            // Parent dialogs to the Arke window; failure doesn't affect the operation.
+            // Parent dialogs to the Gho window; failure doesn't affect the operation.
             let _ = fo.SetOwnerWindow(HWND(hwnd as *mut _));
         }
         let result = fo.PerformOperations();
@@ -1204,7 +1204,7 @@ pub(crate) fn drag_out(
         if let Some(image) = image {
             crate::win_dragimage::attach(&data, image);
         }
-        // Custom drop source: cancel when the cursor returns to the Arke window so Arke's
+        // Custom drop source: cancel when the cursor returns to the Gho window so Gho's
         // internal drag can take over.
         let home = drag_home();
         let source = drag_source::ReturnAware::new(home);
@@ -1229,7 +1229,7 @@ pub(crate) fn drag_out(
     }
 }
 
-/// The Arke window the drag started in: the one holding the mouse since the press. A press on a
+/// The Gho window the drag started in: the one holding the mouse since the press. A press on a
 /// window behind another program doesn't activate it (like Explorer, so the window doesn't cover
 /// the drop target), so the active window can be none; it is the fallback.
 fn drag_home() -> HWND {
@@ -1389,7 +1389,7 @@ fn common_parent(paths: &[PathBuf]) -> Option<&Path> {
 }
 
 /// Whether the top-level window under the cursor is another one than `home`: another program's
-/// window on top of Arke (a launcher toolbar, an always-on-top window), or outside Arke
+/// window on top of Gho (a launcher toolbar, an always-on-top window), or outside Gho
 /// altogether. Windows that ignore the mouse (the drag image) aren't counted.
 pub(crate) fn other_window_at_cursor(home: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -1439,13 +1439,13 @@ pub(crate) fn window_at_cursor() -> Option<(isize, (i32, i32))> {
 pub(crate) enum DragOutcome {
     Copied,
     Moved,
-    /// Dragged back onto the Arke window; the Windows drag was cancelled.
+    /// Dragged back onto the Gho window; the Windows drag was cancelled.
     Returned,
 }
 
 /// Drop source for dragging out. Behaves like the system default (Esc cancels, releasing
 /// the button drops, default cursors), but also cancels once the cursor is back inside the
-/// Arke client area so Arke's own drag takes over. Otherwise GPUI reports every drop as a
+/// Gho client area so Gho's own drag takes over. Otherwise GPUI reports every drop as a
 /// copy and drop targets don't highlight. `#[implement]` output trips two pedantic lints,
 /// allowed for this module.
 #[allow(
@@ -1484,7 +1484,7 @@ mod drag_source {
             }
         }
 
-        /// Whether the cursor is inside the Arke client area, on Arke itself rather than on
+        /// Whether the cursor is inside the Gho client area, on Gho itself rather than on
         /// another program's window on top of it (#128).
         fn cursor_home(&self) -> bool {
             if self.home.is_invalid() || super::other_window_at_cursor(self.home) {
@@ -1620,7 +1620,7 @@ impl MessageWindow {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("STATIC"),
-                w!("arke-clipboard"),
+                w!("gho-clipboard"),
                 WINDOW_STYLE(0),
                 0,
                 0,
@@ -1856,6 +1856,7 @@ pub(crate) fn clipboard_seq() -> u32 {
 pub(crate) fn clipboard_has_files() -> bool {
     // SAFETY: only checks format availability; non-blocking.
     unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok()
+        || crate::win_virtual_drop::clipboard_has_virtual_files()
 }
 
 #[cfg(test)]
@@ -1872,7 +1873,7 @@ mod tests {
     impl Sandbox {
         fn new(tag: &str) -> Self {
             let dir = crate::win::long_temp_dir()
-                .join(format!("arke-fileop-test-{tag}-{}", std::process::id()));
+                .join(format!("gho-fileop-test-{tag}-{}", std::process::id()));
             assert!(dir.starts_with(crate::win::long_temp_dir()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
@@ -2180,7 +2181,7 @@ mod tests {
                     && item.from.components().any(|c| {
                         c.as_os_str()
                             .to_string_lossy()
-                            .starts_with("arke-fileop-test-bin-")
+                            .starts_with("gho-fileop-test-bin-")
                     })
             })
             .collect();
@@ -2299,7 +2300,7 @@ mod tests {
         assert!(progress.done.load(std::sync::atomic::Ordering::Relaxed) >= 1);
     }
 
-    /// Runs an operation the way the app does (Arke's progress, no Windows error UI), failing the
+    /// Runs an operation the way the app does (Gho's progress, no Windows error UI), failing the
     /// test instead of hanging if Windows shows a dialog.
     fn tracked(op: FileOp) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
         tracked_with(op, &Arc::new(crate::shell::OpProgress::default()))
@@ -2563,7 +2564,7 @@ mod tests {
             &progress,
         );
         eprintln!(
-            "recycle, IFileOperation as Arke runs it: {:?} ({:?})",
+            "recycle, IFileOperation as Gho runs it: {:?} ({:?})",
             started.elapsed(),
             result.map_err(|e| e.to_string())
         );
@@ -2603,7 +2604,7 @@ mod tests {
                     && item.from.components().any(|c| {
                         c.as_os_str()
                             .to_string_lossy()
-                            .starts_with("arke-fileop-test-bench-")
+                            .starts_with("gho-fileop-test-bench-")
                     })
             })
             .collect();
@@ -2617,7 +2618,7 @@ mod tests {
             if leftover
                 .file_name()
                 .to_string_lossy()
-                .starts_with("arke-fileop-test-bench-")
+                .starts_with("gho-fileop-test-bench-")
             {
                 let _ = fs::remove_dir_all(leftover.path());
             }
@@ -2634,7 +2635,7 @@ mod shell_clipboard_tests {
     /// Shell IDList Array, and the cut marker.
     #[test]
     fn shell_data_object_has_files_ids_and_the_cut_flag() {
-        let dir = crate::win::long_temp_dir().join(format!("arke-clip-{}", std::process::id()));
+        let dir = crate::win::long_temp_dir().join(format!("gho-clip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("a.txt");
         // Non-ASCII on purpose: paths must survive the data object intact.
@@ -2726,7 +2727,7 @@ mod drag_tests {
     #[test]
     #[ignore = "starts cmd.exe through the shell; run by hand"]
     fn files_dropped_on_a_shortcut_reach_its_program() {
-        let dir = crate::win::long_temp_dir().join(format!("arke-drop-{}", std::process::id()));
+        let dir = crate::win::long_temp_dir().join(format!("gho-drop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("dropped.txt");
@@ -2765,7 +2766,7 @@ mod drag_tests {
         let data = drag_data_object(std::slice::from_ref(&file)).unwrap();
         add_hdrop(&data, std::slice::from_ref(&file)).unwrap();
         drop_on(&shortcut, &data);
-        let got = wait("Arke's drag");
+        let got = wait("Gho's drag");
         assert!(got.contains("dropped.txt"), "{got:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2790,7 +2791,7 @@ mod drag_tests {
     /// could wait on the network) and keep the plain object.
     #[test]
     fn drags_of_local_files_carry_shell_ids() {
-        let dir = crate::win::long_temp_dir().join(format!("arke-drag-{}", std::process::id()));
+        let dir = crate::win::long_temp_dir().join(format!("gho-drag-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("a.txt");
         let b = dir.join("b 報告.txt");
@@ -2912,7 +2913,7 @@ mod drag_tests {
         String::from_utf16_lossy(&path[..end])
     }
 
-    /// Chat apps (WeChat) take files dragged from Explorer but not from Arke. Arke's drag of files
+    /// Chat apps (WeChat) take files dragged from Explorer but not from Gho. Gho's drag of files
     /// from one folder is now shaped like Explorer's: the same formats in the same order, the same
     /// bytes for the file list and the first file's name, and shell IDs given as the folder plus
     /// one-level items, the items byte for byte. Before, they were full IDs under the desktop, a
@@ -2921,7 +2922,7 @@ mod drag_tests {
     /// its length.
     #[test]
     fn drags_from_one_folder_match_explorers() {
-        let dir = crate::win::long_temp_dir().join(format!("arke-drag-ex-{}", std::process::id()));
+        let dir = crate::win::long_temp_dir().join(format!("gho-drag-ex-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("a.txt");
         let b = dir.join("b 報告.txt");
@@ -2957,7 +2958,7 @@ mod drag_tests {
     /// Items from different folders (search results) still go in one object, all of them.
     #[test]
     fn drags_from_several_folders_carry_every_id() {
-        let dir = crate::win::long_temp_dir().join(format!("arke-drag-mix-{}", std::process::id()));
+        let dir = crate::win::long_temp_dir().join(format!("gho-drag-mix-{}", std::process::id()));
         let sub = dir.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
         let a = dir.join("a.txt");

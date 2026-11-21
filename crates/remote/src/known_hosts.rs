@@ -1,5 +1,5 @@
-//! Trusted SSH host keys, in OpenSSH `known_hosts` format, kept in Arke's own file
-//! (`%APPDATA%\Arke\known_hosts`), not the user's `~/.ssh`.
+//! Trusted SSH host keys, in OpenSSH `known_hosts` format, kept in Gho's own file
+//! (`%APPDATA%\Gho\known_hosts`), not the user's `~/.ssh`.
 //!
 //! Lines are `host[,host...] algorithm base64 [comment]`; non-default ports are written
 //! `[host]:port`. Hashed (`|1|`) and marker (`@revoked`) lines from a copied OpenSSH file are
@@ -76,7 +76,7 @@ fn parse_line(line: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// The known_hosts file. Reads it fresh on every check (it is tiny and connects are rare), so
-/// edits made while Arke runs take effect.
+/// edits made while Gho runs take effect.
 pub struct KnownHosts {
     path: Option<PathBuf>,
     /// In-memory content when there is no file (tests); also serializes writes.
@@ -198,7 +198,7 @@ other ecdsa-sha2-nistp256 KEY3
 
     #[test]
     fn file_is_created_on_first_trust() {
-        let dir = std::env::temp_dir().join(format!("arke-known-hosts-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-known-hosts-{}", std::process::id()));
         let path = dir.join("known_hosts");
         let _ = std::fs::remove_dir_all(&dir);
         let hosts = KnownHosts::new(Some(path.clone()));

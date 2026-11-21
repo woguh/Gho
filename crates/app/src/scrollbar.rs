@@ -13,9 +13,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    Along as _, Axis, Bounds, DispatchPhase, Div, Hsla, InteractiveElement as _, IntoElement,
+    Along as _, Axis, Bounds, DispatchPhase, Div, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
-    ScrollEvent, ScrollHandle, Stateful, Styled, canvas, div, point, px,
+    ScrollHandle, Styled, canvas, div, point, px,
 };
 
 use crate::theme;
@@ -37,6 +37,7 @@ const GROW_SECS: f32 = crate::motion::FAST.as_secs_f32();
 /// Scrollbar state across frames, kept in the view that owns the list.
 #[derive(Default)]
 pub(crate) struct ScrollbarState {
+    pub(crate) wheel: crate::wheel_scroll::WheelScroll,
     /// While dragging: cursor offset from the thumb top at press
     drag: Cell<Option<Pixels>>,
     /// Current width: 0 thin, 1 fully widened
@@ -140,35 +141,12 @@ pub(crate) fn hscrollbar(handle: ScrollHandle, drag: ScrollbarDrag) -> impl Into
 /// GPUI hands a wheel event to every scroll area under the pointer, so the page would move along
 /// with the inner area. Here the wheel stops at the inner area while it still moves, and reaches the
 /// page only once the inner area is at its end, like a browser. `inner` must track `handle`.
-pub(crate) fn nested(inner: Stateful<Div>, handle: &ScrollHandle, drag: ScrollbarDrag) -> Div {
-    // The inner offset before this event, recorded in the capture phase, which runs before any
-    // scroll area applies the event.
-    let before = Rc::new(Cell::new(px(0.)));
-    let clamped = |h: &ScrollHandle| h.offset().y.clamp(-h.max_offset().y, px(0.));
-    let (h, b) = (handle.clone(), Rc::clone(&before));
-    let record = canvas(
-        |_, _, _| {},
-        move |_, (), window, _| {
-            let (h, b) = (h.clone(), Rc::clone(&b));
-            window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
-                if phase == DispatchPhase::Capture {
-                    b.set(clamped(&h));
-                }
-            });
-        },
-    )
-    // No hitbox, so it doesn't take the pointer from the text.
-    .absolute()
-    .size_full();
-    let h = handle.clone();
-    // Runs after the area has applied the event: a div adds this listener before its own scroll
-    // handler, and GPUI runs bubble listeners last-added first.
-    let inner = inner.on_scroll(move |e: &ScrollEvent, _, cx| {
-        // Sideways swipes stay with the window (back and forward).
-        if e.delta.pixel_delta(px(1.)).y != px(0.) && clamped(&h) != before.get() {
-            cx.stop_propagation();
-        }
-    });
+pub(crate) fn nested(
+    inner: impl InteractiveElement + IntoElement,
+    handle: &ScrollHandle,
+    drag: ScrollbarDrag,
+) -> Div {
+    let (inner, record) = drag.wheel.bind(inner, handle.clone(), true);
     div()
         .relative()
         .child(inner)

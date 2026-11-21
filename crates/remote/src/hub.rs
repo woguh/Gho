@@ -1,4 +1,4 @@
-//! [`Remotes`]: every remote server Arke talks to, behind one blocking API for background
+//! [`Remotes`]: every remote server Gho talks to, behind one blocking API for background
 //! threads. Keeps one SFTP connection per server (reconnecting once if it dropped), the
 //! passwords typed this session, and a download cache for previews and opened files.
 
@@ -487,7 +487,7 @@ impl Remotes {
         {
             return Ok(local);
         }
-        let part = local.with_extension("arke-part");
+        let part = local.with_extension("gho-part");
         self.download_file(url, &part, &NoProgress)?;
         if let Some(time) = entry.modified
             && let Ok(file) = std::fs::File::options().write(true).open(&part)

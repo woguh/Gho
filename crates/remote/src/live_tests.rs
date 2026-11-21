@@ -12,7 +12,7 @@ use crate::testing::{PASSWORD, USER, serve_sftp as serve};
 use crate::{HostKey, NoProgress, RemoteError, Remotes, RemotesConfig};
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("arke-sftp-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("gho-sftp-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -185,7 +185,7 @@ fn unreachable_servers_fail_fast() {
     let started = std::time::Instant::now();
     assert!(matches!(hub.list(&url), Err(RemoteError::Unreachable(_))));
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    let bad = RemoteUrl::from_path(Path::new("sftp://u@arke-test.invalid/")).unwrap();
+    let bad = RemoteUrl::from_path(Path::new("sftp://u@gho-test.invalid/")).unwrap();
     assert!(matches!(hub.list(&bad), Err(RemoteError::NoSuchHost(_))));
     let _ = std::fs::remove_dir_all(&cache);
 }

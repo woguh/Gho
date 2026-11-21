@@ -5,9 +5,9 @@
 //! activation asks that site for the folder view (`SID_SFolderView`, `IFolderView2`) and builds the
 //! query from the view's folder (`IPersistIDList`), sort columns, grouping and visible columns
 //! (`IColumnManager`). Photos' previous and next arrows walk that query. A plain `ShellExecuteEx`
-//! has no site and so no query: opened from Arke, Photos showed one picture and nothing else.
+//! has no site and so no query: opened from Gho, Photos showed one picture and nothing else.
 //!
-//! [`site`] builds a stand-in view of the file's folder in Arke's sort order, handed to
+//! [`site`] builds a stand-in view of the file's folder in Gho's sort order, handed to
 //! `ShellExecuteEx` with `SEE_MASK_FLAG_HINST_IS_SITE`. What the activation reads is real; the
 //! rest answers like a view whose only item, selected and focused, is the opened file.
 //!
@@ -60,7 +60,7 @@ fn same_key(a: &PROPERTYKEY, b: &PROPERTYKEY) -> bool {
 }
 
 /// `spec` as the view's sort columns: its keys in order, each property once, ending with the name
-/// (Arke breaks ties by name).
+/// (Gho breaks ties by name).
 pub(crate) fn sort_columns(spec: &SortSpec) -> Vec<SORTCOLUMN> {
     let mut out: Vec<SORTCOLUMN> = Vec::new();
     let keys = spec
@@ -667,12 +667,12 @@ mod tests {
         }
     }
 
-    /// The site answers what the activation reads: the view of the file's folder with Arke's sort.
+    /// The site answers what the activation reads: the view of the file's folder with Gho's sort.
     #[test]
     fn site_reports_the_folder_and_sort_of_the_view() {
         // SAFETY: COM for this test thread; paired below.
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let dir = std::env::temp_dir().join(format!("arke-viewsite-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-viewsite-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("b.png");
         std::fs::write(&file, b"x").unwrap();
@@ -743,7 +743,7 @@ mod tests {
         use windows::Win32::UI::Shell::{IShellFolder, SIGDN_FILESYSPATH, SVGIO_ALLVIEW};
         // SAFETY: COM for this test thread; paired below.
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let dir = std::env::temp_dir().join(format!("arke-bgview-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-bgview-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), b"x").unwrap();
         {

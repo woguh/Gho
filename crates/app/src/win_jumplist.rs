@@ -1,7 +1,7 @@
-//! Taskbar jump list: pinned and recent folders that open in Arke, plus a "New window" task.
+//! Taskbar jump list: pinned and recent folders that open in Gho, plus a "New window" task.
 //!
 //! Uses `ICustomDestinationList`; Windows stores the list in the Recent folder, no registry
-//! writes. Each entry is a shortcut to arke.exe with the folder as argument. Entries the user
+//! writes. Each entry is a shortcut to gho.exe with the folder as argument. Entries the user
 //! removed from the list are never added back.
 
 use std::collections::HashSet;
@@ -166,7 +166,7 @@ pub(crate) fn update(
             let name = wide(std::ffi::OsStr::new(&*rust_i18n::t!("jumplist.recent")));
             let _ = list.AppendCategory(PCWSTR(name.as_ptr()), &arr);
         }
-        // Task: new window (handed to the running instance when Arke stays resident), a window
+        // Task: new window (handed to the running instance when Gho stays resident), a window
         // even in single window mode.
         let tasks: IObjectCollection =
             CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
@@ -182,11 +182,11 @@ pub(crate) fn update(
     }
 }
 
-/// Removes Arke's jump list (uninstall). Call from a background thread; initializes COM.
+/// Removes Gho's jump list (uninstall). Call from a background thread; initializes COM.
 pub(crate) fn clear() -> Result<(), crate::shell::ShellError> {
     let _com = crate::win_fileops::Com::init()?;
     // SAFETY: COM is initialized; the list is created and used on this thread. `None` means this
-    // process's own app id, which for Arke is derived from its exe path.
+    // process's own app id, which for Gho is derived from its exe path.
     unsafe {
         let list: ICustomDestinationList =
             CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;

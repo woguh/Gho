@@ -1,8 +1,8 @@
 //! "More options": reads the Windows context menu, including third-party shell extensions,
-//! so Arke can draw it itself.
+//! so Gho can draw it itself.
 //!
-//! Runs only inside the menu host (`arke.exe --shell-host`, see `shell_host.rs`), because
-//! reading the menu loads extensions that must stay out of Arke's process. The menu is built
+//! Runs only inside the menu host (`gho.exe --shell-host`, see `shell_host.rs`), because
+//! reading the menu loads extensions that must stay out of Gho's process. The menu is built
 //! with `IContextMenu::QueryContextMenu` but never shown; each item's text, icon, submenu and
 //! state is read and sent back. A chosen item is run with `InvokeCommand` on the same
 //! `IContextMenu`.
@@ -89,7 +89,7 @@ enum Request {
     Invoke {
         session: u64,
         id: u32,
-        /// Physical pixels in the Arke window's client area.
+        /// Physical pixels in the Gho window's client area.
         client_point: (i32, i32),
         owner: Option<isize>,
         done: flume::Sender<Result<(), ShellError>>,
@@ -106,7 +106,7 @@ enum Request {
 }
 
 /// A submenu still empty when the menu was read. An extension may fill its submenu only when it
-/// is really opened, so it is kept and asked again when the user opens it in Arke
+/// is really opened, so it is kept and asked again when the user opens it in Gho
 /// ([`fill_submenu`]), the way File Explorer's menu asks for it on opening.
 #[derive(Clone, Copy)]
 struct Lazy {
@@ -272,7 +272,7 @@ fn menu_thread() -> Option<&'static MenuThread> {
 /// A single extension's menu, waiting on its own thread.
 struct Part {
     session: u64,
-    /// Arke's menu it belongs to; a newer one releases it.
+    /// Gho's menu it belongs to; a newer one releases it.
     group: u64,
     thread: MenuThread,
 }
@@ -282,7 +282,7 @@ static PARTS: parking_lot::Mutex<Vec<Part>> = parking_lot::Mutex::new(Vec::new()
 static LATEST_GROUP: AtomicU64 = AtomicU64::new(0);
 
 /// Reads one extension's menu for `paths` on a thread of its own, so several load at once.
-/// `group` is Arke's menu asking; the parts of older menus are released. Blocks, so call from a
+/// `group` is Gho's menu asking; the parts of older menus are released. Blocks, so call from a
 /// background thread.
 pub(crate) fn query_handler(
     paths: &[PathBuf],
@@ -313,7 +313,7 @@ pub(crate) fn query_handler(
             Ok(menu)
         }
         other => {
-            // Failed, or Arke has moved on to another menu meanwhile: end the thread.
+            // Failed, or Gho has moved on to another menu meanwhile: end the thread.
             let _ = thread.send(Request::Release(0));
             other.and(Err(ShellError::MenuExpired))
         }
@@ -592,7 +592,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 
 /// Hidden zero-size owner window for extensions; only receives messages.
 fn create_owner_window() -> Option<HWND> {
-    let class = w!("ArkeShellMenuOwner");
+    let class = w!("GhoShellMenuOwner");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(wndproc),
         lpszClassName: class,
@@ -657,7 +657,7 @@ fn build(paths: &[PathBuf], background: bool, window: HWND) -> Result<ShellMenu,
     }
     let pidls = parse_pidls(paths)?;
     // Owner is this thread's hidden window, so messages extensions send while building the
-    // menu (e.g. "Send to" finishing its list) are handled here. Arke's window becomes the
+    // menu (e.g. "Send to" finishing its list) are handled here. Gho's window becomes the
     // owner only when invoking, as the dialog parent.
     let owner = window;
     let menu: IContextMenu = if background {
@@ -672,7 +672,7 @@ fn build(paths: &[PathBuf], background: bool, window: HWND) -> Result<ShellMenu,
         set_background_site(&menu, &paths[0]);
         menu
     } else {
-        // Arke's selection is always within one folder, so bind to the first item's parent.
+        // Gho's selection is always within one folder, so bind to the first item's parent.
         // SAFETY: pidls.0[0] is a valid absolute PIDL.
         let folder: IShellFolder = unsafe { SHBindToParent(pidls.0[0], None) }?;
         // SAFETY: ILFindLastID points into the same allocation, valid until pidls is freed.
@@ -975,7 +975,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Canonical verb ("open", "copy", "delete", ...) used to spot items that duplicate Arke's
+/// Canonical verb ("open", "copy", "delete", ...) used to spot items that duplicate Gho's
 /// own menu. Many extension items have none.
 fn item_verb(menu: &IContextMenu, id: u32) -> Option<String> {
     let offset = (id as usize).checked_sub(1)?;
@@ -1058,7 +1058,7 @@ fn item_count(hmenu: HMENU) -> i32 {
 }
 
 /// Whether a submenu holding `count` items, none of them readable, is one its extension fills
-/// only when it opens: it has no items at all (`GetMenuItemCount` 0). One with items Arke can't
+/// only when it opens: it has no items at all (`GetMenuItemCount` 0). One with items Gho can't
 /// read (owner-drawn, bitmaps, deeper than it goes) stays that way.
 const fn keeps_for_opening(count: i32) -> bool {
     count == 0
@@ -1132,7 +1132,7 @@ fn invoke_in(
         x: client_point.0,
         y: client_point.1,
     };
-    // SAFETY: owner is the Arke window or this thread's hidden window; pt is a valid in/out pointer.
+    // SAFETY: owner is the Gho window or this thread's hidden window; pt is a valid in/out pointer.
     unsafe {
         let _ = ClientToScreen(owner, &raw mut pt);
     }
@@ -1167,7 +1167,7 @@ mod tests {
 
     /// A folder background's command registered only for backgrounds (`Directory\Background\shell`,
     /// like Everything's "Search Everything...") runs (#184). Needs such a command:
-    /// `ARKE_BG_VERB=<part of its label> cargo nextest run -p arke-app --run-ignored only background_only`.
+    /// `GHO_BG_VERB=<part of its label> cargo nextest run -p arke-app --run-ignored only background_only`.
     #[test]
     #[ignore = "needs a background-only shell command installed"]
     fn background_only_commands_run() {
@@ -1180,8 +1180,8 @@ mod tests {
                 _ => None,
             })
         }
-        let part = std::env::var("ARKE_BG_VERB").unwrap_or_else(|_| "Everything".into());
-        let folder = std::env::temp_dir().join("arke-bg-verb-test");
+        let part = std::env::var("GHO_BG_VERB").unwrap_or_else(|_| "Everything".into());
+        let folder = std::env::temp_dir().join("gho-bg-verb-test");
         std::fs::create_dir_all(&folder).unwrap();
         let menu = query(std::slice::from_ref(&folder), true).unwrap();
         let (id, label) = find(&menu.entries, &part).expect("the command is in the menu");
@@ -1223,7 +1223,7 @@ mod tests {
                 })
                 .collect()
         }
-        let dir = std::env::temp_dir().join("arke-give-access-to");
+        let dir = std::env::temp_dir().join("gho-give-access-to");
         std::fs::create_dir_all(&dir).unwrap();
         // The submenu's name, from the Sharing extension's own menu for the folder.
         let sharing = crate::win_menu_parts::handlers(std::slice::from_ref(&dir), false)

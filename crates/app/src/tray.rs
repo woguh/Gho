@@ -1,8 +1,8 @@
 //! Notification area icon (resident mode only).
 //!
-//! With its last window closed Arke keeps running in the background; without an icon there's no
+//! With its last window closed Gho keeps running in the background; without an icon there's no
 //! sign of it and no way to bring it back or quit.
-//! - Left click opens a new window. Right click shows a small menu (new window, quit Arke).
+//! - Left click opens a new window. Right click shows a small menu (new window, quit Gho).
 //! - The icon is the exe's own resource (id 1); no separate file.
 //! - Re-added automatically when Explorer restarts (taskbar recreated).
 //!
@@ -33,9 +33,9 @@ use windows::core::{PCWSTR, w};
 pub(crate) enum TrayCommand {
     /// Open a new window
     Open,
-    /// Switch "Open folders in Arke" (the setting) on or off
+    /// Switch "Open folders in Gho" (the setting) on or off
     ToggleTakeover,
-    /// Quit Arke
+    /// Quit Gho
     Quit,
     /// Show the update that was found (its notes and Download)
     Update,
@@ -51,7 +51,7 @@ const MENU_UPDATE: usize = 4;
 
 static COMMANDS: OnceLock<flume::Sender<TrayCommand>> = OnceLock::new();
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
-/// Whether "Open folders in Arke" is on, for the menu's check mark.
+/// Whether "Open folders in Gho" is on, for the menu's check mark.
 static TAKEOVER: AtomicBool = AtomicBool::new(false);
 /// Version of an update that was found and isn't installed, for the menu.
 static UPDATE: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
@@ -86,7 +86,7 @@ pub(crate) fn set_visible(visible: bool) -> bool {
         let class = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
             hInstance: module.into(),
-            lpszClassName: w!("ArkeTray"),
+            lpszClassName: w!("GhoTray"),
             ..Default::default()
         };
         RegisterClassW(&raw const class);
@@ -96,8 +96,8 @@ pub(crate) fn set_visible(visible: bool) -> bool {
         );
         let created = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("ArkeTray"),
-            w!("Arke"),
+            w!("GhoTray"),
+            w!("Gho"),
             WINDOW_STYLE(0),
             0,
             0,
@@ -117,7 +117,7 @@ pub(crate) fn set_visible(visible: bool) -> bool {
     add_icon(hwnd)
 }
 
-/// Tells the menu whether "Open folders in Arke" is on (shown as a check mark).
+/// Tells the menu whether "Open folders in Gho" is on (shown as a check mark).
 pub(crate) fn set_takeover(on: bool) {
     TAKEOVER.store(on, Ordering::Relaxed);
 }
@@ -157,7 +157,7 @@ fn add_icon(hwnd: HWND) -> bool {
     data.uCallbackMessage = WM_TRAY;
     // Request the notification area size directly (16px at 100%); LoadIconW returns 32px and system
     // downscaling blurs it.
-    // SAFETY: resource id 1 is the icon arke.rc compiles into the exe; MAKEINTRESOURCE passes the
+    // SAFETY: resource id 1 is the icon gho.rc compiles into the exe; MAKEINTRESOURCE passes the
     // id as a pointer.
     data.hIcon = unsafe {
         let size = GetSystemMetrics(SM_CXSMICON);
@@ -180,7 +180,7 @@ fn add_icon(hwnd: HWND) -> bool {
             })
             .unwrap_or_default()
     };
-    for (slot, unit) in data.szTip.iter_mut().zip("Arke".encode_utf16()) {
+    for (slot, unit) in data.szTip.iter_mut().zip("Gho".encode_utf16()) {
         *slot = unit;
     }
     // SAFETY: data's fields are valid for the call.

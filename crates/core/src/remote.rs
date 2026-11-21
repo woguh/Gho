@@ -1,6 +1,6 @@
 //! Remote locations (SFTP, WebDAV) as paths.
 //!
-//! A remote folder travels through Arke as an ordinary `PathBuf` holding its URL, like
+//! A remote folder travels through Gho as an ordinary `PathBuf` holding its URL, like
 //! `sftp://alice@nas:2222/home/alice` or `https://dav.example.com/files`. History, tabs, the
 //! sidebar and the directory service then work unchanged; only the few places that take paths
 //! apart (path bar input, parent, breadcrumbs) ask this module first.

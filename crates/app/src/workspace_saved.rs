@@ -401,6 +401,8 @@ pub(crate) struct WorkspacesPanel {
     /// Row being renamed: its current name and the input.
     renaming: Option<(String, Entity<TextInput>, Subscription)>,
     rename_error: Option<SharedString>,
+    scroll: gpui::ScrollHandle,
+    wheel: crate::wheel_scroll::WheelScroll,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -442,6 +444,8 @@ impl WorkspacesPanel {
             error: None,
             renaming: None,
             rename_error: None,
+            scroll: Default::default(),
+            wheel: Default::default(),
             _subscriptions: vec![events, store],
         }
     }
@@ -759,10 +763,11 @@ impl Render for WorkspacesPanel {
                     .child(t!("workspaces.saved").into_owned()),
             )
             .child(
-                div()
+                self.wheel.attach(div()
                     .id("workspaces-list")
                     .max_h(crate::theme::scaled_px(320.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .gap(theme::s_2())
@@ -777,7 +782,7 @@ impl Render for WorkspacesPanel {
                                 .child(t!("workspaces.none").into_owned()),
                         )
                     })
-                    .children(rows),
+                    .children(rows), self.scroll.clone()),
             );
         // Backdrop: clicking outside closes.
         div()

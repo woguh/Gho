@@ -450,7 +450,7 @@ pub(crate) enum FileOp {
         dest: PathBuf,
     },
     /// `recycle` moves to the Recycle Bin; false deletes permanently. Permanent deletes do not prompt
-    /// again, so the caller must confirm first (Arke's own dialog).
+    /// again, so the caller must confirm first (Gho's own dialog).
     Delete {
         paths: Vec<PathBuf>,
         recycle: bool,
@@ -581,9 +581,9 @@ pub(crate) fn redo_of(op: &FileOp, undo: &Undo) -> Option<FileOp> {
 /// How a drag into another program (Windows drag and drop) ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DragOutEnd {
-    /// Dropped in another program, or cancelled. Arke's drag ends too.
+    /// Dropped in another program, or cancelled. Gho's drag ends too.
     Finished,
-    /// Dragged back into an Arke window. Windows drag and drop is cancelled and Arke's own drag resumes
+    /// Dragged back into an Gho window. Windows drag and drop is cancelled and Gho's own drag resumes
     /// (the drop still picks move or copy as usual).
     Returned,
 }
@@ -653,9 +653,11 @@ pub(crate) struct RecycledItem {
     /// Size; for folders the total of their contents.
     pub(crate) size: u64,
     pub(crate) is_dir: bool,
+    /// Windows attributes of a regular file that can be read for a thumbnail.
+    pub(crate) thumbnail_attributes: Option<u32>,
 }
 
-/// File operation progress. Arke draws its own progress instead of the Windows progress window.
+/// File operation progress. Gho draws its own progress instead of the Windows progress window.
 /// Written by the background thread, read by the UI thread.
 #[derive(Default)]
 pub(crate) struct OpProgress {
@@ -677,7 +679,7 @@ pub(crate) struct OpProgress {
     pub(crate) verifying: std::sync::atomic::AtomicBool,
 }
 
-/// Parameters for connecting to a share, collected by Arke's dialog.
+/// Parameters for connecting to a share, collected by Gho's dialog.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct NetConnect {
     /// `\\server\share`
@@ -849,7 +851,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
     ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
         (self.file_op(op, owner), None)
     }
-    /// Like `file_op_undoable` without the Windows progress window: progress goes to `progress` for Arke to draw,
+    /// Like `file_op_undoable` without the Windows progress window: progress goes to `progress` for Gho to draw,
     /// and setting `progress.cancel` stops it. Windows still shows confirmation and conflict dialogs. Background thread.
     fn file_op_tracked(
         &self,
@@ -873,7 +875,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
     }
     /// Whether another program's window is on top of `owner` at the cursor, such as a launcher
     /// toolbar or an always-on-top window: a drag over it belongs to Windows drag and drop even
-    /// inside Arke's bounds (#128). UI thread, no file system access.
+    /// inside Gho's bounds (#128). UI thread, no file system access.
     fn covered_at_cursor(&self, owner: Option<isize>) -> bool {
         let _ = owner;
         false
@@ -946,11 +948,19 @@ pub(crate) trait Shell: Send + Sync + 'static {
     fn set_clipboard_files(&self, files: &ClipboardFiles) -> Result<u32, ShellError>;
     /// Reads files from the clipboard with the sequence number at read time; `None` if there are no files. Background thread.
     fn clipboard_files(&self) -> Result<Option<(ClipboardFiles, u32)>, ShellError>;
+    /// Reads virtual files from the clipboard (Remote Desktop, Outlook attachments, files in a zip
+    /// folder), which have no `CF_HDROP` list on disk (#221); `None` if there are none. The
+    /// thread must have OLE (`ComThread::ole`) for as long as the result is used. Background thread.
+    fn clipboard_virtual_files(
+        &self,
+    ) -> Result<Option<crate::win_virtual_drop::VirtualDrop>, ShellError> {
+        Ok(None)
+    }
     /// Clears the clipboard after a cut and paste, only if the sequence is still `seq` so later copies survive. Background thread.
     fn clear_clipboard_if(&self, seq: u32);
     /// Clipboard sequence number; changes on every content change. Does not open the clipboard or block; UI thread safe.
     fn clipboard_seq(&self) -> u32;
-    /// Whether the clipboard has files (format check only, clipboard not opened). UI thread safe.
+    /// Whether the clipboard has files, virtual ones included (format check only, clipboard not opened). UI thread safe.
     fn clipboard_has_files(&self) -> bool;
 
     /// Whether the path is on a fixed local disk (thumbnails and system icons are local only). Background thread.
@@ -984,9 +994,9 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Ok(None)
     }
 
-    /// "More options": reads the Windows context menu entries (including third-party shell extensions) for Arke to draw.
+    /// "More options": reads the Windows context menu entries (including third-party shell extensions) for Gho to draw.
     /// With `background`, `paths` is one folder and the menu is its empty-space menu (New, Open in Terminal, ...).
-    /// Shell extensions are loaded in a separate process (`shell_host.rs`), never in Arke itself. Background thread.
+    /// Shell extensions are loaded in a separate process (`shell_host.rs`), never in Gho itself. Background thread.
     /// The menu object stays alive there; later calls invoke an entry or release it by `session`.
     fn shell_menu(&self, paths: &[PathBuf], background: bool) -> Result<ShellMenu, ShellError>;
     /// Whether "More options" can be prefetched when the context menu opens. Only possible out of process;
@@ -995,7 +1005,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
         true
     }
     /// Invokes entry `id` from [`Shell::shell_menu`]; the menu is released afterwards. `client_point` is where the
-    /// right click happened (physical pixels in Arke's client area); some commands open windows there. Background thread.
+    /// right click happened (physical pixels in Gho's client area); some commands open windows there. Background thread.
     fn invoke_shell_menu(
         &self,
         session: u64,
@@ -1025,7 +1035,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Ok(Vec::new())
     }
     /// One extension's menu, read on its own beside the whole menu, and how long that took.
-    /// `group` is the Arke menu asking: older menus' extension menus are released. Invoked and
+    /// `group` is the Gho menu asking: older menus' extension menus are released. Invoked and
     /// released like [`Shell::shell_menu`]'s. Background thread.
     fn shell_menu_handler(
         &self,
@@ -1085,7 +1095,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Err(ShellError::Unsupported)
     }
     /// Windows "Choose another app" dialog, as Explorer opens it, with "Always" (saved by
-    /// Windows itself, never by Arke). Background thread.
+    /// Windows itself, never by Gho). Background thread.
     fn choose_app(&self, path: &Path, owner: Option<isize>) -> Result<(), ShellError> {
         let _ = (path, owner);
         Err(ShellError::Unsupported)
@@ -1139,7 +1149,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = on;
         Ok(())
     }
-    /// Adds or removes Arke's Start menu shortcut (a file in the user's Start menu folder, no
+    /// Adds or removes Gho's Start menu shortcut (a file in the user's Start menu folder, no
     /// registry). Background thread.
     fn set_start_menu(&self, on: bool) -> Result<(), ShellError> {
         let _ = on;
@@ -1156,7 +1166,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Ok(false)
     }
     /// Windows "Open" dialog for one existing file, owned by `owner`; `None` on cancel. Shown in
-    /// a separate process so its shell extensions never load into Arke (`win_picker.rs`).
+    /// a separate process so its shell extensions never load into Gho (`win_picker.rs`).
     /// Blocks until the dialog closes; background thread.
     fn pick_file(
         &self,

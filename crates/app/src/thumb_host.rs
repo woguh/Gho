@@ -1,8 +1,8 @@
 //! Video thumbnails come from Windows (`IShellItemImageFactory`, the thumbnails File Explorer
-//! shows) and are asked for in a separate process, `arke.exe --thumb-host`.
+//! shows) and are asked for in a separate process, `gho.exe --thumb-host`.
 //!
 //! Video decoders crash and hang on damaged or unusual files, whoever made them, so they stay out
-//! of Arke's process twice over: Windows already runs thumbnail providers in its own surrogate
+//! of Gho's process twice over: Windows already runs thumbnail providers in its own surrogate
 //! process, and the call that waits on it runs in this host.
 //!
 //! - A request past [`TIMEOUT`] means the host is stuck on that file: it is killed and the file
@@ -11,11 +11,11 @@
 //!   once more in a new host; failing again, the file counts as having none.
 //! - A host that can't start (blocked by policy or antivirus) isn't tried again for
 //!   [`SPAWN_COOLDOWN`], and the files asked for meanwhile aren't marked as having none.
-//! - Hosts belong to a job object that ends them when Arke ends, even one stuck in a decoder.
+//! - Hosts belong to a job object that ends them when Gho ends, even one stuck in a decoder.
 //! - A host with nothing to do for [`IDLE`] exits; the next request starts another.
 //!
 //! Transport is one JSON message per line over stdin/stdout; the picture comes back compressed
-//! ([`arke_core::thumb_cache::encode`]) as hex. Only Arke's background loader thread talks to it.
+//! ([`arke_core::thumb_cache::encode`]) as hex. Only Gho's background loader thread talks to it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
@@ -29,7 +29,7 @@ use arke_core::thumbs::Thumbnail;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-/// Starts arke.exe as a thumbnail host only: no window, no tray, no settings.
+/// Starts gho.exe as a thumbnail host only: no window, no tray, no settings.
 pub(crate) const HOST_ARG: &str = "--thumb-host";
 /// Longest a thumbnail may take; a cold one of a large 8K video takes a few seconds.
 #[cfg(not(test))]
@@ -73,7 +73,7 @@ pub(crate) enum HostError {
 
 // ───────────────────────── Host side ─────────────────────────
 
-/// Entry point of `arke.exe --thumb-host`: answers requests until Arke closes its input or none
+/// Entry point of `gho.exe --thumb-host`: answers requests until Gho closes its input or none
 /// comes for [`IDLE`].
 pub(crate) fn run() {
     let (tx, rx) = flume::unbounded::<Request>();
@@ -141,7 +141,7 @@ fn make(path: &Path, max_side: u32) -> Option<Thumbnail> {
     })
 }
 
-// ───────────────────────── Arke side ─────────────────────────
+// ───────────────────────── Gho side ─────────────────────────
 
 struct Host {
     child: Child,
@@ -265,7 +265,7 @@ fn host_command() -> std::io::Result<Command> {
                 "--test-threads",
                 "1",
             ])
-            .env("ARKE_THUMB_HOST_CHILD", "1");
+            .env("GHO_THUMB_HOST_CHILD", "1");
     } else {
         command.arg(HOST_ARG);
     }
@@ -277,8 +277,8 @@ fn host_command() -> std::io::Result<Command> {
 static BLOCK_SPAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn spawn() -> std::io::Result<Host> {
-    // ARKE_TEST_HOST_BLOCKED simulates a machine that blocks child processes.
-    if std::env::var_os("ARKE_TEST_HOST_BLOCKED").is_some() {
+    // GHO_TEST_HOST_BLOCKED simulates a machine that blocks child processes.
+    if std::env::var_os("GHO_TEST_HOST_BLOCKED").is_some() {
         return Err(std::io::Error::other("blocked (test)"));
     }
     #[cfg(test)]
@@ -317,13 +317,13 @@ fn spawn() -> std::io::Result<Host> {
     })
 }
 
-/// The job hosts run in, created once and kept open until Arke exits (as a raw value: handles
+/// The job hosts run in, created once and kept open until Gho exits (as a raw value: handles
 /// aren't Send).
 static JOB: OnceLock<Option<isize>> = OnceLock::new();
 
-/// Puts the host in a job object that ends its processes when Arke's last handle to it closes,
-/// which happens when Arke exits however it exits. Without it a host stuck in a decoder would
-/// outlive Arke.
+/// Puts the host in a job object that ends its processes when Gho's last handle to it closes,
+/// which happens when Gho exits however it exits. Without it a host stuck in a decoder would
+/// outlive Gho.
 fn end_with_arke(child: &Child) {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::{
@@ -354,7 +354,7 @@ fn end_with_arke(child: &Child) {
             AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(child.as_raw_handle().cast()))
         };
         if let Err(err) = assigned {
-            log::info!("thumbnail host: not in a job ({err}); it may outlive Arke if stuck");
+            log::info!("thumbnail host: not in a job ({err}); it may outlive Gho if stuck");
         }
     }
 }
@@ -390,7 +390,7 @@ pub(crate) mod tests {
         reason = "ends the harness's line so replies start on their own"
     )]
     fn host_child() {
-        if std::env::var_os("ARKE_THUMB_HOST_CHILD").is_some() {
+        if std::env::var_os("GHO_THUMB_HOST_CHILD").is_some() {
             // The harness has printed "test ... " without a line break: replies start on a line of
             // their own.
             println!();
@@ -399,7 +399,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The tests share one host (as Arke does); they run one after another.
+    /// The tests share one host (as Gho does); they run one after another.
     static SERIAL: Mutex<()> = Mutex::new(());
 
     fn ask_for(name: &str) -> Result<Option<Thumbnail>, HostError> {
@@ -497,7 +497,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// The host is in Arke's job, so it ends with Arke even when stuck in a decoder.
+    /// The host is in Gho's job, so it ends with Gho even when stuck in a decoder.
     #[test]
     fn the_host_ends_with_arke() {
         use windows::Win32::Foundation::HANDLE;

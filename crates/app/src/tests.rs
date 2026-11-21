@@ -62,6 +62,8 @@ mod quiet_update;
 mod remote;
 #[path = "tests_scale.rs"]
 mod scale;
+#[path = "tests_stuck_drag.rs"]
+mod stuck_drag;
 #[path = "tests_tab_drag.rs"]
 mod tab_drag;
 #[path = "tests_tabs.rs"]
@@ -87,6 +89,15 @@ type OpHook = Box<dyn Fn(&FileOp) + Send + Sync>;
 /// A PDF page render request: path, page, box.
 type PdfRenderCall = (PathBuf, u32, (u32, u32));
 
+/// A data object for the fake clipboard to hand out.
+struct FakeClipboardData(::windows::Win32::System::Com::IDataObject);
+
+// SAFETY: only ever holds the in-process fake source of `win_virtual_drop_tests`, which keeps
+// no thread state of its own and is reference-counted atomically, like any COM object.
+unsafe impl Send for FakeClipboardData {}
+// SAFETY: as above.
+unsafe impl Sync for FakeClipboardData {}
+
 #[derive(Default)]
 struct FakeShell {
     opened: Mutex<Vec<PathBuf>>,
@@ -94,6 +105,8 @@ struct FakeShell {
     opened_sorts: Mutex<Vec<Option<SortSpec>>>,
     ops: Mutex<Vec<FileOp>>,
     clipboard: Mutex<Option<(ClipboardFiles, u32)>>,
+    /// Virtual files on the clipboard (a Remote Desktop copy), read when there are no files.
+    virtual_clipboard: Mutex<Option<FakeClipboardData>>,
     seq: AtomicU32,
     /// Simulates an operation's effect on the file system (e.g. a new folder appears in FakeFs).
     on_op: Mutex<Option<OpHook>>,
@@ -138,7 +151,7 @@ struct FakeShell {
     purge_gate: Mutex<Option<flume::Receiver<()>>>,
     /// Files handed to Windows drag and drop (dragged into other apps).
     dragged_out: Mutex<Vec<Vec<PathBuf>>>,
-    /// Network connect requests sent by Arke's dialog.
+    /// Network connect requests sent by Gho's dialog.
     net_connects: Mutex<Vec<crate::shell::NetConnect>>,
     /// Network drives that were disconnected.
     net_disconnects: Mutex<Vec<PathBuf>>,
@@ -146,9 +159,9 @@ struct FakeShell {
     dragged_images: Mutex<Vec<Option<(PathBuf, usize)>>>,
     /// Commands run from the path bar (command line, folder).
     ran: Mutex<Vec<(String, PathBuf)>>,
-    /// When dragging out to another app, simulate dragging back into Arke.
+    /// When dragging out to another app, simulate dragging back into Gho.
     drag_returns: std::sync::atomic::AtomicBool,
-    /// Another program's window is on top of Arke at the cursor.
+    /// Another program's window is on top of Gho at the cursor.
     covered: std::sync::atomic::AtomicBool,
     /// Extra places (e.g. Downloads pointing at a temp folder).
     extra_places: Mutex<Vec<Place>>,
@@ -162,7 +175,7 @@ struct FakeShell {
     cloud_pins: Mutex<Vec<(Vec<PathBuf>, crate::shell::CloudPin)>>,
     /// Create-shortcut requests (sources, destination).
     shortcuts_made: Mutex<Vec<(Vec<PathBuf>, PathBuf)>>,
-    /// Windows' recent files list, newest first, and the limit Arke asked for.
+    /// Windows' recent files list, newest first, and the limit Gho asked for.
     recent: Mutex<Vec<crate::home::RecentFile>>,
     recent_limit: Mutex<Option<usize>>,
     /// What the next file dialogs return (`None` is Cancel), and the requests they got.
@@ -524,6 +537,18 @@ impl Shell for FakeShell {
         Ok(self.clipboard.lock().clone())
     }
 
+    fn clipboard_virtual_files(
+        &self,
+    ) -> Result<Option<crate::win_virtual_drop::VirtualDrop>, ShellError> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "clipboard opened on the UI thread"
+        );
+        let data = self.virtual_clipboard.lock().as_ref().map(|d| d.0.clone());
+        data.map(|d| crate::win_virtual_drop::VirtualDrop::take(&d))
+            .transpose()
+    }
+
     fn clear_clipboard_if(&self, seq: u32) {
         let mut clip = self.clipboard.lock();
         if clip.as_ref().is_some_and(|(_, s)| *s == seq) {
@@ -539,7 +564,7 @@ impl Shell for FakeShell {
     }
 
     fn clipboard_has_files(&self) -> bool {
-        self.clipboard.lock().is_some()
+        self.clipboard.lock().is_some() || self.virtual_clipboard.lock().is_some()
     }
 
     fn is_local_disk(&self, path: &Path) -> bool {
@@ -579,7 +604,7 @@ impl Shell for FakeShell {
             icon: None,
         };
         let item = |id, label: &str| verb_item(id, label, None);
-        // "Open" and "Copy" duplicate Arke's own items (matched by verb), so they're dropped
+        // "Open" and "Copy" duplicate Gho's own items (matched by verb), so they're dropped
         // along with the extra separator.
         let mut entries = vec![
             verb_item(4, "Open", Some("open")),
@@ -1035,7 +1060,7 @@ impl gpui::Render for PaneHost {
         let title = self.title.clone();
         let row = self
             .view
-            .update(cx, |e, cx| e.render_title_row(&title, false, window, cx));
+            .update(cx, |e, cx| e.render_title_row(&title, window, cx));
         gpui::div()
             .size_full()
             .flex()
@@ -1139,10 +1164,12 @@ fn hung_network_share_never_blocks_ui(cx: &mut TestAppContext) {
     // Advance the fake clock to fire the loading timer.
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
-    view.update(cx, |v, _| {
+    view.update(cx, |v, cx| {
         assert_eq!(v.display_path(), Some(Path::new(r"\\dead\share")));
         assert!(v.show_loading, "loading state should show");
         assert_eq!(v.current_path(), Some(Path::new(r"C:\home")));
+        // The bar doesn't give C:\home's item count as the share's.
+        assert_eq!(v.info_parts(cx), [t!("info.loading").into_owned()]);
     });
 
     // While hung, navigate elsewhere via the path bar using the keyboard.
@@ -1402,7 +1429,7 @@ fn opening_files_and_loading_places_run_off_ui_thread(cx: &mut TestAppContext) {
     );
 }
 
-/// A file opens in the view's order, so Photos' previous and next follow Arke's sort.
+/// A file opens in the view's order, so Photos' previous and next follow Gho's sort.
 #[gpui::test]
 fn opened_files_carry_the_view_sort(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -2152,7 +2179,7 @@ fn dragging_files_out_of_the_window_hands_them_to_windows(cx: &mut TestAppContex
     cx.run_until_parked();
     assert!(
         shell.dragged_out.lock().is_empty(),
-        "still inside the window: Arke's own drag"
+        "still inside the window: Gho's own drag"
     );
     // The drag image is built in the background.
     wait_for_drag_image(cx);
@@ -2171,11 +2198,11 @@ fn dragging_files_out_of_the_window_hands_them_to_windows(cx: &mut TestAppContex
         [Some((PathBuf::from(r"C:\o\b.txt"), 1))],
         "image should show the item under the cursor"
     );
-    cx.update(|_, cx| assert!(!cx.has_active_drag(), "Arke's own drag should have ended"));
+    cx.update(|_, cx| assert!(!cx.has_active_drag(), "Gho's own drag should have ended"));
 }
 
-/// A drag over another program's window on top of Arke (a launcher toolbar, an always-on-top
-/// window) goes to Windows drag and drop even inside Arke's bounds, so the drop lands there
+/// A drag over another program's window on top of Gho (a launcher toolbar, an always-on-top
+/// window) goes to Windows drag and drop even inside Gho's bounds, so the drop lands there
 /// instead of moving the files into the pane underneath (#128).
 #[gpui::test]
 fn dragging_over_a_window_on_top_of_arke_hands_off_to_windows(cx: &mut TestAppContext) {
@@ -2210,11 +2237,11 @@ fn dragging_over_a_window_on_top_of_arke_hands_off_to_windows(cx: &mut TestAppCo
         *shell.dragged_out.lock(),
         [vec![PathBuf::from(r"C:\o\b.txt")]]
     );
-    cx.update(|_, cx| assert!(!cx.has_active_drag(), "Arke's own drag should have ended"));
-    assert!(shell.ops().is_empty(), "nothing moved inside Arke");
+    cx.update(|_, cx| assert!(!cx.has_active_drag(), "Gho's own drag should have ended"));
+    assert!(shell.ops().is_empty(), "nothing moved inside Gho");
 }
 
-/// Dragging out and back in: Windows drag is cancelled and Arke's own drag resumes. Dropping on a
+/// Dragging out and back in: Windows drag is cancelled and Gho's own drag resumes. Dropping on a
 /// folder still moves (not the copy GPUI always reports), and dragging out again hands off to
 /// Windows again.
 #[gpui::test]
@@ -2251,7 +2278,7 @@ fn dragging_back_into_the_window_resumes_arkes_own_drag(cx: &mut TestAppContext)
     cx.update(|_, cx| {
         assert!(
             cx.has_active_drag(),
-            "dragged back in: Arke's own drag should continue"
+            "dragged back in: Gho's own drag should continue"
         );
         assert!(
             cx.has_global::<crate::explorer::PendingDragOut>(),
@@ -2324,11 +2351,11 @@ fn accent_hex_field_applies_complete_codes(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     set(cx, Accent::Color(0x2e_8b3a));
     assert_eq!(input.update(cx, |i, _| i.text().to_string()), "#2E8B3A");
-    set(cx, Accent::Arke);
+    set(cx, Accent::Gho);
     assert_eq!(input.update(cx, |i, _| i.text().to_string()), "#C2410C");
 }
 
-/// Map network drive: Arke's dialog collects folder, letter and credentials and connects in the
+/// Map network drive: Gho's dialog collects folder, letter and credentials and connects in the
 /// background. Failures show in the dialog for editing; it closes only on success. The password
 /// never appears in debug output.
 #[gpui::test]
@@ -2432,6 +2459,7 @@ fn recycle_bin_page_restores_and_purges(cx: &mut TestAppContext) {
         deleted: Some(std::time::UNIX_EPOCH + Duration::from_secs(secs)),
         size,
         is_dir: false,
+        thumbnail_attributes: None,
     };
     *shell.recycled.lock() = vec![
         item("old.txt", 100, 1),
@@ -2502,6 +2530,51 @@ fn recycle_bin_page_restores_and_purges(cx: &mut TestAppContext) {
     assert_eq!(*shell.purged.lock(), ["mid.txt", "new.txt"]);
 }
 
+/// A thumbnail uses the recycled file even when a file of the original name is present.
+#[gpui::test]
+fn recycle_large_icons_load_thumbnails_from_the_recycled_path(cx: &mut TestAppContext) {
+    use crate::settings::SettingsStore;
+
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("photo.png", 1)]);
+    let recycled_path = r"C:\$Recycle.Bin\S-1\$Rpreview-test.png";
+    let pixels = png_bytes(240, 180);
+    let size = pixels.len() as u64;
+    fs.set_content(recycled_path, pixels);
+    let deleted = SystemTime::UNIX_EPOCH + Duration::from_secs(600);
+    let shell = Arc::new(FakeShell::default());
+    shell.recycled.lock().push(crate::shell::RecycledItem {
+        now: recycled_path.to_owned(),
+        name: "photo.png".to_owned(),
+        from: PathBuf::from(r"C:\o"),
+        deleted: Some(deleted),
+        size,
+        is_dir: false,
+        thumbnail_attributes: Some(0),
+    });
+    let (ws, cx) = setup_workspace_with(cx, fs, shell, r"C:\o");
+    let (page, key) = cx.update(|window, cx| {
+        SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|settings| {
+                settings.recycle_large_icons = true;
+                settings.show_thumbnails = true;
+            }, cx);
+        });
+        let image = crate::explorer::IconSize::LARGE.tile().image;
+        let px = arke_core::thumbs::source_size(f32::from(image), window.scale_factor());
+        let entry = Entry::new("photo.png", EntryKind::File, size, Some(deleted), 0);
+        let key = MediaKey::at(PathBuf::from(recycled_path), &entry, Some(px)).unwrap();
+        let page = ws.update(cx, |ws, cx| {
+            ws.open_recycle_for_test(window, cx);
+            ws.recycle_for_test().unwrap()
+        });
+        (page, key)
+    });
+    wait_page(cx, &page, "thumbnail decoded from the Recycle Bin", |_, cx| {
+        ws.read(cx).active_view().read(cx).media.read(cx).get(&key).is_some()
+    });
+}
+
 /// A fake bin with `names` (deleted from `C:\o`, newest first in the list), and the open
 /// Recycle Bin page once they are listed.
 fn open_recycle_page<'a>(
@@ -2525,6 +2598,7 @@ fn open_recycle_page<'a>(
             deleted: Some(std::time::UNIX_EPOCH + Duration::from_secs(1000 - ix as u64)),
             size: 1,
             is_dir: false,
+            thumbnail_attributes: None,
         })
         .collect();
     let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(shell), r"C:\o");
@@ -2587,7 +2661,7 @@ fn purge_job(cx: &mut VisualTestContext) -> Option<(crate::op_center::JobState, 
     })
 }
 
-/// Emptying the bin is Arke's own operation: after Arke's confirmation it runs in the background
+/// Emptying the bin is Gho's own operation: after Gho's confirmation it runs in the background
 /// with a progress toast and an operation center entry, and Cancel in the toast stops it before
 /// the next item. What was already deleted is gone; the rest stays listed.
 #[gpui::test]
@@ -3152,7 +3226,7 @@ fn failed_delete_names_the_program_and_retries_only_what_failed(cx: &mut TestApp
     );
 }
 
-/// Items on a drive without a Recycle Bin are never deleted silently: Arke asks like a
+/// Items on a drive without a Recycle Bin are never deleted silently: Gho asks like a
 /// permanent delete and says why; the others still go to the Recycle Bin.
 #[gpui::test]
 fn deleting_where_there_is_no_recycle_bin_asks_first(cx: &mut TestAppContext) {
@@ -3658,7 +3732,7 @@ fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {
     );
 }
 
-/// Shortcuts to folders open inside Arke; shortcuts to files go to the default app. The menu has
+/// Shortcuts to folders open inside Gho; shortcuts to files go to the default app. The menu has
 /// "Open file location" (select the target in its folder) and "Open with...".
 #[gpui::test]
 fn shortcuts_to_folders_open_inside_arke(cx: &mut TestAppContext) {
@@ -4433,7 +4507,7 @@ fn size_order_follows_the_folder_being_shown(cx: &mut TestAppContext) {
     });
 }
 
-/// "Show in folder" of other programs only reaches Arke through the folder handler setting, so its
+/// "Show in folder" of other programs only reaches Gho through the folder handler setting, so its
 /// description says so in every language (#215).
 #[test]
 fn takeover_setting_mentions_show_in_folder() {
@@ -5176,7 +5250,7 @@ fn context_menu_items_selection_and_keyboard(cx: &mut TestAppContext) {
     let wanted = vec![PathBuf::from(r"C:\c\a.txt"), PathBuf::from(r"C:\c\b.txt")];
     assert!(shell.system_menus.lock().contains(&wanted));
     let session = view.update(cx, |v, _| shell_state(v)).unwrap().1.unwrap();
-    // The Windows menu is drawn as an Arke menu: arrow keys enter and leave submenus, and the
+    // The Windows menu is drawn as an Gho menu: arrow keys enter and leave submenus, and the
     // choice
     // is sent back to the background.
     let at = |v: &Explorer, level| {
@@ -5249,7 +5323,7 @@ fn context_menu_items_selection_and_keyboard(cx: &mut TestAppContext) {
 #[gpui::test]
 fn extract_zip_from_context_menu(cx: &mut TestAppContext) {
     use std::io::Write as _;
-    let sandbox = std::env::temp_dir().join(format!("arke-menu-extract-{}", std::process::id()));
+    let sandbox = std::env::temp_dir().join(format!("gho-menu-extract-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&sandbox);
     std::fs::create_dir_all(&sandbox).unwrap();
     let zip_path = sandbox.join("album.zip");
@@ -6495,11 +6569,11 @@ fn no_filter_match_offers_wider_scopes(cx: &mut TestAppContext) {
 }
 
 /// Settings backup: export to Downloads (a temp folder here); importing after changes restores
-/// the exported state and can be undone. JSON that isn't Arke settings isn't applied.
+/// the exported state and can be undone. JSON that isn't Gho settings isn't applied.
 #[gpui::test]
 fn settings_export_import_and_undo(cx: &mut TestAppContext) {
     use crate::settings::{Density, SettingsStore};
-    let sandbox = std::env::temp_dir().join(format!("arke-backup-{}", std::process::id()));
+    let sandbox = std::env::temp_dir().join(format!("gho-backup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&sandbox);
     std::fs::create_dir_all(&sandbox).unwrap();
     let fs = FakeFs::new();
@@ -7394,7 +7468,7 @@ fn the_wheel_over_dimmed_settings_scrolls_the_page(cx: &mut TestAppContext) {
     );
 }
 
-/// Settings › Search: a service installed by another version of Arke offers Update next to
+/// Settings › Search: a service installed by another version of Gho offers Update next to
 /// Remove, and says why; an up-to-date one shows only Remove.
 #[gpui::test]
 fn an_outdated_search_service_offers_an_update(cx: &mut TestAppContext) {
@@ -7436,6 +7510,45 @@ fn an_outdated_search_service_offers_an_update(cx: &mut TestAppContext) {
     set(cx, Some("0.5.2"));
     assert!(cx.debug_bounds("search-service-update").is_some(), "Update");
     assert!(cx.debug_bounds("search-service").is_some(), "Remove stays");
+}
+
+/// Settings › About › Show settings file shows the file in Gho, selected, and leaves
+/// File Explorer alone (someone who opens folders in Gho expects Gho there too).
+#[gpui::test]
+fn the_settings_file_is_shown_in_arke(cx: &mut TestAppContext) {
+    let path = crate::settings::default_path().expect("APPDATA is set");
+    let dir = path.parent().expect("settings folder").to_path_buf();
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    fs.insert_dir(
+        dir.to_str().expect("UTF-8 path"),
+        vec![file("folder_views.json", 1), file("settings.json", 1)],
+    );
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\o");
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        ws.settings_category_for_test(&t!("settings.about"), cx);
+    });
+    cx.run_until_parked();
+    let button = cx
+        .debug_bounds("reveal-settings")
+        .expect("the settings file card should be drawn");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    let folder = dir.to_str().expect("UTF-8 path").to_owned();
+    wait_until(cx, &view, "the settings folder", loaded(&folder));
+    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["settings.json"]);
+    assert!(
+        cx.debug_bounds("reveal-settings").is_none(),
+        "Settings closes"
+    );
+    assert!(
+        shell.revealed.lock().is_empty(),
+        "File Explorer isn't opened"
+    );
 }
 
 /// Settings › About › Report a problem: the wheel over the report text scrolls the text, not the
@@ -7798,7 +7911,7 @@ fn right_button_drag_asks_what_to_do_on_drop(cx: &mut TestAppContext) {
     );
     cx.run_until_parked();
     cx.update(|_, cx| {
-        assert!(cx.has_active_drag(), "the right button started Arke's drag");
+        assert!(cx.has_active_drag(), "the right button started Gho's drag");
         assert!(cx.has_global::<crate::explorer::RightDrag>());
     });
     cx.simulate_mouse_move(on_sub, Some(MouseButton::Right), Modifiers::none());
@@ -8037,7 +8150,7 @@ fn share_roots_are_never_changed() {
     }));
 }
 
-/// Settings › About › Remove Arke: the confirmation opens over the page, "Keep my settings"
+/// Settings › About › Remove Gho: the confirmation opens over the page, "Keep my settings"
 /// toggles, and Esc closes it without removing anything.
 #[gpui::test]
 fn uninstall_asks_before_removing(cx: &mut TestAppContext) {
@@ -8244,8 +8357,7 @@ fn filter_menu_closes_on_a_press_outside(cx: &mut TestAppContext) {
 
     click(cx, type_button.center());
     assert_eq!(menu(cx), Some(Facet::Type));
-    // Blank space at the panel's top right corner. The measured box is the panel's content
-    // (inside its padding), so this stays inside the panel itself, not on the pane below it.
+    // Blank space at the panel's top right corner, in its padding.
     click(cx, point(panel.right() - px(24.), panel.top() + px(8.)));
     assert_eq!(menu(cx), None, "blank space in the panel");
     assert!(
@@ -8262,6 +8374,14 @@ fn filter_menu_closes_on_a_press_outside(cx: &mut TestAppContext) {
     assert_eq!(menu(cx), Some(Facet::Size), "another filter opens its menu");
     click(cx, size_button.center());
     assert_eq!(menu(cx), None, "its own button closes it");
+    // Also at the button's right end: the measured button is the button itself, not shifted by
+    // its padding (a press there left the menu open).
+    click(cx, type_button.center());
+    click(
+        cx,
+        point(type_button.right() - px(2.), type_button.center().y),
+    );
+    assert_eq!(menu(cx), None, "its own button's right end closes it");
 }
 
 /// #114: a menu taller than the screen stays inside its work area and scrolls; the keyboard brings
@@ -8428,7 +8548,7 @@ fn a_folder_under_home_is_not_a_cold_start(cx: &mut TestAppContext) {
     assert_eq!(pane.update(cx, |v, _| v.metrics.clock), StartClock::Untimed);
 }
 
-/// A window the resident Arke opens on request, hours after it started: not a cold start, and
+/// A window the resident Gho opens on request, hours after it started: not a cold start, and
 /// its first frame is timed from when the request arrived.
 #[gpui::test]
 fn a_window_opened_on_request_is_timed_from_the_request(cx: &mut TestAppContext) {

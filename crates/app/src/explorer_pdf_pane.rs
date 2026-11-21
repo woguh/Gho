@@ -206,7 +206,7 @@ impl Explorer {
             .relative()
             .size_full()
             .debug_selector(|| "pane-pdf-pages".into())
-            .child(list)
+            .child(self.preview_scrollbar.wheel.attach(list, base.clone()))
             .child(crate::scrollbar::scrollbar(
                 base,
                 std::rc::Rc::clone(&self.preview_scrollbar),

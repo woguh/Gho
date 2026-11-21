@@ -86,6 +86,9 @@ pub struct WindowsWindowState {
     /// when that button is released over it; a press that became a drag to another program
     /// never is.
     pub activate_on_release: Cell<bool>,
+    /// Buttons pressed in the client area and not yet released, one bit each (see
+    /// `handle_capture_changed_msg` in `events.rs`).
+    pub pressed_buttons: Cell<u8>,
 
     pub display: Cell<WindowsDisplay>,
     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
@@ -199,6 +202,7 @@ impl WindowsWindowState {
             cursor_visible,
             nc_button_pressed: Cell::new(nc_button_pressed),
             activate_on_release: Cell::new(false),
+            pressed_buttons: Cell::new(0),
             display: Cell::new(display),
             fullscreen: Cell::new(fullscreen),
             initial_placement: Cell::new(initial_placement),
@@ -678,7 +682,11 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
         self.0.dialog_owner.close();
-        unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
+        // Arke: a window closed from its title bar is already destroyed by Windows. Hiding,
+        // revoking and destroying it again only logs "invalid window handle" errors.
+        if unsafe { IsWindow(Some(self.0.hwnd)) }.as_bool() {
+            unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
+        }
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
         // resulting visibility report has nothing to notify.
         self.0.state.callbacks.visibility_change.take();
@@ -689,6 +697,9 @@ impl Drop for WindowsWindow {
             .spawn(async move {
                 this.dialog_owner.when_idle().await;
                 let handle = this.hwnd;
+                if !unsafe { IsWindow(Some(handle)) }.as_bool() {
+                    return;
+                }
                 unsafe {
                     // Arke: popups take no drops (see `WindowsWindow::new`).
                     if !this.popup {

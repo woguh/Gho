@@ -1,5 +1,5 @@
 //! GPUI tests for idle cost: a window with nothing changing asks for no redraws, the progress ring
-//! redraws on its own ~30 fps timer instead of every display frame, and with no window left Arke
+//! redraws on its own ~30 fps timer instead of every display frame, and with no window left Gho
 //! frees its caches (`resident.rs`).
 
 use std::cell::Cell;
@@ -102,7 +102,7 @@ fn the_progress_ring_redraws_at_about_30_fps_and_stops_when_done(cx: &mut TestAp
     );
 }
 
-/// With no window left, Arke frees its decoded and in-memory thumbnails and goes to background
+/// With no window left, Gho frees its decoded and in-memory thumbnails and goes to background
 /// priority; a new window brings normal priority back.
 #[gpui::test]
 fn closing_the_last_window_frees_thumbnails(cx: &mut TestAppContext) {
@@ -124,7 +124,7 @@ fn closing_the_last_window_frees_thumbnails(cx: &mut TestAppContext) {
     }
     let media = view.update(cx, |v, _| v.media.clone());
     assert!(media.read_with(cx, |m, _| m.decoded_bytes()) > 0);
-    assert!(crate::media::thumb_cache().memory_bytes() > 0);
+    assert!(crate::media::thumbnail_cache_memory_bytes() > 0);
     assert!(!crate::resident::is_resident());
 
     cx.update(|window, _| window.remove_window());
@@ -132,7 +132,7 @@ fn closing_the_last_window_frees_thumbnails(cx: &mut TestAppContext) {
     assert!(crate::resident::is_resident());
     assert_eq!(media.read_with(cx, |m, _| m.decoded_bytes()), 0);
     assert_eq!(media.read_with(cx, |m, _| m.loaded_count()), 0);
-    assert_eq!(crate::media::thumb_cache().memory_bytes(), 0);
+    assert_eq!(crate::media::thumbnail_cache_memory_bytes(), 0);
 
     crate::resident::leave();
     assert!(!crate::resident::is_resident());

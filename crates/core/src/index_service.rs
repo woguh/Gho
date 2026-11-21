@@ -204,7 +204,7 @@ pub enum Rebuild {
     /// The saved index was built with other roots, build-folder or exclusion settings.
     SettingsChanged,
     /// Older than [`IndexOptions::refresh_after`] (volumes without the journal miss changes
-    /// made while Arke was closed).
+    /// made while Gho was closed).
     Stale,
     /// The saved journal position doesn't connect to the journal on disk (recreated, wrapped).
     JournalMismatch,
@@ -430,7 +430,7 @@ impl IndexService {
                     Start::Resume(_) => shared.build(Rebuild::Stale),
                     Start::Build(reason) => shared.build(reason),
                     Start::NoJournal if shared.is_stale() => shared.build(shared.stale_reason()),
-                    // Cheap to rewalk (only changed folders): catch up on what changed while Arke
+                    // Cheap to rewalk (only changed folders): catch up on what changed while Gho
                     // was closed, so the index is current again.
                     Start::NoJournal
                         if shared.opts.incremental && shared.index.read().is_some() =>
@@ -1147,7 +1147,7 @@ impl Shared {
     /// Whether the index is known to hold what's on disk now: every journaled root is caught
     /// up, and the others were walked in this run while the folder watcher was working, which
     /// it still is. Not so for a saved index of a share loaded at startup (changes made while
-    /// Arke was closed aren't in it), or once the watcher failed or lost events (until a walk
+    /// Gho was closed aren't in it), or once the watcher failed or lost events (until a walk
     /// after watching again).
     fn is_current(&self) -> bool {
         let journaled = self.journaled.lock().clone();
@@ -2296,7 +2296,7 @@ mod tests {
 
     #[test]
     fn serves_the_cached_index_while_rebuilding() {
-        let dir = std::env::temp_dir().join(format!("arke-index-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-index-test-{}", std::process::id()));
         let cache = dir.join("index.bin");
         let fs = FakeFs::new();
         fs.insert_dir(
@@ -2331,7 +2331,7 @@ mod tests {
 
     #[test]
     fn a_fresh_cache_is_used_without_rescanning() {
-        let dir = std::env::temp_dir().join(format!("arke-index-fresh-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-index-fresh-{}", std::process::id()));
         let cache = dir.join("index.bin");
         let fs = FakeFs::new();
         fs.insert_dir(
@@ -2384,7 +2384,7 @@ mod tests {
     }
 
     fn temp_cache(tag: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("arke-journal-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-journal-{tag}-{}", std::process::id()));
         let cache = dir.join("index.bin");
         (dir, cache)
     }
@@ -2409,7 +2409,7 @@ mod tests {
             wait("journal caught up", || svc.status().live);
             assert_eq!(fs.watcher_count(Path::new(r"C:\")), 0, "journal, no watch");
         }
-        // While Arke is closed: add one, delete one, move a folder in.
+        // While Gho is closed: add one, delete one, move a folder in.
         fs.add_file(me, "new-report.md", 1);
         journal.push(me.join("new-report.md"), false);
         fs.remove(me, "report.docx");
@@ -2479,7 +2479,7 @@ mod tests {
             wait("journal caught up", || svc.status().live);
             assert_eq!(found(&svc, "report").len(), 3);
         }
-        // While Arke is closed: `build` is deleted and made again, `app` is swapped for a new
+        // While Gho is closed: `build` is deleted and made again, `app` is swapped for a new
         // folder moved in under the same name.
         fs.remove_dir(&build);
         journal.push(&build, false);

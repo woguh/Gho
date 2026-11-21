@@ -1,4 +1,4 @@
-//! arke-remote: remote locations (SFTP and WebDAV) behind Arke's [`arke_core::Fs`] trait.
+//! arke-remote: remote locations (SFTP and WebDAV) behind Gho's [`arke_core::Fs`] trait.
 //!
 //! A remote folder is a path holding its URL (see [`arke_core::remote`]). [`RoutingFs`] sends
 //! those to [`Remotes`], which keeps the connections; file operations (copy in and out,

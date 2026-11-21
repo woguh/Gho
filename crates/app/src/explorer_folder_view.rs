@@ -138,7 +138,10 @@ impl Explorer {
         // Only the field: the listing about to be requested comes sorted this way, and the folder
         // being left shouldn't be re-sorted for the moment it stays on screen.
         self.sort = sort;
-        self.set_icon_size(remembered.map_or_else(IconSize::default, |v| v.icons));
+        let global_size = crate::settings::SettingsStore::global(cx).read(cx).settings.icon_grid_size;
+        self.set_icon_size(
+            global_size.unwrap_or_else(|| remembered.map_or_else(IconSize::default, |v| v.icons)),
+        );
         self.set_view_mode(view, cx);
     }
 

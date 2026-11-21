@@ -234,15 +234,15 @@ impl arke_remote::dav::Transport for NoHttp {
     }
 }
 
-/// The app's remote hub: host keys in `%APPDATA%\Arke\known_hosts`, downloads
-/// under `%TEMP%\Arke\remote`, passwords in Credential Manager. Applies the saved locations' key
+/// The app's remote hub: host keys in `%APPDATA%\Gho\known_hosts`, downloads
+/// under `%TEMP%\Gho\remote`, passwords in Credential Manager. Applies the saved locations' key
 /// files. Touches no network.
 pub(crate) fn start(
     store: &gpui::Entity<crate::settings::SettingsStore>,
     cx: &gpui::App,
 ) -> Arc<Remotes> {
     let known_hosts =
-        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Arke").join("known_hosts"));
+        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Gho").join("known_hosts"));
     let transport: Arc<dyn arke_remote::dav::Transport> = match arke_remote::http::WinHttp::new() {
         Ok(http) => Arc::new(http),
         Err(err) => {
@@ -252,7 +252,7 @@ pub(crate) fn start(
     };
     let remotes = Remotes::new(arke_remote::RemotesConfig {
         known_hosts,
-        cache_dir: std::env::temp_dir().join("Arke").join("remote"),
+        cache_dir: std::env::temp_dir().join("Gho").join("remote"),
         secrets: Arc::new(arke_remote::creds::CredentialManager),
         transport,
     });
@@ -269,7 +269,7 @@ pub(crate) fn start(
 pub(crate) fn test_remotes() -> Arc<Remotes> {
     Remotes::new(arke_remote::RemotesConfig {
         known_hosts: None,
-        cache_dir: std::env::temp_dir().join(format!("arke-test-remote-{}", std::process::id())),
+        cache_dir: std::env::temp_dir().join(format!("gho-test-remote-{}", std::process::id())),
         secrets: Arc::new(arke_remote::creds::NoSecrets),
         transport: Arc::new(NoHttp),
     })
@@ -280,7 +280,7 @@ pub(crate) struct RemoteShell {
     inner: Arc<dyn Shell>,
     remotes: Arc<Remotes>,
     /// Remote items last cut to the clipboard (clipboard sequence number, originals): pasting
-    /// them inside Arke moves the originals, not the staged copies.
+    /// them inside Gho moves the originals, not the staged copies.
     cut: Mutex<Option<(u32, Vec<PathBuf>)>>,
 }
 
@@ -618,7 +618,7 @@ impl Shell for RemoteShell {
             *self.cut.lock() = None;
             return self.inner.set_clipboard_files(files);
         }
-        // Other programs get local copies; a cut stays a move of the originals inside Arke.
+        // Other programs get local copies; a cut stays a move of the originals inside Gho.
         let staged = stage_local_copies(&self.remotes, &files.paths, STAGE_MAX)?;
         let seq = self.inner.set_clipboard_files(&ClipboardFiles {
             paths: staged,
@@ -636,6 +636,11 @@ impl Shell for RemoteShell {
             }
             (found, _) => found,
         })
+    }
+    fn clipboard_virtual_files(
+        &self,
+    ) -> Result<Option<crate::win_virtual_drop::VirtualDrop>, ShellError> {
+        self.inner.clipboard_virtual_files()
     }
     fn clear_clipboard_if(&self, seq: u32) {
         self.inner.clear_clipboard_if(seq);

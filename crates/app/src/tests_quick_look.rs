@@ -204,8 +204,8 @@ fn quicklook_on(cx: &mut VisualTestContext, on: bool) {
     });
 }
 
-/// With the setting off Space opens Arke's Quick Look; on (and QuickLook installed), Space runs
-/// QuickLook with the item every time, which toggles its own preview, and Arke's stays closed.
+/// With the setting off Space opens Gho's Quick Look; on (and QuickLook installed), Space runs
+/// QuickLook with the item every time, which toggles its own preview, and Gho's stays closed.
 #[gpui::test]
 fn space_hands_the_item_to_quicklook_when_asked(cx: &mut TestAppContext) {
     let exe = PathBuf::from(r"C:\Users\u\AppData\Local\Programs\QuickLook\QuickLook.exe");
@@ -218,7 +218,7 @@ fn space_hands_the_item_to_quicklook_when_asked(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down space");
     assert!(
         view.update(cx, |v, _| v.quick_look),
-        "off: Arke's Quick Look"
+        "off: Gho's Quick Look"
     );
     cx.simulate_keystrokes("space");
     assert!(!view.update(cx, |v, _| v.quick_look));
@@ -227,7 +227,7 @@ fn space_hands_the_item_to_quicklook_when_asked(cx: &mut TestAppContext) {
 
     quicklook_on(cx, true);
     cx.simulate_keystrokes("space");
-    assert!(!view.update(cx, |v, _| v.quick_look), "on: not Arke's");
+    assert!(!view.update(cx, |v, _| v.quick_look), "on: not Gho's");
     let item = PathBuf::from(r"C:\q\a.txt");
     let wait_runs = |cx: &mut VisualTestContext, n: usize| {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -248,8 +248,8 @@ fn space_hands_the_item_to_quicklook_when_asked(cx: &mut TestAppContext) {
     assert!(!view.update(cx, |v, _| v.quick_look));
 }
 
-/// A QuickLook that isn't where Arke looks for the exe (portable, Microsoft Store) still gets
-/// Space while it's running; with no QuickLook at all, Space stays Arke's even with the setting on.
+/// A QuickLook that isn't where Gho looks for the exe (portable, Microsoft Store) still gets
+/// Space while it's running; with no QuickLook at all, Space stays Gho's even with the setting on.
 #[gpui::test]
 fn space_goes_to_a_running_quicklook_without_its_exe(cx: &mut TestAppContext) {
     let shell = Arc::new(FakeShell::default());
@@ -260,7 +260,7 @@ fn space_goes_to_a_running_quicklook_without_its_exe(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down space");
     assert!(
         view.update(cx, |v, _| v.quick_look),
-        "no QuickLook: Arke's Quick Look"
+        "no QuickLook: Gho's Quick Look"
     );
     cx.simulate_keystrokes("space");
     assert!(!view.update(cx, |v, _| v.quick_look));
@@ -269,7 +269,7 @@ fn space_goes_to_a_running_quicklook_without_its_exe(cx: &mut TestAppContext) {
 
     crate::quicklook::pretend_running();
     cx.simulate_keystrokes("space");
-    assert!(!view.update(cx, |v, _| v.quick_look), "running: not Arke's");
+    assert!(!view.update(cx, |v, _| v.quick_look), "running: not Gho's");
     let deadline = Instant::now() + Duration::from_secs(5);
     while shell.quicklook_runs.lock().is_empty() && Instant::now() < deadline {
         cx.run_until_parked();

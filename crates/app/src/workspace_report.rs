@@ -1,23 +1,20 @@
-//! Settings > About > Report a problem: collects version, Windows build, main settings and recent log
-//! lines into text that can be copied, saved, or used to open a prefilled GitHub issue.
+//! Settings > About > Diagnostics: prepares a local report that can be copied or saved.
 //!
-//! - Opening an issue needs a GitHub account; without one, copy or save and send it another way.
 //! - Personal details are taken out first (`arke_core::scrub`): the profile folder becomes
 //!   `%USERPROFILE%`, the account and computer names `<user>` and `<pc>`, servers `<server>`, and
 //!   by default the names of files and folders `***`. The card shows the exact text that is copied
-//!   or saved; saving it as a file is the way to edit it before sending.
-//! - The URL only carries environment and settings (GitHub limits URL length). The full report goes
-//!   to the clipboard for the user to paste.
+//!   or saved.
 //! - Log reading, file writes and clipboard access run on background threads.
 
 use gpui::{App, Context, SharedString, div, prelude::*, svg};
 use rust_i18n::t;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use super::Workspace;
 use super::settings_panel::expander;
-use super::update_page::{button, open_url};
+use super::update_page::button;
 use crate::assets::Icon;
 use crate::build_info;
 use crate::settings::{Settings, SettingsStore};
@@ -97,7 +94,7 @@ fn environment() -> String {
     let windows = crate::win::windows_version()
         .map_or_else(String::new, |(a, b, c)| format!("{a}.{b} (build {c})"));
     format!(
-        "- Arke: {}\n- Windows: {windows}\n- Locale: {}\n",
+        "- Gho: {}\n- Windows: {windows}\n- Locale: {}\n",
         build_info::describe(),
         &*rust_i18n::locale()
     )
@@ -106,13 +103,13 @@ fn environment() -> String {
 /// Main settings, excluding paths, recent folders and accounts.
 fn settings_summary(s: &Settings) -> String {
     format!(
-        "- theme {:?}, material {:?}, density {:?}, tabs {:?}\n\
+        "- theme {:?}, transparency {}%, density {:?}, tabs {:?}\n\
          - view {:?}, sort {:?}{}, folders {:?}, groups {}, per-folder views {}\n\
          - hidden {}, protected {}, extensions {}, thumbnails {} (network {}), folder sizes {}\n\
          - single click {}, check boxes {}, preview {}, search this PC {}, keep running {}\n\
          - start {:?}\n",
         s.theme,
-        s.material,
+        s.window_transparency,
         s.density,
         s.tab_layout,
         s.default_view,
@@ -140,12 +137,12 @@ fn settings_summary(s: &Settings) -> String {
     )
 }
 
-/// "Open folders in Arke" and Win+E: the settings, and who the registry says handles folders and
+/// "Open folders in Gho" and Win+E: the settings, and who the registry says handles folders and
 /// Win+E now (read only). `with_registry` is false on the UI thread (the issue URL).
 fn shell_integration(s: &Settings, with_registry: bool) -> String {
     use std::fmt::Write as _;
     let mut out = format!(
-        "- open folders in Arke {}, Win+E too {}, single window {}\n",
+        "- open folders in Gho {}, Win+E too {}, single window {}\n",
         s.open_folders_in_arke, s.win_e_opens_arke, s.single_window
     );
     if with_registry && let Ok(exe) = std::env::current_exe() {
@@ -153,7 +150,7 @@ fn shell_integration(s: &Settings, with_registry: bool) -> String {
             out.push_str(&line);
             out.push('\n');
         }
-        // Where this is on, Win+E skips the registration and Arke takes it with a hook (#34).
+        // Where this is on, Win+E skips the registration and Gho takes it with a hook (#34).
         let _ = writeln!(
             out,
             "- Windows sends Win+E straight to File Explorer: {}",
@@ -175,8 +172,7 @@ fn recent_log() -> String {
     lines[lines.len().saturating_sub(LOG_LINES)..].join("\n")
 }
 
-/// Full report text. Runs on a background thread, except for the issue URL, which leaves out what
-/// needs reading (`with_registry`).
+/// Full diagnostic report text. Production callers prepare it on a background thread.
 fn compose(s: &Settings, with_log: bool, with_registry: bool) -> String {
     let mut out = format!(
         "## {}\n\n{}\n## {}\n\n{}\n## {}\n\n{}",
@@ -199,70 +195,6 @@ fn compose(s: &Settings, with_log: bool, with_registry: bool) -> String {
     out
 }
 
-/// Percent-encodes a URL query value.
-fn encode(text: &str) -> String {
-    text.bytes().fold(String::new(), |mut out, b| {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(b));
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{b:02X}");
-        }
-        out
-    })
-}
-
-/// GitHub turns away longer new-issue URLs.
-const MAX_URL: usize = 7_500;
-
-/// New-issue URL on the bug report form, filled in: version, Windows and build in their fields,
-/// and in Log the report itself (already scrubbed) with as many of the latest log lines as the URL
-/// can hold. The whole report is on the clipboard as well.
-pub(super) fn issue_url(repo: &str, report: &str) -> String {
-    let windows = crate::win::windows_version()
-        .map_or_else(String::new, |(a, b, c)| format!("{a}.{b} (build {c})"));
-    let arch = if cfg!(target_arch = "aarch64") {
-        "ARM64"
-    } else {
-        "x64"
-    };
-    let url = |log: &str| {
-        format!(
-            "https://github.com/{repo}/issues/new?template=bug_report.yml&title={}&version={}&windows={}&arch={}&log={}",
-            encode(&t!("report.default_title")),
-            encode(build_info::VERSION),
-            encode(&windows),
-            arch,
-            encode(log)
-        )
-    };
-    // Drop the oldest log lines (right after the log heading and its fence) until it fits; the
-    // newest stay.
-    let lines: Vec<&str> = report.lines().collect();
-    let heading = format!("## {}", t!("report.log"));
-    let log_start = lines
-        .iter()
-        .position(|l| *l == heading)
-        .map_or(lines.len(), |i| i + 3);
-    let mut skip = 0;
-    loop {
-        let kept = if skip == 0 {
-            report.to_owned()
-        } else {
-            let mut kept: Vec<&str> = lines[..log_start.min(lines.len())].to_vec();
-            kept.push("…");
-            kept.extend(&lines[(log_start + skip).min(lines.len())..]);
-            kept.join("\n")
-        };
-        let candidate = url(&kept);
-        if candidate.len() <= MAX_URL || log_start + skip >= lines.len() {
-            return candidate;
-        }
-        skip += 5;
-    }
-}
-
-/// Prepares the report again in the background (card opened, an option changed, Refresh).
 fn refresh_draft(cx: &mut App) {
     let mut d = draft(cx);
     d.generation += 1;
@@ -293,36 +225,30 @@ fn refresh_draft(cx: &mut App) {
 
 /// What to copy or save: the text the card shows when it is ready, plus the options to prepare
 /// the same text if it isn't.
-fn text_to_send(cx: &App) -> (Option<String>, bool, bool) {
+fn report_contents(cx: &App) -> (Option<String>, bool, bool) {
     let d = draft(cx);
     (d.text.filter(|_| !d.loading), d.include_log, d.mask_names)
 }
 
 impl Workspace {
-    /// Copies the full report to the clipboard, then, with `repo`, opens a new issue there filled
-    /// in with it ([`issue_url`]).
-    fn copy_report(&mut self, repo: Option<&'static str>, cx: &mut Context<Self>) {
+    /// Copies the full report to the clipboard.
+    fn copy_report(&mut self, cx: &mut Context<Self>) {
         let settings = SettingsStore::global(cx).read(cx).settings.clone();
         let shell = Arc::clone(&self.active_view().read(cx).services.shell);
-        let (shown, with_log, mask) = text_to_send(cx);
-        let (tx, rx) = flume::bounded::<(Result<String, ReportError>, Option<String>)>(1);
+        let (shown, with_log, mask) = report_contents(cx);
+        let (tx, rx) = flume::bounded::<Result<String, ReportError>>(1);
         crate::explorer::spawn_thread("report-copy", move || {
             let text = shown.unwrap_or_else(|| prepare(&settings, with_log, mask));
             let result = shell
                 .set_clipboard_text(&text)
                 .map(|()| t!("report.copied").into_owned())
                 .map_err(ReportError::from);
-            let url = repo.map(|repo| issue_url(repo, &text));
-            let _ = tx.send((result, url));
+            let _ = tx.send(result);
         });
         cx.spawn(async move |_, cx| {
-            if let Ok((result, url)) = rx.recv_async().await {
+            if let Ok(result) = rx.recv_async().await {
                 cx.update(|cx| {
-                    let ok = result.is_ok();
                     cx.set_global(ReportNote(Some(result.map_err(|e| e.to_string()))));
-                    if ok && let Some(url) = &url {
-                        open_url(url, cx);
-                    }
                     cx.refresh_windows();
                 });
             }
@@ -346,7 +272,8 @@ impl Workspace {
         });
     }
 
-    /// Saves a timestamped report `.txt` to Downloads and selects it in the file list.
+    /// Saves a timestamped report `.txt` to Downloads and selects it in the file list (in Gho,
+    /// not File Explorer).
     fn save_report(&mut self, cx: &mut Context<Self>) {
         let settings = SettingsStore::global(cx).read(cx).settings.clone();
         let explorer = self.active_view().read(cx);
@@ -361,8 +288,8 @@ impl Workspace {
                 )
             })
             .map(|p| p.path.clone());
-        let (shown, with_log, mask) = text_to_send(cx);
-        let (tx, rx) = flume::bounded::<Result<String, ReportError>>(1);
+        let (shown, with_log, mask) = report_contents(cx);
+        let (tx, rx) = flume::bounded::<Result<PathBuf, ReportError>>(1);
         crate::explorer::spawn_thread("report-save", move || {
             let result = (|| {
                 let folder = folder.ok_or(ReportError::NoFolder)?;
@@ -374,15 +301,32 @@ impl Workspace {
                 let path = folder.join(format!("{}{stamp}.txt", t!("report.file_stem")));
                 let text = shown.unwrap_or_else(|| prepare(&settings, with_log, mask));
                 std::fs::write(&path, text).map_err(ReportError::Write)?;
-                let _ = shell.reveal_in_explorer(&path, true);
-                Ok(t!("report.saved", path = path.display().to_string()).into_owned())
+                Ok(path)
             })();
             let _ = tx.send(result);
         });
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             if let Ok(result) = rx.recv_async().await {
                 cx.update(|cx| {
-                    cx.set_global(ReportNote(Some(result.map_err(|e| e.to_string()))));
+                    // The saved report is waiting, selected, in the active tab once Settings
+                    // closes; the note says where it went meanwhile.
+                    if let Ok(path) = &result
+                        && let (Some(dir), Some(name)) = (path.parent(), path.file_name())
+                    {
+                        let name = Arc::from(name.to_string_lossy().as_ref());
+                        let dir = dir.to_path_buf();
+                        let _ = this.update(cx, |ws, cx| {
+                            ws.active_view().clone().update(cx, |v, cx| {
+                                v.navigate_selecting(dir, arke_core::NavKind::New, Some(name), cx);
+                            });
+                        });
+                    }
+                    let note = result
+                        .map(|path| {
+                            t!("report.saved", path = path.display().to_string()).into_owned()
+                        })
+                        .map_err(|e| e.to_string());
+                    cx.set_global(ReportNote(Some(note)));
                     cx.refresh_windows();
                 });
             }
@@ -393,7 +337,7 @@ impl Workspace {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "The card reads top to bottom: what is sent, the options, the exact text, the actions"
+    reason = "The card contains the report options, preview, and local actions"
 )]
 pub(super) fn report_card(
     open: bool,
@@ -401,27 +345,15 @@ pub(super) fn report_card(
     scrollbar: &crate::scrollbar::ScrollbarDrag,
     cx: &mut Context<Workspace>,
 ) -> gpui::AnyElement {
-    let repo = build_info::RELEASES_REPO;
     let note = cx.try_global::<ReportNote>().cloned().unwrap_or_default().0;
     let mut actions = div().flex().flex_wrap().gap(theme::s_8());
-    if !repo.is_empty() {
-        let workspace = cx.entity().downgrade();
-        actions = actions.child(button(
-            "report-github",
-            t!("report.github"),
-            true,
-            move |_, _, cx: &mut App| {
-                let _ = workspace.update(cx, |ws, cx| ws.copy_report(Some(repo), cx));
-            },
-        ));
-    }
     let workspace = cx.entity().downgrade();
     actions = actions.child(button(
         "report-copy",
         t!("report.copy"),
-        repo.is_empty(),
+        true,
         move |_, _, cx: &mut App| {
-            let _ = workspace.update(cx, |ws, cx| ws.copy_report(None, cx));
+            let _ = workspace.update(cx, Workspace::copy_report);
         },
     ));
     let workspace = cx.entity().downgrade();
@@ -608,13 +540,10 @@ pub(super) fn check_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_URL, compose, encode, issue_url};
-    use rust_i18n::t;
+    use super::compose;
 
     #[test]
-    fn issue_urls_are_encoded_and_short_enough() {
-        // Multi-byte UTF-8 is percent-encoded byte by byte.
-        assert_eq!(encode("a b/中"), "a%20b%2F%E4%B8%AD");
+    fn local_report_includes_relevant_settings() {
         let report = compose(&crate::settings::Settings::default(), false, false);
         assert!(
             report.contains("- start Home\n"),
@@ -624,40 +553,5 @@ mod tests {
             report.contains(", per-folder views true\n"),
             "whether folders remember their views (#124)"
         );
-        let url = issue_url("me/arke-releases", &report);
-        assert!(url.starts_with(
-            "https://github.com/me/arke-releases/issues/new?template=bug_report.yml&title="
-        ));
-        assert!(url.contains(&format!("&version={}", encode(crate::build_info::VERSION))));
-        assert!(url.contains("&arch=x64") || url.contains("&arch=ARM64"));
-        assert!(
-            url.contains(&format!("&log={}", &encode(&report)[..40])),
-            "the report goes in Log"
-        );
-        assert!(!url.contains(' '));
-    }
-
-    /// A long log is cut from the oldest lines: the report's sections and the newest lines stay.
-    #[test]
-    fn a_long_log_keeps_its_newest_lines() {
-        let lines: Vec<String> = (0..400)
-            .map(|i| format!("[2026-11-16T00:00:00Z INFO  arke] line number {i} with some words"))
-            .collect();
-        let report = format!(
-            "## Environment\n\n- Arke: x\n\n## {}\n\n```\n{}\n```\n",
-            t!("report.log"),
-            lines.join("\n")
-        );
-        let url = issue_url("me/arke", &report);
-        assert!(url.len() <= MAX_URL, "{}", url.len());
-        assert!(
-            url.contains(&encode("line number 399 ")),
-            "newest line kept"
-        );
-        assert!(
-            !url.contains(&encode("line number 0 ")),
-            "oldest line dropped"
-        );
-        assert!(url.contains(&encode("## Environment")), "sections kept");
     }
 }

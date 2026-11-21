@@ -1,6 +1,6 @@
 //! Custom names for mapped network drives, network places and saved remote locations.
 //!
-//! Kept in Arke's settings only: Windows' own drive label, its registry and `MountPoints2` are never
+//! Kept in Gho's settings only: Windows' own drive label, its registry and `MountPoints2` are never
 //! touched. An empty name (or the default one) removes the entry and brings the default name back.
 
 use std::collections::BTreeMap;

@@ -4,10 +4,12 @@
 //! deletion time and size come from shell32 itself. Read only; restore and purge live in
 //! `win_fileops.rs`.
 
+use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{FILETIME, PROPERTYKEY};
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_RecycleBinFolder, IEnumShellItems, IShellItem, IShellItem2,
@@ -120,8 +122,12 @@ unsafe fn describe(item: &IShellItem) -> Option<RecycledItem> {
         let size = details.GetUInt64(&SIZE).unwrap_or(0);
         // Stat only the item itself, never walk into it. `\\?\`, so a name with a trailing
         // period or space is found too.
-        let is_dir = std::fs::symlink_metadata(arke_core::path::verbatim(Path::new(&now)))
-            .is_ok_and(|m| m.is_dir());
+        let metadata = std::fs::symlink_metadata(arke_core::path::verbatim(Path::new(&now))).ok();
+        let is_dir = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
+        let thumbnail_attributes = metadata.filter(std::fs::Metadata::is_file).and_then(|m| {
+            let attributes = m.file_attributes();
+            (attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0).then_some(attributes)
+        });
         // In the bin the display name is the full original path; keep the last component.
         let display = Path::new(&display)
             .file_name()
@@ -134,6 +140,7 @@ unsafe fn describe(item: &IShellItem) -> Option<RecycledItem> {
             deleted,
             size,
             is_dir,
+            thumbnail_attributes,
         })
     }
 }

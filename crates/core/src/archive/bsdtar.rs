@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn decodes_through_system_tar_with_stdin_and_no_window() {
         let tar = PathBuf::from(r"C:\Windows\System32\tar.exe");
-        let input = std::env::temp_dir().join(format!("arke-bsdtar-cmd-{}", std::process::id()));
+        let input = std::env::temp_dir().join(format!("gho-bsdtar-cmd-{}", std::process::id()));
         fs::write(&input, b"").unwrap();
         let cmd = command(&tar, File::open(&input).unwrap());
         assert_eq!(cmd.get_program(), tar.as_os_str());

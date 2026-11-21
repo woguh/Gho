@@ -365,7 +365,7 @@ fn picks_while_opening_and_failed_opens(cx: &mut TestAppContext) {
 #[gpui::test]
 fn remembered_views_survive_a_restart(cx: &mut TestAppContext) {
     let dir =
-        std::env::temp_dir().join(format!("arke-folder-views-restart-{}", std::process::id()));
+        std::env::temp_dir().join(format!("gho-folder-views-restart-{}", std::process::id()));
     let file = dir.join("folder_views.json");
     let _ = std::fs::remove_dir_all(&dir);
     cx.update(|cx| {

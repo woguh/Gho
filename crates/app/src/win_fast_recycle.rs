@@ -56,7 +56,7 @@ const PROBE_RECORDS: usize = 8;
 
 /// Puts `path` in its drive's Recycle Bin directly. Returns where it went (the `$R` item), or
 /// `None` when this path isn't eligible or anything failed before it moved, so the Windows
-/// engine should handle it. One item as a batch of its own (Arke deletes through [`Batch`]).
+/// engine should handle it. One item as a batch of its own (Gho deletes through [`Batch`]).
 #[cfg(test)]
 pub(crate) fn recycle(path: &Path) -> Option<PathBuf> {
     let mut batch = Batch::default();
@@ -82,7 +82,7 @@ const NOTIFY_EACH_MAX: usize = 64;
 /// (they all change the same bin folder).
 #[derive(Default)]
 pub(crate) struct Batch {
-    /// This user's SID, if Group Policy leaves the bin to Arke; looked up when first needed.
+    /// This user's SID, if Group Policy leaves the bin to Gho; looked up when first needed.
     user: std::cell::OnceCell<Option<String>>,
     /// Per drive root; `None` for a drive whose bin stays with the engine.
     drives: std::collections::HashMap<PathBuf, Option<Drive>>,
@@ -605,7 +605,7 @@ pub(crate) mod test_support {
         pub(crate) fn new(tag: &str) -> Self {
             purge_leftovers(tag);
             let dir = crate::win::long_temp_dir()
-                .join(format!("arke-test-fastbin-{tag}-{}", std::process::id()));
+                .join(format!("gho-test-fastbin-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -627,7 +627,7 @@ pub(crate) mod test_support {
     /// Bin items an earlier, interrupted run of the test `tag` left: their origin is one of its
     /// sandboxes (which may be gone by now). Long paths come back from the bin with `\\?\`.
     pub(crate) fn purge_leftovers(tag: &str) {
-        let prefix = format!("arke-test-fastbin-{tag}-");
+        let prefix = format!("gho-test-fastbin-{tag}-");
         let Ok(items) = crate::win_recycle::list() else {
             return;
         };
@@ -811,7 +811,7 @@ mod tests {
         assert!(recycled_from(&sb.0).is_empty(), "no record left behind");
     }
 
-    /// Recycles `path` through the Windows engine (silent), like Arke does without the fast path.
+    /// Recycles `path` through the Windows engine (silent), like Gho does without the fast path.
     fn engine(paths: Vec<PathBuf>) -> Result<OpOutcome, String> {
         crate::win_fileops::perform(
             &FileOp::Delete {
@@ -1201,18 +1201,18 @@ mod tests {
         purge(&recycled_from(&sb.0));
     }
 
-    /// `count` small files named `arke-test-<tag>-NNNNN.txt` directly in the sandbox.
+    /// `count` small files named `gho-test-<tag>-NNNNN.txt` directly in the sandbox.
     fn loose_files(sb: &Sandbox, tag: &str, count: usize) -> Vec<PathBuf> {
         (0..count)
             .map(|i| {
-                let path = sb.0.join(format!("arke-test-{tag}-{i:05}.txt"));
+                let path = sb.0.join(format!("gho-test-{tag}-{i:05}.txt"));
                 fs::write(&path, b"x").unwrap();
                 path
             })
             .collect()
     }
 
-    /// Deletes `paths` to the bin the way Arke's own progress does it.
+    /// Deletes `paths` to the bin the way Gho's own progress does it.
     fn delete_tracked(
         paths: Vec<PathBuf>,
         progress: &std::sync::Arc<crate::shell::OpProgress>,

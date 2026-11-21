@@ -1,6 +1,6 @@
 //! Folder sizes (the Size column and selection totals).
 //!
-//! - Computed one by one on a background thread at lowest CPU and I/O priority, only after the
+//! - Computed by background workers at low CPU and I/O priority, only after the
 //!   listing completes and only on local disks (network locations are skipped, like thumbnails).
 //!   Canceled when the folder changes. At most [`WALKS_AT_ONCE`] walks run at a time across all
 //!   windows and tabs.
@@ -27,6 +27,7 @@
 //!   `rev` so the list re-sorts.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -164,6 +165,8 @@ pub(crate) struct FolderSizes {
     waiting: HashMap<Arc<str>, Option<SystemTime>>,
     /// The worker's queue for `dir`
     queue: Option<Arc<SizeQueue>>,
+    /// Discards results from previous queues, including after refreshing the same folder.
+    generation: u64,
     /// Bumped whenever `sizes` changes
     rev: u64,
     /// F5: recompute everything after the listing completes (old values stay visible)
@@ -178,6 +181,7 @@ pub(crate) struct FolderSizes {
 /// work and quits when the queue is empty; adding more starts it again.
 struct SizeQueue {
     dir: PathBuf,
+    generation: u64,
     /// Take sizes another tab computed meanwhile (not after F5)
     reuse: bool,
     cancel: AtomicBool,
@@ -187,17 +191,10 @@ struct SizeQueue {
 
 type Todo = VecDeque<(Arc<str>, Option<SystemTime>)>;
 
-/// A tab's size worker. If it stops without finishing its queue, the list must not wait for
-/// those folders forever before sorting by size: a folder it panicked on is reported unknown
-/// and the rest are left for a new worker ([`Explorer::handle_folder_size`] starts one); if its
-/// thread couldn't start at all, they are all reported unknown.
+/// Reports queued folders as unknown if the worker could not start or initialize.
 struct SizeWorker {
     queue: Arc<SizeQueue>,
     tx: flume::Sender<AppEvent>,
-    /// The thread started.
-    started: bool,
-    /// The folder being computed.
-    current: Option<Arc<str>>,
     /// Stopped as it should: the queue ran out or the folder was left.
     finished: bool,
 }
@@ -205,10 +202,52 @@ struct SizeWorker {
 impl SizeWorker {
     fn send(&self, name: Arc<str>, bytes: Option<u64>) {
         let _ = self.tx.send(AppEvent::FolderSize {
-            dir: self.queue.dir.clone(),
+            generation: self.queue.generation,
             name,
             bytes,
         });
+    }
+
+    fn run(&self, fs: &dyn arke_core::Fs, shared: &SharedSizes, indexed: &HashMap<String, u64>) {
+        let queue = &self.queue;
+        let cancel = &queue.cancel;
+        while !cancel.load(Ordering::Relaxed) {
+            let next = queue.todo.lock().0.pop_front();
+            let Some((name, modified)) = next else {
+                return;
+            };
+            let full = queue.dir.join(&*name);
+            let bytes = catch_unwind(AssertUnwindSafe(|| {
+                if let Some(&bytes) = indexed.get(&name.to_lowercase()) {
+                    shared.put(full, bytes, modified);
+                    return Some(bytes);
+                }
+                if queue.reuse && let Some(bytes) = shared.reusable(&full, modified) {
+                    return Some(bytes);
+                }
+                let _slot = shared.walk_slot(cancel)?;
+                // Another worker may have completed this folder while we waited for a slot.
+                if queue.reuse && let Some(bytes) = shared.reusable(&full, modified) {
+                    return Some(bytes);
+                }
+                let size = arke_core::dirsize::dir_size_tree(
+                    fs, &full, SEED_DEPTH, cancel,
+                    &mut |sub| shared.put(sub.path, sub.size.bytes, sub.modified),
+                )?;
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                shared.put(full, size.bytes, modified);
+                Some(size.bytes)
+            }))
+            .unwrap_or_else(|_| {
+                log::warn!("folder size failed for {}", queue.dir.join(&*name).display());
+                None
+            });
+            if !cancel.load(Ordering::Relaxed) {
+                self.send(name, bytes);
+            }
+        }
     }
 
     const fn finish(&mut self) {
@@ -225,13 +264,7 @@ impl Drop for SizeWorker {
             let mut todo = self.queue.todo.lock();
             // No thread works on the queue anymore: the next request starts one.
             todo.1 = false;
-            match self.current.take() {
-                Some(name) if self.started => vec![name],
-                current => current
-                    .into_iter()
-                    .chain(todo.0.drain(..).map(|(name, _)| name))
-                    .collect(),
-            }
+            todo.0.drain(..).map(|(name, _)| name).collect()
         };
         log::warn!(
             "folder sizes stopped in {}: {} left unknown",
@@ -357,13 +390,18 @@ impl Explorer {
         let shared = shared(cx);
         let mut sizes = HashMap::new();
         let mut waiting = HashMap::new();
-        for (name, modified) in &dirs {
-            let known = shared.get(&path.join(&**name));
-            if let Some(known) = known {
-                sizes.insert(Arc::clone(name), known.bytes);
-            }
-            if !(reuse && known.is_some_and(|k| k.reusable(*modified))) {
-                waiting.insert(Arc::clone(name), *modified);
+        {
+            let known = shared.known.lock();
+            for (name, modified) in &dirs {
+                let cached = (!known.is_empty())
+                    .then(|| known.get(&path.join(&**name)))
+                    .flatten();
+                if let Some(cached) = cached {
+                    sizes.insert(Arc::clone(name), cached.bytes);
+                }
+                if !(reuse && cached.is_some_and(|size| size.reusable(*modified))) {
+                    waiting.insert(Arc::clone(name), *modified);
+                }
             }
         }
         self.folder_sizes.sizes = Arc::new(sizes);
@@ -372,8 +410,10 @@ impl Explorer {
         self.folder_sizes.waiting = waiting;
         self.folder_sizes.seen = dirs.into_iter().collect();
         self.folder_sizes.dir = Some(path.clone());
+        self.folder_sizes.generation += 1;
         self.folder_sizes.queue = Some(Arc::new(SizeQueue {
             dir: path,
+            generation: self.folder_sizes.generation,
             reuse,
             cancel: AtomicBool::new(false),
             todo: Mutex::default(),
@@ -392,9 +432,6 @@ impl Explorer {
         }
         let names: Vec<Arc<str>> = if self.sort.uses(arke_core::SortColumn::Size) {
             self.folder_sizes.waiting.keys().cloned().collect()
-        } else if self.selection.len() > super::view::SIZE_SUM_MAX {
-            // No total is shown for that many.
-            return;
         } else {
             self.selection
                 .names()
@@ -489,8 +526,8 @@ impl Explorer {
         self.folder_sizes.waiting.extend(changed);
     }
 
-    /// Computes the queued subfolders on a background thread, from the index when it covers the
-    /// folder, otherwise one by one by walking. Quits when the queue is empty.
+    /// Answers queued folders from the index when possible, or walks two independent folders at
+    /// a time. Quits when the queue has been drained.
     fn start_size_worker(&self, queue: Arc<SizeQueue>, cx: &mut App) {
         let fs = Arc::clone(&self.services.fs);
         let index = crate::global_search::GlobalSearch::local_service(cx);
@@ -499,12 +536,9 @@ impl Explorer {
         let mut worker = SizeWorker {
             queue,
             tx: self.events_tx.clone(),
-            started: false,
-            current: None,
             finished: false,
         };
         spawn_thread("folder-sizes", move || {
-            worker.started = true;
             crate::win::lower_io_priority();
             let queue = Arc::clone(&worker.queue);
             let path = &queue.dir;
@@ -519,73 +553,42 @@ impl Explorer {
                         .collect()
                 });
             loop {
-                let next = {
-                    let mut guard = queue.todo.lock();
-                    let next = guard.0.pop_front();
-                    if next.is_none() {
-                        guard.1 = false;
-                    }
-                    next
+                let use_helper = {
+                    let todo = queue.todo.lock();
+                    todo.0.len() > 1
+                        && todo.0.iter().any(|(name, _)| !indexed.contains_key(&name.to_lowercase()))
                 };
-                let Some((name, modified)) = next else {
-                    worker.finish();
-                    return;
-                };
-                if cancel.load(Ordering::Relaxed) {
-                    worker.finish();
-                    return;
-                }
-                worker.current = Some(Arc::clone(&name));
-                let full = path.join(&*name);
-                if let Some(&bytes) = indexed.get(&name.to_lowercase()) {
-                    shared.put(full, bytes, modified);
-                    worker.current = None;
-                    worker.send(name, Some(bytes));
-                    continue;
-                }
-                let Some(slot) = shared.walk_slot(cancel) else {
-                    worker.finish();
-                    return;
-                };
-                // Another tab may have just computed it.
-                let reused = queue
-                    .reuse
-                    .then(|| shared.reusable(&full, modified))
-                    .flatten();
-                let bytes = if reused.is_some() {
-                    reused
+                if use_helper {
+                    std::thread::scope(|scope| {
+                        let _ = std::thread::Builder::new()
+                            .name("folder-sizes-helper".into())
+                            .spawn_scoped(scope, || {
+                                crate::win::lower_io_priority();
+                                worker.run(&*fs, &shared, &indexed);
+                            });
+                        worker.run(&*fs, &shared, &indexed);
+                    });
                 } else {
-                    let size = arke_core::dirsize::dir_size_tree(
-                        &*fs,
-                        &full,
-                        SEED_DEPTH,
-                        cancel,
-                        &mut |sub| shared.put(sub.path, sub.size.bytes, sub.modified),
-                    );
-                    if cancel.load(Ordering::Relaxed) {
-                        worker.finish();
-                        return;
-                    }
-                    if let Some(size) = size {
-                        shared.put(full, size.bytes, modified);
-                    }
-                    size.map(|s| s.bytes)
-                };
-                drop(slot);
-                worker.current = None;
-                worker.send(name, bytes);
+                    worker.run(&*fs, &shared, &indexed);
+                }
+                let mut todo = queue.todo.lock();
+                if todo.0.is_empty() || cancel.load(Ordering::Relaxed) {
+                    todo.1 = false;
+                    worker.finish();
+                    return;
+                }
             }
         });
     }
 
     pub(super) fn handle_folder_size(
         &mut self,
-        dir: &Path,
+        generation: u64,
         name: Arc<str>,
         bytes: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        if self.folder_sizes.dir.as_deref() != Some(dir) {
+        if self.folder_sizes.queue.is_none() || self.folder_sizes.generation != generation {
             return;
         }
         self.folder_sizes.pending.remove(&name);
@@ -598,18 +601,6 @@ impl Explorer {
                 None => sizes.remove(&name),
             };
             self.folder_sizes.rev += 1;
-        }
-        // A worker that stopped on a folder (see `SizeWorker`) left the rest queued: go on.
-        if let Some(queue) = self.folder_sizes.queue.clone() {
-            let restart = {
-                let mut todo = queue.todo.lock();
-                let idle = !todo.0.is_empty() && !todo.1;
-                todo.1 |= idle;
-                idle
-            };
-            if restart {
-                self.start_size_worker(queue, cx);
-            }
         }
         // Re-sort when sorting by size (always once when everything is done).
         self.ensure_sorted(cx);

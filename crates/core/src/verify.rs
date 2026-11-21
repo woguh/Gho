@@ -176,7 +176,7 @@ mod tests {
     impl Temp {
         fn new(tag: &str) -> Self {
             let dir =
-                std::env::temp_dir().join(format!("arke-verify-{tag}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("gho-verify-{tag}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }

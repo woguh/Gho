@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arke_core::NavKind;
 use arke_core::filetype::FileKind;
@@ -63,6 +63,8 @@ mod shortcuts;
 mod sidebar;
 #[path = "workspace_tabdrag.rs"]
 mod tabdrag;
+#[path = "workspace_tabghost.rs"]
+mod tabghost;
 #[path = "workspace_tabmove.rs"]
 mod tabmove;
 #[path = "workspace_uninstall.rs"]
@@ -78,7 +80,7 @@ pub(crate) use settings_panel::{OpenSettings, switch};
 pub(crate) use sidebar::{leave_drive_everywhere, place_icon};
 pub(crate) use tabmove::MovedTab;
 
-/// The Arke window used last, where folders from other programs open as tabs (#11). gpui has no
+/// The Gho window used last, where folders from other programs open as tabs (#11). gpui has no
 /// window order on Windows (`window_stack` is `None` there), so each window records activation.
 #[derive(Default)]
 pub(crate) struct LastActiveWindow(pub(crate) Option<gpui::AnyWindowHandle>);
@@ -105,12 +107,23 @@ actions!(
         /// The saved workspaces panel.
         OpenWorkspaces,
         /// Collapses the sidebar to a column of icons, or expands it (Ctrl+B, #91).
-        ToggleSidebar
+        ToggleSidebar,
+        IncreaseInterfaceScale,
+        DecreaseInterfaceScale
     ]
 );
 
 /// Closed tabs remembered for Ctrl+Shift+T.
 const CLOSED_TABS_MAX: usize = 20;
+
+const SCALE_TOAST_HOLD: Duration = Duration::from_millis(1600);
+const SCALE_TOAST_EXIT: Duration = Duration::from_millis(220);
+
+struct ScaleToast {
+    percent: u32,
+    entered: Instant,
+    updated: Instant,
+}
 
 /// A closed tab: folder of each pane, its index, and which pane was active.
 struct ClosedTab {
@@ -146,6 +159,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-s", ToggleSyncBrowsing, ctx),
         KeyBinding::new("ctrl-shift-d", CompareFolders, ctx),
         KeyBinding::new("ctrl-b", ToggleSidebar, ctx),
+        KeyBinding::new("ctrl-=", IncreaseInterfaceScale, ctx),
+        KeyBinding::new("ctrl-+", IncreaseInterfaceScale, ctx),
+        KeyBinding::new("ctrl-shift-=", IncreaseInterfaceScale, ctx),
+        KeyBinding::new("ctrl--", DecreaseInterfaceScale, ctx),
     ]);
     // The folder keys also work on the pages that cover a tab (Home, Settings, the Recycle Bin,
     // What's new), which step aside for the folder under them (#77).
@@ -283,10 +300,17 @@ mod tab_order_tests {
 struct DraggedTab {
     ix: usize,
     title: SharedString,
+    top: bool,
+    width: Option<gpui::Pixels>,
+    strip_grab: Option<(gpui::Bounds<gpui::Pixels>, gpui::Pixels)>,
 }
 
 impl Render for DraggedTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Past the window's edge the tab is drawn beside the pointer instead (`tabghost`).
+        if tabghost::shown() {
+            return div().into_any_element();
+        }
         // Over the favorites (the tiles or the list): what dropping there does.
         let pin = pindrop::current(window, cx).map(|_| {
             div()
@@ -304,21 +328,33 @@ impl Render for DraggedTab {
                 )
                 .child(pindrop::action_label())
         });
+        let width = self.width.filter(|_| pin.is_none());
+        let pointer = window.mouse_position();
+        let strip_offset = self.strip_grab.and_then(|(bounds, grab_y)| {
+            (pointer.y >= bounds.top() && pointer.y <= bounds.bottom())
+                .then_some(bounds.top() + grab_y - pointer.y)
+        });
         div()
-            .h(theme::h_row())
+            .h(if self.top { theme::h_bar() - theme::s_4() } else { theme::h_row() })
             .px(theme::s_8())
             .flex()
             .items_center()
             .gap(theme::s_8())
-            .rounded(theme::r_8())
-            .bg(theme::overlay())
-            .shadow(theme::elev_float())
+            .when_some(width, |d, width| d.w(width))
+            .when_some(strip_offset, |d, offset| d.relative().top(offset))
+            .when(self.top, |d| {
+                d.bg(theme::paper())
+                    .when(strip_offset.is_some(), |d| d.rounded_t(theme::r_12()))
+                    .when(strip_offset.is_none(), |d| d.rounded(theme::r_12()))
+            })
+            .when(!self.top, |d| d.rounded(theme::r_8()).bg(theme::overlay()).shadow(theme::elev_float()))
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
             .child(kind_icon(FileKind::Folder, theme::icon()))
-            .child(self.title.clone())
+            .child(div().min_w_0().truncate().child(self.title.clone()))
             .children(pin)
+            .into_any_element()
     }
 }
 
@@ -382,8 +418,14 @@ pub(crate) struct Workspace {
     resizing: bool,
     /// Where the title row above the panes was laid out (the active pane draws it).
     title_layout: crate::explorer::TitleLayout,
+    /// Mouse buttons pressed in this window, to end presses whose release went elsewhere.
+    held_buttons: crate::press_guard::HeldButtons,
     /// Tab being dragged; dropping on the right half of the content area splits, like Arc.
     dragging_tab: Option<usize>,
+    /// The dragged tab beside the pointer once it is outside the window.
+    tab_ghost: Option<tabghost::TabGhost>,
+    scale_toast: Option<ScaleToast>,
+    scale_toast_timer: Option<gpui::Task<()>>,
     /// Animation and hit testing for tab and favorite tile reordering.
     tab_drag: tabdrag::TabDrag,
     /// Where the tabs were drawn last, for a tab dropped here from another window.
@@ -412,7 +454,7 @@ pub(crate) struct Workspace {
     /// The active tab's shared preview at the last render (split view with the preview on).
     shared_preview: Option<crate::explorer::SharedPreview>,
     _appearance: Subscription,
-    /// Rechecks network folders when Arke regains focus.
+    /// Rechecks network folders when Gho regains focus.
     _activation: Subscription,
     /// Any key in this window closes the sidebar, tab or history menu, wherever the focus is.
     _menu_keys: Subscription,
@@ -438,7 +480,7 @@ struct NetDialogSlot {
 }
 
 impl Workspace {
-    /// Opens Arke's network login/connect dialog.
+    /// Opens Gho's network login/connect dialog.
     pub(crate) fn open_net_dialog(
         &mut self,
         kind: NetDialogKind,
@@ -537,20 +579,19 @@ impl Workspace {
     }
 }
 
-/// Actual accent color for the setting; `None` is the default Arke orange.
+/// Actual accent color for the setting; `None` is the default Gho orange.
 pub(crate) fn chosen_accent(accent: crate::settings::Accent) -> Option<u32> {
     match accent {
-        crate::settings::Accent::Arke => None,
+        crate::settings::Accent::Gho => None,
         // Fall back to the default if the system color cannot be read.
         crate::settings::Accent::Windows => crate::win::system_accent(),
         crate::settings::Accent::Color(color) => Some(color),
     }
 }
 
-/// Applies light/dark mode and accent. Mode priority: ARKE_THEME, then settings, then system.
-/// With Mica the window frame follows too, so Mica picks up the same color.
+/// Applies light/dark mode and accent. Mode priority: GHO_THEME, then settings, then system.
 pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
-    let forced = std::env::var("ARKE_THEME")
+    let forced = std::env::var("GHO_THEME")
         .ok()
         .and_then(|v| match v.as_str() {
             "light" => Some(false),
@@ -565,7 +606,7 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
     theme::set_accent(accent);
     theme::set_tint(match look.tint {
         crate::settings::Tint::None => None,
-        crate::settings::Tint::Accent => Some(accent.unwrap_or(theme::ARKE_ACCENT)),
+        crate::settings::Tint::Accent => Some(accent.unwrap_or(theme::GHO_ACCENT)),
         crate::settings::Tint::Color(color) => Some(color),
     });
     crate::prefs::apply(&look);
@@ -578,15 +619,8 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
             f32::from(look.background_opacity.clamp(5, 100)) / 100.,
         )
     }));
-    // Material follows the setting; machines without Mica always get solid.
-    theme::set_mica(look.material != crate::settings::Material::Solid);
-    window.set_background_appearance(if !theme::mica() {
-        gpui::WindowBackgroundAppearance::Opaque
-    } else if look.material == crate::settings::Material::MicaAlt {
-        gpui::WindowBackgroundAppearance::MicaAltBackdrop
-    } else {
-        gpui::WindowBackgroundAppearance::MicaBackdrop
-    });
+    theme::set_transparency(look.window_transparency);
+    window.set_background_appearance(theme::window_background());
     let chosen = match SettingsStore::global(cx).read(cx).settings.theme {
         crate::settings::ThemeMode::Light => Some(false),
         crate::settings::ThemeMode::Dark => Some(true),
@@ -599,9 +633,7 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
         theme::set_dark(dark);
         window.refresh();
     }
-    if theme::mica()
-        && let Some(hwnd) = Explorer::owner_from(window)
-    {
+    if let Some(hwnd) = Explorer::owner_from(window) {
         crate::win::set_dark_frame(hwnd, dark);
     }
 }
@@ -628,7 +660,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Mode priority: ARKE_THEME (for screenshots and tests), then settings, then system.
+        // Mode priority: GHO_THEME (for screenshots and tests), then settings, then system.
         apply_theme(window, cx);
         let appearance =
             cx.observe_window_appearance(window, move |this: &mut Self, window, cx| {
@@ -641,8 +673,16 @@ impl Workspace {
         // is dispatched, so it also works with the focus outside the workspace's elements.
         let this_window = window.window_handle();
         let weak = cx.entity().downgrade();
-        let menu_keys = cx.intercept_keystrokes(move |_, window, cx| {
+        let menu_keys = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != this_window {
+                return;
+            }
+            // Esc during a drag cancels it; spring-opened folders go back to where they were.
+            // Taken here, before the list's or a menu's own Esc binding can take the key.
+            if event.keystroke.key == "escape" && cx.has_active_drag() {
+                crate::explorer::stop_drag(window, cx);
+                window.refresh();
+                cx.stop_propagation();
                 return;
             }
             weak.update(cx, |this, cx| {
@@ -665,9 +705,9 @@ impl Workspace {
             this.home_refresh(cx);
             // Another program may have added or deleted files.
             this.refresh_disk_space(cx);
-            // QuickLook may have been started or quit while Arke was in the background.
+            // QuickLook may have been started or quit while Gho was in the background.
             Self::recheck_quicklook(cx);
-            // Shelf items may have been moved or deleted outside Arke.
+            // Shelf items may have been moved or deleted outside Gho.
             let fs = Arc::clone(&this.services.fs);
             crate::shelf::ShelfStore::global(cx).update(cx, |s, cx| s.recheck(fs, cx));
             // Global search: probe network locations that were unreachable last time.
@@ -728,7 +768,11 @@ impl Workspace {
             sidebar_resizing: false,
             resizing: false,
             title_layout: crate::explorer::TitleLayout::default(),
+            held_buttons: crate::press_guard::HeldButtons::default(),
             dragging_tab: None,
+            tab_ghost: None,
+            scale_toast: None,
+            scale_toast_timer: None,
             tab_drag: tabdrag::TabDrag::default(),
             tab_layout: Rc::default(),
             dragging_pin: false,
@@ -759,7 +803,7 @@ impl Workspace {
         if let Some(session) = restore {
             this.restore_session(&session, window, cx);
         }
-        // Settings may already be read (a resident Arke), or finish reading before the observer
+        // Settings may already be read (a resident Gho), or finish reading before the observer
         // above was in place: then no notification comes, and the window would stay on the user
         // folder whatever Startup says (#116). Check once now; the observer covers a later read.
         if this.startup == Startup::Default {
@@ -1113,7 +1157,7 @@ impl Workspace {
     }
 
     /// Tabs are on top (setting).
-    fn horizontal_tabs(cx: &App) -> bool {
+    pub(crate) fn horizontal_tabs(cx: &App) -> bool {
         cx.try_global::<crate::settings::GlobalSettings>()
             .is_some_and(|g| g.0.read(cx).settings.tab_layout == TabLayout::Horizontal)
     }
@@ -1205,10 +1249,6 @@ impl Workspace {
                 );
             }
             // Record once per real navigation. Doing this in observe would make two panes trigger each other via settings.
-            ExplorerEvent::HistoryButton(back) => self.history_button(source, *back, window, cx),
-            ExplorerEvent::HistoryMenu { back, position } => {
-                self.open_history_menu(source, *back, *position, cx);
-            }
             ExplorerEvent::BackToHome { start } => self.back_to_home(source, *start, window, cx),
             ExplorerEvent::Navigated {
                 path,
@@ -1368,7 +1408,7 @@ impl Workspace {
         })
     }
 
-    /// A folder or the Recycle Bin another program asked Arke to show, in this window (#11). A tab
+    /// A folder or the Recycle Bin another program asked Gho to show, in this window (#11). A tab
     /// already showing the folder is reused (repeated "Show in folder" from a browser's downloads
     /// shouldn't pile up tabs); otherwise a new tab opens at the end. `select` is selected there.
     pub(crate) fn open_external(
@@ -1734,16 +1774,84 @@ impl Workspace {
         self.activate(ix, window, cx);
     }
 
+    fn step_interface_scale(&mut self, increase: bool, cx: &mut Context<Self>) {
+        let store = SettingsStore::global(cx);
+        let current = store.read(cx).settings.ui_scale;
+        let percent = if increase {
+            theme::SCALES.into_iter().find(|&value| value > current)
+        } else {
+            theme::SCALES.into_iter().rev().find(|&value| value < current)
+        }.unwrap_or(current);
+        if percent != current {
+            store.update(cx, |store, cx| store.update(|s| s.ui_scale = percent, cx));
+        }
+        let now = Instant::now();
+        let entered = self.scale_toast.as_ref()
+            .filter(|toast| now.duration_since(toast.updated) < SCALE_TOAST_HOLD)
+            .map_or(now, |toast| toast.entered);
+        self.scale_toast = Some(ScaleToast { percent, entered, updated: now });
+        self.scale_toast_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SCALE_TOAST_HOLD).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+            cx.background_executor().timer(SCALE_TOAST_EXIT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.scale_toast = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn render_scale_toast(&self, window: &Window) -> Option<impl IntoElement> {
+        let toast = self.scale_toast.as_ref()?;
+        let elapsed = toast.updated.elapsed();
+        if elapsed >= SCALE_TOAST_HOLD + SCALE_TOAST_EXIT {
+            return None;
+        }
+        let progress = |elapsed: Duration, duration: Duration| {
+            (elapsed.as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.)
+        };
+        let (offset, opacity) = if !crate::motion::enabled() {
+            (0., 1.)
+        } else if elapsed >= SCALE_TOAST_HOLD {
+            let t = progress(elapsed - SCALE_TOAST_HOLD, SCALE_TOAST_EXIT);
+            window.request_animation_frame();
+            (crate::motion::ease_in(t), 1. - t)
+        } else {
+            let t = progress(toast.entered.elapsed(), crate::motion::BASE);
+            if t < 1. {
+                window.request_animation_frame();
+            }
+            (1. - crate::motion::ease_out(t), t)
+        };
+        let label = t!("settings.scale_toast", scale = toast.percent).into_owned();
+        Some(div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(theme::s_16())
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("interface-scale-toast")
+                    .a11y(gpui::Role::Status, label.clone())
+                    .relative()
+                    .top(theme::scaled_px(48.) * offset)
+                    .opacity(opacity)
+                    .rounded(theme::R_FULL)
+                    .bg(theme::overlay())
+                    .shadow(theme::elev_float())
+                    .px(theme::s_16())
+                    .py(theme::s_8())
+                    .font_weight(theme::FW_STRONG)
+                    .child(label),
+            ))
+    }
+
     /// Ctrl+1..8 switches to tab N, Ctrl+9 to the last tab, as in browsers.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
-        // Esc during a drag cancels it; spring-opened folders go back to where they were.
-        if ks.key == "escape" && cx.has_active_drag() {
-            cx.stop_active_drag(window);
-            window.refresh();
-            cx.stop_propagation();
-            return;
-        }
         if !ks.modifiers.control || ks.modifiers.alt || ks.modifiers.shift {
             return;
         }
@@ -2254,10 +2362,7 @@ impl Workspace {
     fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = self.active_view().clone();
         let title = self.title_layout.clone();
-        let horizontal = Self::horizontal_tabs(cx);
-        let title_row = view.update(cx, |e, cx| {
-            e.render_title_row(&title, horizontal, window, cx)
-        });
+        let title_row = view.update(cx, |e, cx| e.render_title_row(&title, window, cx));
         div()
             .flex()
             .flex_col()
@@ -2265,6 +2370,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .child(title_row)
+            .children(self.tab_strip_under_bar(window, cx))
             .child(self.render_pane_area(cx))
             .into_any_element()
     }
@@ -2409,7 +2515,7 @@ impl Workspace {
         )
     }
 
-    /// When dragged files leave the window, hand off from Arke's drag to Windows drag and drop so they can
+    /// When dragged files leave the window, hand off from Gho's drag to Windows drag and drop so they can
     /// land in browsers, mail, the desktop and so on. Mouse moves are only tracked while a drag is active.
     fn render_drag_out_watch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::explorer::PendingDragOut;
@@ -2435,7 +2541,7 @@ impl Workspace {
                             return;
                         }
                         let size = window.viewport_size();
-                        // Over another program's window on top of Arke (a launcher toolbar, an
+                        // Over another program's window on top of Gho (a launcher toolbar, an
                         // always-on-top window) counts as outside: the drop is for it (#128).
                         let inside = e.position.x >= px(0.)
                             && e.position.y >= px(0.)
@@ -2446,7 +2552,7 @@ impl Workspace {
                             return;
                         }
                         let pending = cx.remove_global::<PendingDragOut>();
-                        // Keep Arke's drag alive (just hidden) so it can resume if the cursor comes back.
+                        // Keep Gho's drag alive (just hidden) so it can resume if the cursor comes back.
                         cx.set_global(crate::explorer::DraggingOutside);
                         window.refresh();
                         let shell = Arc::clone(&shell);
@@ -2462,10 +2568,10 @@ impl Workspace {
                                     cx.remove_global::<crate::explorer::DraggingOutside>();
                                 }
                                 if matches!(end, Ok(crate::shell::DragOutEnd::Returned)) {
-                                    // Dragged back in: Arke's drag continues, and leaving again hands off to Windows again.
+                                    // Dragged back in: Gho's drag continues, and leaving again hands off to Windows again.
                                     cx.set_global(pending);
                                 } else {
-                                    cx.stop_active_drag(window);
+                                    crate::explorer::stop_drag(window, cx);
                                 }
                                 window.refresh();
                             });
@@ -2514,6 +2620,7 @@ impl Workspace {
         if !cx.has_active_drag() {
             self.dragging_pin = false;
             self.dragging_tab = None;
+            self.close_tab_ghost(cx);
             self.tab_drag.end_tile();
             self.tab_drag.end_spring();
             pindrop::clear(cx);
@@ -2581,7 +2688,7 @@ impl Render for Workspace {
                 .h_full()
                 .flex()
                 .flex_col()
-                .when(!horizontal, |d| d.child(self.render_brand_row(cx)))
+                .child(self.render_brand_row(cx))
                 .child(self.render_home_button(cx))
                 .child(self.render_sidebar(cx))
                 .child(self.render_settings_button(cx));
@@ -2616,7 +2723,7 @@ impl Render for Workspace {
             })
             .children(self.render_peek(cx))
             .when(!theme::sidebar_collapsed(), |d| {
-                d.when(!horizontal, |d| d.child(self.render_brand_row(cx)))
+                d.child(self.render_brand_row(cx))
                     .child(self.render_home_button(cx))
                     .child(self.render_sidebar(cx))
                     .child(self.render_settings_button(cx))
@@ -2659,12 +2766,20 @@ impl Render for Workspace {
             .text_color(theme::text())
             .ui_font()
             .text_size(theme::fs_14())
+            // First, so it hears every mouse event before the elements do.
+            .child(self.held_buttons.watch())
             .when(
                 self.resizing || self.sidebar_resizing,
                 gpui::Styled::cursor_col_resize,
             )
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(|this, _: &IncreaseInterfaceScale, _, cx| {
+                this.step_interface_scale(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DecreaseInterfaceScale, _, cx| {
+                this.step_interface_scale(false, cx);
+            }))
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
                 this.peek_pointer_moved(e, cx);
             }))
@@ -2778,20 +2893,20 @@ impl Render for Workspace {
                     }
                 }),
             )
-            .when(horizontal, |d| d.child(self.render_tab_strip(window, cx)))
             .child(body)
             .children(self.render_split_drop_zone(cx))
             // Horizontal tabs: the pin zone floats under the start of the strip, where the pinned
             // tabs are, without moving the tabs.
             .when(horizontal, |d| {
                 d.children(self.pin_drop_zone(cx).map(|zone| {
-                    // An opaque card under the accent wash, since it covers the sidebar (and
-                    // keeps the drop from reaching what is under it).
+                    // An opaque card under the accent wash, since it covers the panes (and keeps
+                    // the drop from reaching what is under it). The strip is under the title row,
+                    // right of the sidebar.
                     div()
                         .occlude()
                         .absolute()
-                        .top(theme::h_bar() + theme::s_4())
-                        .left(theme::s_8())
+                        .top(theme::h_bar() * 2. + theme::s_4())
+                        .left(theme::sidebar_width() + theme::s_8())
                         .w(theme::sidebar_full_width() - theme::s_16())
                         .rounded(theme::r_8())
                         .bg(theme::overlay())
@@ -2857,6 +2972,7 @@ impl Render for Workspace {
                         )
                     }),
             )
+            .children(self.render_scale_toast(window))
             .children(crate::frame_probe::marker())
     }
 }
@@ -2877,7 +2993,7 @@ fn crossfade(t: f32, going: bool) -> f32 {
 }
 
 impl Workspace {
-    /// Vertical tabs: the sidebar top row has the Arke mark, then back, forward and refresh for the
+    /// Vertical tabs: the sidebar top row has the Gho mark, then back, forward and refresh for the
     /// active pane (like Arc); the rest is window drag area. The mark sits on the sidebar's icon
     /// column; no name, since the taskbar and Alt+Tab already show it.
     fn render_brand_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2962,7 +3078,16 @@ impl Workspace {
     }
 
     /// Horizontal tabs: tabs on the top row like a browser, caption buttons on the far right.
-    fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Tabs on top: the strip under the title row (of the panes, or of the page shown instead).
+    pub(super) fn tab_strip_under_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        Self::horizontal_tabs(cx).then(|| self.render_tab_strip(window, cx).into_any_element())
+    }
+
+    fn render_tab_strip(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|ix| {
                 // Pinned tabs are narrow and don't shrink, like a browser's.
@@ -2978,43 +3103,56 @@ impl Workspace {
                     .into_any_element()
             })
             .collect();
+        // The active tab is scrolled into view each time it changes (opened, switched to with keys).
+        let scroll = &self.sidebar_ui.strip_scroll;
+        // Again when the strip changes width (the window was made narrower, say).
+        let reveal = (self.active, scroll.bounds().size.width);
+        if self.sidebar_ui.strip_revealed.get() != Some(reveal) {
+            // Once the tabs were laid out (the first frame after opening has no places yet).
+            if scroll.bounds_for_item(self.active).is_some() {
+                self.sidebar_ui.strip_revealed.set(Some(reveal));
+                self.sidebar_ui.strip_wheel.cancel();
+                scroll.scroll_to_item(self.active);
+            } else if reveal.1 <= px(0.) {
+                // Not laid out yet: once more next frame (never in a loop).
+                cx.notify();
+            }
+        }
+        let (tab_list, wheel_capture) = self.sidebar_ui.strip_wheel.bind_axis(
+            div()
+                .id("tab-strip-tabs")
+                .debug_selector(|| "tab-strip-tabs".to_owned())
+                .flex()
+                .h_full()
+                .items_end()
+                .gap(theme::s_4())
+                .min_w_0()
+                .overflow_x_scroll()
+                .track_scroll(scroll)
+                .children(tabs),
+            scroll.clone(),
+            gpui::Axis::Horizontal,
+            false,
+        );
         div()
             .id("tab-strip")
+            .debug_selector(|| "tab-strip".to_owned())
             .relative()
             .child(self.tab_area_recorder(tabmove::AreaPart::Strip))
             .a11y(gpui::Role::TabList, t!("sidebar.tabs"))
             // Dropping a tab between tabs or on the empty space to the right moves it to the end.
             .on_drop(cx.listener(Self::drop_tab_at_end))
             .h(theme::h_bar())
+            .pl(theme::s_12())
             .pr(theme::s_8())
             .flex_none()
             .flex()
             .items_center()
             .gap(theme::s_4())
-            // Collapsed, the toggle is centred over the rail's icons.
-            .map(|d| {
-                if theme::sidebar_collapsed() {
-                    d.child(
-                        div()
-                            .w(theme::rail_w())
-                            .flex_none()
-                            .flex()
-                            .justify_center()
-                            .child(Self::sidebar_toggle(cx)),
-                    )
-                } else {
-                    d.pl(theme::s_8()).child(Self::sidebar_toggle(cx))
-                }
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme::s_4())
-                    .min_w_0()
-                    .overflow_hidden()
-                    .children(tabs),
-            )
+            // Too many tabs to fit: they scroll sideways (the wheel scrolls them too) instead of
+            // the last ones being cut off.
+            .child(tab_list)
+            .child(wheel_capture)
             .child(
                 div()
                     .id("strip-new-tab")
@@ -3046,12 +3184,10 @@ impl Workspace {
             )
             .child(Self::workspaces_button(cx))
             .child(sidebar::tab_layout_button(true, cx))
-
-            .child(crate::explorer::caption_buttons(window))
     }
 }
 
-/// Window drag area (the system handles double click to maximize); right click opens Arke's window menu.
+/// Window drag area (the system handles double click to maximize); right click opens Gho's window menu.
 fn drag_area(id: &'static str, cx: &mut Context<Workspace>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -3100,7 +3236,7 @@ fn note_menu_open(window: &Window, open: bool) {
     });
 }
 
-/// Whether another Arke window is open besides this one. Menus open in windows of their own
+/// Whether another Gho window is open besides this one. Menus open in windows of their own
 /// (`popup.rs`), so not every window counts.
 fn other_explorer_windows(cx: &App) -> bool {
     cx.windows()
@@ -3154,7 +3290,11 @@ pub(crate) trait TooltipBelowExt:
                 move |bounds, _, _| probe.set(Some(bounds)),
                 |_, (), _, _| {},
             )
+            // Pinned to the corner: without insets an absolute child sits where it would flow
+            // (after the control's content, or inside its padding).
             .absolute()
+            .top_0()
+            .left_0()
             .size_full(),
         )
         .tooltip(move |window, cx| {
@@ -3181,15 +3321,24 @@ pub(crate) fn tooltip(
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().when(!tooltips_hidden(window), |d| d.child(tooltip_card(&self.0)))
+        // gpui puts a tooltip 1 px below the mouse, where the pointer's own arrow covers its
+        // corner (#246). Like File Explorer's, it goes below the pointer instead.
+        div().when(!tooltips_hidden(window), |d| {
+            d.pt(POINTER_CLEARANCE).child(tooltip_card(&self.0))
+        })
     }
 }
+
+/// How far below the mouse a tooltip starts: the height of the standard arrow pointer, which
+/// Gho's interface scale doesn't change.
+const POINTER_CLEARANCE: gpui::Pixels = px(20.);
 
 /// The tooltip bubble itself.
 fn tooltip_card(text: &SharedString) -> gpui::Div {
     // Tooltips lay out at minimum size (max_w has no effect), so long text gets an explicit width to wrap.
     let long = text.chars().count() > 48;
     div()
+        .debug_selector(|| "tooltip-card".to_owned())
         .px(theme::s_8())
         .py(theme::s_4())
         .when(long, |d| d.w(theme::tooltip_max_w()))

@@ -264,7 +264,7 @@ impl Disk {
         self.dir.with_file_name(name)
     }
 
-    /// Folders a clear moved aside but didn't finish deleting (Arke quit meanwhile).
+    /// Folders a clear moved aside but didn't finish deleting (Gho quit meanwhile).
     fn remove_leftovers(&self) {
         let (Some(parent), Some(name)) = (self.dir.parent(), self.dir.file_name()) else {
             return;
@@ -495,7 +495,7 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
-                "arke-thumbcache-{tag}-{}-{:?}",
+                "gho-thumbcache-{tag}-{}-{:?}",
                 std::process::id(),
                 std::thread::current().id()
             ));
@@ -710,7 +710,7 @@ mod tests {
         let cache = ThumbCache::new(1 << 20, Some((tmp.0.join("thumbs"), 1 << 20)));
         cache.load(&key("a.jpg", 192), || Some(photo(64, 64, 255)));
         let disk = Arc::clone(cache.disk.as_ref().unwrap());
-        // What clear leaves when Arke quits before the background delete ends.
+        // What clear leaves when Gho quits before the background delete ends.
         let aside = disk.aside();
         fs::rename(&disk.dir, &aside).unwrap();
         let unrelated = tmp.0.join("thumbs-notes");

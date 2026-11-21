@@ -6,8 +6,8 @@
 //!   Only resource checks are skipped: the app defers a rebuild in battery saver, which would make
 //!   the benchmark wait forever.
 //! - The index is written to a fresh folder under `%TEMP%` that is deleted afterwards. The user's
-//!   real index, settings and logs (`%APPDATA%\Arke`, `%LOCALAPPDATA%\Arke`) are never touched.
-//! - Headless: no window, tray or single-instance pipe, so a running Arke is left alone. Logging
+//!   real index, settings and logs (`%APPDATA%\Gho`, `%LOCALAPPDATA%\Gho`) are never touched.
+//! - Headless: no window, tray or single-instance pipe, so a running Gho is left alone. Logging
 //!   is off unless `RUST_LOG` is set, then it goes to stderr.
 //! - Release builds are GUI programs without a console, so the report goes to the console of the
 //!   terminal that launched it (`AttachConsole`), and to `--bench-out` (appended) when given. cmd
@@ -30,7 +30,7 @@ use parking_lot::Mutex;
 use crate::settings::Settings;
 
 /// Temp folder name prefix; the process id follows so concurrent runs don't collide.
-const TEMP_PREFIX: &str = "arke-bench-index-";
+const TEMP_PREFIX: &str = "gho-bench-index-";
 
 /// Why the benchmark could not run.
 #[derive(Debug, thiserror::Error)]
@@ -161,7 +161,7 @@ fn measure() -> Result<Report, BenchError> {
     })
 }
 
-/// `<base>\arke-bench-index-<pid>`.
+/// `<base>\gho-bench-index-<pid>`.
 fn temp_dir_in(base: &Path, pid: u32) -> PathBuf {
     base.join(format!("{TEMP_PREFIX}{pid}"))
 }
@@ -381,7 +381,7 @@ struct Report {
 }
 
 fn header(version: &str) -> String {
-    format!("Arke {version} index benchmark\n")
+    format!("Gho {version} index benchmark\n")
 }
 
 impl Report {
@@ -555,7 +555,7 @@ mod tests {
         };
         assert_eq!(
             format!("{}{}", header("0.1.0"), report.body()),
-            "Arke 0.1.0 index benchmark\n\
+            "Gho 0.1.0 index benchmark\n\
              \x20 C:\\  NTFS master file table (search service)\n\
              \x20 D:\\  directory walk (not NTFS, or the search service didn't answer)\n\
              \x20 items      3,992,215\n\
@@ -598,17 +598,17 @@ mod tests {
     fn temp_folders_are_per_process_and_recognized_later() {
         let base = Path::new(r"C:\Users\me\AppData\Local\Temp");
         let dir = temp_dir_in(base, 4242);
-        assert_eq!(dir, base.join("arke-bench-index-4242"));
+        assert_eq!(dir, base.join("gho-bench-index-4242"));
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap();
         assert_eq!(leftover_pid(name), Some(4242));
-        assert_eq!(leftover_pid("arke-bench-index-"), None);
-        assert_eq!(leftover_pid("arke-bench-index-x1"), None);
-        assert_eq!(leftover_pid("Arke"), None);
+        assert_eq!(leftover_pid("gho-bench-index-"), None);
+        assert_eq!(leftover_pid("gho-bench-index-x1"), None);
+        assert_eq!(leftover_pid("Gho"), None);
     }
 
     #[test]
     fn temp_folder_is_deleted_on_drop() {
-        let base = std::env::temp_dir().join(format!("arke-bench-test-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("gho-bench-test-{}", std::process::id()));
         let path = base.join("run");
         {
             let dir = TempDir::create(path.clone()).unwrap();
@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn leftovers_of_finished_runs_are_removed() {
-        let base = std::env::temp_dir().join(format!("arke-bench-left-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("gho-bench-left-{}", std::process::id()));
         // u32::MAX is never a live process id; our own id is always kept.
         let dead = temp_dir_in(&base, u32::MAX);
         let own = temp_dir_in(&base, std::process::id());

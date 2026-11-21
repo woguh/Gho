@@ -242,7 +242,7 @@ fn pids_using(path: &Path) -> Vec<u32> {
             .skip(offset)
             .take(count)
             .filter_map(|&id| u32::try_from(id).ok())
-            // This lookup's handle, and Arke's own folder watchers (they allow deleting).
+            // This lookup's handle, and Gho's own folder watchers (they allow deleting).
             .filter(|&id| id != own)
             .collect();
     }
@@ -387,7 +387,7 @@ mod tests {
     impl Sandbox {
         fn new(tag: &str) -> Self {
             let dir = crate::win::long_temp_dir()
-                .join(format!("arke-inuse-{tag}-{}", std::process::id()));
+                .join(format!("gho-inuse-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
