@@ -16,3 +16,23 @@ folder-views.json
 folder_views.json
 workspaces.json
 shelf.json
+
+# Private credentials and local development files
+.envrc
+*.secret
+*.secrets
+*.credentials
+credentials.json
+secrets.json
+*.sqlite
+*.sqlite3
+*.db
+*.bak
+*.tmp
+*.swp
+*.swo
+*.orig
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
