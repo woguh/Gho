@@ -3,7 +3,7 @@
 //!
 //! - Channels: stable sees stable only; RC sees RC and stable; nightly sees everything. Versions
 //!   compare by SemVer (`0.2.0-nightly.20261110` < `0.2.0-rc.1` < `0.2.0`).
-//! - Downloads go to `%LOCALAPPDATA%\Gho\updates`, verified against `.sha256` when present.
+//! - Downloads go to `%LOCALAPPDATA%\Gho\updates` and require SHA-256 verification.
 //! - Swap: a running exe can be renamed on Windows, so `gho.exe` -> `gho.exe.old` and the new one
 //!   becomes `gho.exe`, rolled back on failure. Then start the new one
 //!   (`--after-update <old pid>`, which waits for this process to exit before taking over
@@ -118,6 +118,9 @@ pub(crate) enum UpdateError {
     /// A download file could not be created, read or moved.
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    /// The release has no checksum asset, so the update cannot be verified.
+    #[error("{}", t!("update.missing_checksum"))]
+    MissingChecksum,
     /// The download does not match its published SHA-256.
     #[error("{}", t!("update.bad_hash"))]
     BadHash,
@@ -137,7 +140,7 @@ pub(crate) struct Release {
     pub(crate) exe_url: String,
     pub(crate) exe_name: String,
     pub(crate) size: u64,
-    /// `.sha256` download URL, if any
+    /// `.sha256` download URL (required for downloads)
     pub(crate) sha_url: Option<String>,
     /// Release notes (Markdown) and web page
     pub(crate) notes: String,
@@ -218,11 +221,15 @@ fn pick_for(json: &str, channel: Channel, current: &Version, suffix: &str) -> Op
             continue;
         };
         let exe_name = exe["name"].as_str().unwrap_or_default().to_string();
-        let sha_url = assets
+        let Some(sha_url) = assets
             .iter()
             .find(|a| a["name"].as_str() == Some(&format!("{exe_name}.sha256")))
             .and_then(|a| a["browser_download_url"].as_str())
-            .map(str::to_string);
+            .map(str::to_string)
+        else {
+            // Never offer an update without a published checksum.
+            continue;
+        };
         let release = Release {
             version: item["tag_name"]
                 .as_str()
@@ -235,7 +242,7 @@ fn pick_for(json: &str, channel: Channel, current: &Version, suffix: &str) -> Op
                 .to_string(),
             exe_name,
             size: exe["size"].as_u64().unwrap_or(0),
-            sha_url,
+            sha_url: Some(sha_url),
             notes: item["body"].as_str().unwrap_or_default().to_string(),
             page: item["html_url"].as_str().unwrap_or_default().to_string(),
         };
@@ -397,6 +404,8 @@ pub(crate) fn download_to(
     release: &Release,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<PathBuf, UpdateError> {
+    // Refuse unverified updates before touching the download directory.
+    let sha_url = release.sha_url.as_deref().ok_or(UpdateError::MissingChecksum)?;
     std::fs::create_dir_all(dir)?;
     let target = dir.join(&release.exe_name);
     let part = target.with_extension("part");
@@ -415,25 +424,27 @@ pub(crate) fn download_to(
             .open(&part)?;
         crate::win_http::get_resumed(&release.exe_url, &mut file, progress)?;
     }
-    if let Some(sha_url) = &release.sha_url {
-        let expected = crate::win_http::get_text(sha_url, &[])?;
-        let expected = expected
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_lowercase();
-        let bytes = std::fs::read(&part)?;
-        let actual = Sha256::digest(&bytes)
-            .iter()
-            .fold(String::new(), |mut s, b| {
-                use std::fmt::Write as _;
-                let _ = write!(s, "{b:02x}");
-                s
-            });
-        if actual != expected {
-            let _ = std::fs::remove_file(&part);
-            return Err(UpdateError::BadHash);
-        }
+    let expected = crate::win_http::get_text(sha_url, &[])?;
+    let expected = expected
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let _ = std::fs::remove_file(&part);
+        return Err(UpdateError::BadHash);
+    }
+    let bytes = std::fs::read(&part)?;
+    let actual = Sha256::digest(&bytes)
+        .iter()
+        .fold(String::new(), |mut s, b| {
+            use std::fmt::Write as _;
+            let _ = write!(s, "{b:02x}");
+            s
+        });
+    if actual != expected {
+        let _ = std::fs::remove_file(&part);
+        return Err(UpdateError::BadHash);
     }
     let _ = std::fs::remove_file(&target);
     std::fs::rename(&part, &target)?;
@@ -1085,11 +1096,13 @@ mod tests {
            "assets":[{"name":"gho-0.3.0-nightly.20261112.exe","browser_download_url":"u3","size":3},
                      {"name":"gho-0.3.0-nightly.20261112.exe.sha256","browser_download_url":"s3"}]},
           {"tag_name":"v0.2.0-rc.1","draft":false,"body":"r","html_url":"p2",
-           "assets":[{"name":"gho-0.2.0-rc.1.exe","browser_download_url":"u2","size":2}]},
+           "assets":[{"name":"gho-0.2.0-rc.1.exe","browser_download_url":"u2","size":2},
+                     {"name":"gho-0.2.0-rc.1.exe.sha256","browser_download_url":"s2"}]},
           {"tag_name":"v0.2.0","draft":true,"body":"","html_url":"",
            "assets":[{"name":"gho-0.2.0.exe","browser_download_url":"x","size":1}]},
           {"tag_name":"v0.1.5","draft":false,"body":"s","html_url":"p1",
-           "assets":[{"name":"gho-0.1.5.exe","browser_download_url":"u1","size":1}]}
+           "assets":[{"name":"gho-0.1.5.exe","browser_download_url":"u1","size":1},
+                     {"name":"gho-0.1.5.exe.sha256","browser_download_url":"s1"}]}
         ]"#;
         let current = v("0.1.0");
         let nightly = pick(json, Channel::Nightly, &current).unwrap();
@@ -1113,6 +1126,20 @@ mod tests {
 
     /// With the API's hourly limit used up, the releases feed gives the same choice; the files'
     /// addresses come from the tag, the notes from the feed's HTML (#183).
+    #[test]
+    fn skips_releases_missing_a_checksum() {
+        let json = r#"[
+          {"tag_name":"v0.4.0","draft":false,"body":"","html_url":"p4",
+           "assets":[{"name":"gho-0.4.0.exe","browser_download_url":"bad","size":1}]},
+          {"tag_name":"v0.3.0","draft":false,"body":"","html_url":"p3",
+           "assets":[{"name":"gho-0.3.0.exe","browser_download_url":"good","size":1},
+                     {"name":"gho-0.3.0.exe.sha256","browser_download_url":"sha"}]}
+        ]"#;
+        let found = pick_for(json, Channel::Stable, &v("0.2.0"), "").unwrap();
+        assert_eq!(found.version, "0.3.0");
+        assert_eq!(found.sha_url.as_deref(), Some("sha"));
+    }
+
     #[test]
     fn picks_from_the_releases_feed_when_the_api_is_limited() {
         let entry = |tag: &str, content: &str| {
@@ -1259,7 +1286,8 @@ mod tests {
            "assets":[{"name":"gho-0.4.0.exe","browser_download_url":"x","size":1},
                      {"name":"gho-0.4.0-setup.exe","browser_download_url":"s","size":3},
                      {"name":"gho-0.4.0-setup.exe.sha256","browser_download_url":"ss"},
-                     {"name":"gho-0.4.0-arm64-setup.exe","browser_download_url":"as","size":4}]},
+                     {"name":"gho-0.4.0-arm64-setup.exe","browser_download_url":"as","size":4},
+                     {"name":"gho-0.4.0-arm64-setup.exe.sha256","browser_download_url":"ass"}]},
           {"tag_name":"v0.3.0","draft":false,"body":"","html_url":"p",
            "assets":[{"name":"gho-0.3.0.exe","browser_download_url":"old","size":1}]}
         ]"#;
@@ -1275,6 +1303,7 @@ mod tests {
         );
         let arm = pick_for(json, Channel::Stable, &current, "-arm64-setup").unwrap();
         assert_eq!(arm.exe_url, "as");
+        assert_eq!(arm.sha_url.as_deref(), Some("ass"));
         // Releases from before the installer have none: an installed copy waits for one.
         assert!(pick_for(json, Channel::Stable, &v("0.4.0"), "-setup").is_none());
         assert!(is_setup(Path::new(r"C:\u\gho-0.4.0-setup.exe")));
