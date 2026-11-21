@@ -1,0 +1,134 @@
+name: Build Gho Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows x64 installer
+    runs-on: windows-2022
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Download Gho source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --target x86_64-pc-windows-msvc
+          rustup toolchain install stable --profile minimal
+
+      - name: Check Gho version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read Cargo package metadata' }
+          $version = ($metadata.packages | Where-Object { $_.name -eq 'arke-app' } | Select-Object -First 1).version
+          if (-not $version) { throw 'Could not find Gho application version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version v$version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Building Gho $version"
+
+      - name: Install Windows installer compiler
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup 6 compiler not found' }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Install Rust license tool
+        shell: pwsh
+        run: |
+          cargo +stable install cargo-about --locked --features cli
+          if ($LASTEXITCODE -ne 0) { throw 'cargo-about installation failed' }
+
+      - name: Build Gho and its installer
+        shell: pwsh
+        env:
+          GHO_REQUIRE_SETUP: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = (Get-Location).Path
+          $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static', "--remap-path-prefix=$source=/gho") -join [char]31
+          cargo xtask build stable --arch x64
+          if ($LASTEXITCODE -ne 0) { throw 'Gho build failed' }
+
+      - name: Verify installer and checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ steps.version.outputs.version }}'
+          foreach ($file in @("dist/gho-$version-setup.exe", "dist/gho-$version.exe")) {
+            if (-not (Test-Path $file)) { throw "Missing build output: $file" }
+            $checksumFile = "$file.sha256"
+            if (-not (Test-Path $checksumFile)) { throw "Missing checksum: $checksumFile" }
+            $expected = ((Get-Content $checksumFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+            $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "Invalid checksum for $file" }
+          }
+
+      - name: Save downloadable installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: gho-${{ steps.version.outputs.version }}-windows-x64
+          path: |
+            dist/gho-${{ steps.version.outputs.version }}-setup.exe
+            dist/gho-${{ steps.version.outputs.version }}-setup.exe.sha256
+            dist/gho-${{ steps.version.outputs.version }}.exe
+            dist/gho-${{ steps.version.outputs.version }}.exe.sha256
+            dist/gho-${{ steps.version.outputs.version }}.md
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  release:
+    name: Publish release for version tag
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Get verified installer files
+        uses: actions/download-artifact@v4
+        with:
+          name: gho-${{ needs.build.outputs.version }}-windows-x64
+          path: dist
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$tag" \
+            "dist/gho-$VERSION-setup.exe" \
+            "dist/gho-$VERSION-setup.exe.sha256" \
+            "dist/gho-$VERSION.exe" \
+            "dist/gho-$VERSION.exe.sha256" \
+            --repo "$GH_REPO" \
+            --verify-tag \
+            --title "Gho $VERSION" \
+            --notes-file "dist/gho-$VERSION.md"
