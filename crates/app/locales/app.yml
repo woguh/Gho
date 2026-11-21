@@ -1200,6 +1200,10 @@ update.no_source:
   en: "This build has no update source"
   zh-TW: "這個版本沒有設定更新來源"
   zh-CN: "此版本没有设置更新源"
+update.missing_checksum:
+  en: "Update blocked: release checksum is missing"
+  zh-TW: "更新已封鎖：缺少發行檔案的檢查碼"
+  zh-CN: "更新已阻止：缺少发布文件的校验和"
 update.bad_hash:
   en: the download doesn't match its checksum
   zh-TW: "下載的檔案與檢查碼不符"
