@@ -84,7 +84,7 @@ pub(super) enum SidebarAction {
     DisconnectDrive(PathBuf),
     /// Eject a removable drive.
     EjectDrive(PathBuf),
-    /// Rename a mapped drive or network place in place (the name is Arke's own).
+    /// Rename a mapped drive or network place in place (the name is Gho's own).
     RenamePlace(PathBuf),
     /// Remove from the sidebar Network section.
     ForgetShare(PathBuf),
@@ -168,6 +168,8 @@ pub(super) struct SidebarMenu {
     tabs: Vec<u64>,
     /// The window it is drawn in (`popup.rs`).
     popup: crate::popup::Single,
+    scroll: ScrollHandle,
+    wheel: crate::wheel_scroll::WheelScroll,
 }
 
 /// Whether `dir` has at least one non-hidden subfolder. Stops at the first one.
@@ -226,11 +228,12 @@ pub(super) const TABS_GIVE_WAY: f32 = 1000.;
 
 /// `items` in `list`, scrolling on its own inside `frame` (which sets its size). A row cut off by the
 /// bottom edge is dimmed, the more of it is hidden the more, so it reads as going on below rather
-/// than broken. (A gradient over it can't match the Mica background.)
+/// than broken. (A gradient cannot match a translucent background.)
 pub(super) fn scrolling(
     list: Stateful<Div>,
     items: Vec<AnyElement>,
     scroll: &ScrollHandle,
+    wheel: &crate::wheel_scroll::WheelScroll,
     frame: Div,
 ) -> Div {
     // Row positions are laid out unscrolled (from the last frame); the bottom edge in those terms
@@ -253,13 +256,16 @@ pub(super) fn scrolling(
             None => item,
         }
     });
-    frame.flex().flex_col().child(
+    let (list, capture) = wheel.bind(
         list.flex_initial()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(scroll)
             .children(items),
-    )
+        scroll.clone(),
+        false,
+    );
+    frame.relative().flex().flex_col().child(list).child(capture)
 }
 
 /// Opacity of a row cut off at the bottom of a scrolling list: base plus this much times the
@@ -418,7 +424,7 @@ pub(super) fn place_default_name(
         .then(|| remote_label(path))
 }
 
-/// Button next to the Network header: opens Arke's "Add network location" dialog.
+/// Button next to the Network header: opens Gho's "Add network location" dialog.
 fn map_drive_button(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     div()
         .id("map-network-drive")
@@ -457,7 +463,7 @@ fn loading_row(indent: Pixels) -> AnyElement {
         .into_any_element()
 }
 
-/// Lets sidebar items accept dropped files, from Arke or from Windows Explorer.
+/// Lets sidebar items accept dropped files, from Gho or from Windows Explorer.
 trait FileDropTarget: Sized {
     fn with_file_drop(self, dest: PathBuf, cx: &mut Context<Workspace>) -> Self;
 }
@@ -845,7 +851,6 @@ impl Workspace {
         }) {
             self.render_device(place, current.as_deref(), &mut devices, cx);
         }
-        let network = self.render_network(&places, current.as_deref(), cx);
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|ix| self.render_tab(ix, cx))
             .collect();
@@ -858,10 +863,16 @@ impl Workspace {
         // changes: the places take their height and the tabs follow right under them.
         let horizontal = Self::horizontal_tabs(cx);
         let mut items = pins;
-        items.extend(self.render_shelf(cx));
+        if crate::shelf::SHOW_IN_UI {
+            items.extend(self.render_shelf(cx));
+        }
         items.push(section_label(t!("sidebar.this_pc")).into_any_element());
         items.extend(devices);
-        items.extend(network);
+        if cx.try_global::<crate::settings::GlobalSettings>()
+            .is_none_or(|global| global.0.read(cx).settings.show_network_sidebar)
+        {
+            items.extend(self.render_network(&places, current.as_deref(), cx));
+        }
         let places = div()
             .id("sidebar-places")
             .flex()
@@ -871,6 +882,7 @@ impl Workspace {
             places,
             items,
             &self.sidebar_ui.places_scroll,
+            &self.sidebar_ui.places_wheel,
             div()
                 .debug_selector(|| "sidebar-places-frame".to_owned())
                 // With tabs on top there is nothing below, so the places fill the sidebar.
@@ -922,6 +934,7 @@ impl Workspace {
                             .on_drop(cx.listener(Self::drop_tab_at_end)),
                         tabs,
                         &self.sidebar_ui.tabs_scroll,
+                        &self.sidebar_ui.tabs_wheel,
                         // Keeps up to three tabs in view however short the window gets.
                         div()
                             .debug_selector(|| "sidebar-tabs-frame".to_owned())
@@ -1601,6 +1614,8 @@ impl Workspace {
             items,
             tabs,
             popup: crate::popup::Single::new(),
+            scroll: Default::default(),
+            wheel: Default::default(),
         });
         cx.stop_propagation();
         cx.notify();
@@ -1774,8 +1789,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Moves every tab showing a folder on `drive` to the user folder, so nothing in Arke keeps
-    /// the drive busy. Used by Arke's own eject and when Windows asks to remove the drive.
+    /// Moves every tab showing a folder on `drive` to the user folder, so nothing in Gho keeps
+    /// the drive busy. Used by Gho's own eject and when Windows asks to remove the drive.
     pub(crate) fn leave_drive(&mut self, drive: &Path, cx: &mut Context<Self>) {
         let home = super::home();
         let views: Vec<_> = self
@@ -1798,7 +1813,7 @@ impl Workspace {
         }
     }
 
-    /// Moves tabs on this drive to the user folder first (Arke's own watchers must not block the eject),
+    /// Moves tabs on this drive to the user folder first (Gho's own watchers must not block the eject),
     /// then asks Windows to eject. Reports who holds the drive if it is in use.
     fn eject_drive(&mut self, drive: PathBuf, cx: &mut Context<Self>) {
         self.leave_drive(&drive, cx);
@@ -1872,7 +1887,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Windows' own map/disconnect network drive dialog, used when chosen from Arke's dialog.
+    /// Windows' own map/disconnect network drive dialog, used when chosen from Gho's dialog.
     /// It has "Reconnect at sign-in", which is left for the user to decide there.
     pub(super) fn system_drive_dialog(
         &mut self,
@@ -2000,13 +2015,14 @@ impl Workspace {
                     .into_any_element()
             })
             .collect();
-        Some(
-            div()
+        let list = div()
                 .id("sidebar-menu")
+                .relative()
                 .occlude()
                 .min_w(crate::theme::scaled_px(200.))
                 .max_h(max_h)
                 .overflow_y_scroll()
+                .track_scroll(&menu.scroll)
                 .py(theme::s_4())
                 .rounded(theme::r_12())
                 .bg(theme::overlay())
@@ -2014,7 +2030,10 @@ impl Workspace {
                 .ui_font()
                 .text_size(theme::fs_14())
                 .text_color(theme::text())
-                .children(rows)
+                .children(rows);
+        let (list, capture) = menu.wheel.bind(list, menu.scroll.clone(), false);
+        Some(
+            list.child(capture)
                 // Like the list's context menu: fades in, again for each new menu.
                 .with_animation(
                     gpui::ElementId::Name(format!("sidebar-menu-{:?}", menu.position).into()),
@@ -2025,7 +2044,7 @@ impl Workspace {
         )
     }
 
-    /// Right click on the draggable title bar area: Arke's window menu instead of the Windows system menu.
+    /// Right click on the draggable title bar area: Gho's window menu instead of the Windows system menu.
     pub(crate) fn open_window_menu(
         &mut self,
         position: Point<Pixels>,
@@ -2240,6 +2259,7 @@ impl Workspace {
     pub(super) fn render_tab(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let tab: &Tab = &self.tabs[ix];
         let active = ix == self.active;
+        let top_tab = Self::horizontal_tabs(cx);
         let split = tab.is_split();
         let group = SharedString::from(format!("tab-{ix}"));
         // Tabs showing Home, Settings or the Recycle Bin use that page's name.
@@ -2256,7 +2276,9 @@ impl Workspace {
             .id(("tab", ix))
             .debug_selector(|| format!("tab-{ix}"))
             .group(group.clone())
-            .h(if split {
+            .h(if top_tab {
+                theme::h_bar() - theme::s_4()
+            } else if split {
                 theme::h_row() + theme::s_8()
             } else if tab.pinned {
                 // Pinned tabs are a tighter group at the top.
@@ -2271,12 +2293,14 @@ impl Workspace {
             .gap(theme::s_4())
             .pl(if split { theme::s_4() } else { theme::s_8() })
             .pr(theme::s_6())
-            .rounded(theme::r_8())
+            .when(top_tab, |d| d.rounded_t(theme::r_12()))
+            .when(!top_tab, |d| d.rounded(theme::r_8()))
             .cursor_pointer()
             // Slides from the old position after a reorder (the offset is relative).
             .relative()
             // The active tab shares the paper surface with the list.
-            .when(active, |d| d.child(here_layer()).text_color(theme::text()))
+            .when(active && !top_tab, |d| d.child(here_layer()).text_color(theme::text()))
+            .when(active && top_tab, |d| d.bg(theme::paper()).text_color(theme::text()))
             // Asked for again in the background (middle click): fades out from the accent color.
             .when_some(self.tab_flash(ix), |d, serial| {
                 d.child(
@@ -2339,13 +2363,24 @@ impl Workspace {
             DraggedTab {
                 ix,
                 title: drag_title,
+                top: top_tab,
+                width: None,
+                strip_grab: None,
             },
-            move |dragged, _, _, cx| {
+            move |dragged, grab, window, cx| {
+                let mut preview = dragged.clone();
                 let _ = workspace.update(cx, |ws, cx| {
+                    if dragged.top {
+                        if let Some(bounds) = ws.tab_slot_bounds(dragged.ix) {
+                            preview.width = Some(bounds.size.width);
+                            preview.strip_grab = Some((bounds, grab.y));
+                        }
+                        ws.activate(dragged.ix, window, cx);
+                    }
                     ws.dragging_tab = Some(dragged.ix);
                     cx.notify();
                 });
-                cx.new(|_| dragged.clone())
+                cx.new(|_| preview)
             },
         );
         let row = if split {

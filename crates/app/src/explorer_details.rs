@@ -455,7 +455,7 @@ impl Explorer {
         w
     }
 
-    /// A date as its column shows it (full date-times, or short forms like "Today 07:49").
+    /// A date as its column shows it, with or without the local time.
     fn date_text(&self, time: Option<std::time::SystemTime>, full: bool) -> String {
         let shell = &self.services.shell;
         time.map_or_default(|t| {
@@ -500,7 +500,7 @@ impl Explorer {
                         entry.created
                     };
                     text_w(
-                        &self.date_text(time, crate::prefs::full_dates()),
+                        &self.date_text(time, col == Col::Modified || crate::prefs::full_dates()),
                         theme::fs_12(),
                     )
                 }
@@ -575,7 +575,8 @@ impl Explorer {
                     } else {
                         entry.created
                     };
-                    date_cell(time, crate::prefs::width(col), shell).into_any_element()
+                    date_cell(time, crate::prefs::width(col), shell,
+                        col == Col::Modified || crate::prefs::full_dates()).into_any_element()
                 }
                 Col::Size => size_cell(entry, self.folder_size(&entry.name)).into_any_element(),
                 Col::Type => text_cell(col, arke_core::format::type_label(entry)),

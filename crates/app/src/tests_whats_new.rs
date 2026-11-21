@@ -197,16 +197,16 @@ fn settings_about_shows_it_and_turns_it_off(cx: &mut TestAppContext) {
 fn release(version: &str) -> Release {
     Release {
         version: version.into(),
-        exe_url: format!("https://example.test/arke-{version}.exe"),
-        exe_name: format!("arke-{version}.exe"),
+        exe_url: format!("https://example.test/gho-{version}.exe"),
+        exe_name: format!("gho-{version}.exe"),
         size: 1,
         sha_url: None,
-        notes: "### Features\n\n- Something new\n\nVirusTotal scans of this release:\n[arke.exe](https://www.virustotal.com/gui/file/x)".into(),
+        notes: "### Features\n\n- Something new\n\nVirusTotal scans of this release:\n[gho.exe](https://www.virustotal.com/gui/file/x)".into(),
         page: format!("https://example.test/v{version}"),
     }
 }
 
-/// A found update shows a corner notice; What's new opens its notes in Arke (the update first,
+/// A found update shows a corner notice; What's new opens its notes in Gho (the update first,
 /// then this version), and closing the notice hides it until a newer version comes.
 #[gpui::test]
 fn update_notice_shows_the_notes_and_can_be_closed(cx: &mut TestAppContext) {
@@ -252,6 +252,66 @@ fn update_notice_shows_the_notes_and_can_be_closed(cx: &mut TestAppContext) {
     assert!(
         cx.debug_bounds("update-notice").is_some(),
         "a newer version shows it again"
+    );
+}
+
+/// The notes the page shows first for an update to 0.4.0 in a Traditional Chinese UI, when the
+/// changelog fetch gives `fetched`.
+fn update_notes_with(
+    cx: &mut TestAppContext,
+    fetched: Option<&str>,
+) -> Vec<crate::whats_new::Block> {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    cx.update(|_, cx| Workspace::pretend_build_for_test("0.3.0", Some(Channel::Stable), cx));
+    rust_i18n::set_locale("zh-TW");
+    crate::whats_new::set_localized_changelog_for_test(fetched);
+    cx.update(|_, cx| UpdateState::set_for_test(cx, UpdateState::Available(release("0.4.0"))));
+    cx.run_until_parked();
+    click(cx, "update-notice-notes");
+    let page = ws.update(cx, |ws, _| ws.whats_new_for_test()).unwrap();
+    // The fetch runs on its own thread: give it time to answer. Without a translation nothing
+    // changes, so that case just waits the same while.
+    let english = page.update(cx, |p, _| p.first_notes_for_test());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let mut notes = english.clone();
+    while std::time::Instant::now() < deadline && (fetched.is_none() || notes == english) {
+        cx.run_until_parked();
+        notes = page.update(cx, |p, _| p.first_notes_for_test());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rust_i18n::set_locale("en");
+    notes
+}
+
+/// The GitHub release body is English; with a translated UI the page swaps in that language's
+/// changelog section once it is fetched.
+#[gpui::test]
+fn an_update_shows_its_notes_in_the_ui_language(cx: &mut TestAppContext) {
+    use crate::whats_new::Block;
+    let zh = "# 變更記錄
+
+## 0.4.0 (2026-11-20)\n\n### 修正\n\n- 修好圖示\n";
+    assert_eq!(
+        update_notes_with(cx, Some(zh)),
+        [
+            Block::Heading("修正".into()),
+            Block::Item("修好圖示".into())
+        ]
+    );
+}
+
+/// A failed fetch (or a changelog without the version) leaves the English release notes.
+#[gpui::test]
+fn the_english_notes_stay_when_the_translation_cant_be_fetched(cx: &mut TestAppContext) {
+    use crate::whats_new::Block;
+    assert_eq!(
+        update_notes_with(cx, None),
+        [
+            Block::Heading("Features".into()),
+            Block::Item("Something new".into())
+        ]
     );
 }
 
@@ -341,7 +401,7 @@ fn switching_the_channel_drops_the_old_answer(cx: &mut TestAppContext) {
 }
 
 /// An installer that exits before installing (Windows' approval prompt declined, for an all-users
-/// install) leaves Arke open and saying the update didn't happen, instead of Arke being gone.
+/// install) leaves Gho open and saying the update didn't happen, instead of Gho being gone.
 #[gpui::test]
 fn an_installer_that_stops_early_leaves_arke_open(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -378,7 +438,7 @@ fn a_declined_installer_keeps_the_notice_with_a_retry(cx: &mut TestAppContext) {
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
     cx.update(|_, cx| Workspace::pretend_build_for_test("0.3.0", Some(Channel::Stable), cx));
-    let installer = PathBuf::from(r"C:\t\arke-0.4.0-setup.exe");
+    let installer = PathBuf::from(r"C:\t\gho-0.4.0-setup.exe");
     cx.update(|_, cx| {
         UpdateState::set_for_test(cx, UpdateState::Ready(release("0.4.0"), installer.clone()));
     });
@@ -419,26 +479,26 @@ fn a_declined_installer_keeps_the_notice_with_a_retry(cx: &mut TestAppContext) {
 }
 
 /// "Restart now" when the new exe can't start (here: not a program at all; on real PCs often
-/// antivirus): the previous exe goes back in place, so Arke keeps working after it quits, and
+/// antivirus): the previous exe goes back in place, so Gho keeps working after it quits, and
 /// the page says why.
 #[gpui::test]
 fn a_new_version_that_cant_start_is_rolled_back(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
-    let dir = std::env::temp_dir().join(format!("arke-test-restart-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("gho-test-restart-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let exe = dir.join("arke.exe");
+    let exe = dir.join("gho.exe");
     std::fs::write(&exe, b"not a program").unwrap();
-    std::fs::write(dir.join("arke.exe.old"), b"the version that runs").unwrap();
+    std::fs::write(dir.join("gho.exe.old"), b"the version that runs").unwrap();
     cx.update(|_, cx| crate::update::restart(&exe, cx));
     cx.run_until_parked();
     assert_eq!(std::fs::read(&exe).unwrap(), b"the version that runs");
-    assert!(!dir.join("arke.exe.old").exists());
+    assert!(!dir.join("gho.exe.old").exists());
     match cx.update(|_, cx| UpdateState::get(cx)) {
         UpdateState::Failed(message) => {
-            assert!(message.contains("arke.exe"), "{message}");
+            assert!(message.contains("gho.exe"), "{message}");
         }
         other => panic!("{other:?}"),
     }

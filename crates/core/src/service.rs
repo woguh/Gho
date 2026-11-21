@@ -11,7 +11,7 @@
 //! - Recently listed network folders are remembered and shown first (`cached`) on revisit,
 //!   then replaced by fresh contents, so they stay visible if the server goes away.
 //! - SMB watching sometimes misses events, but we don't poll (it keeps NAS disks awake and
-//!   generates traffic). [`DirService::recheck`] (Arke regains focus) relists once, diffs
+//!   generates traffic). [`DirService::recheck`] (Gho regains focus) relists once, diffs
 //!   against the last listing and sends only the differences.
 //!
 //! The watch and recheck threads sleep until something happens: a change, a recheck request,
@@ -217,7 +217,7 @@ impl DirService {
     }
 
     /// If the current folder is on the network, relists it and sends differences (call when
-    /// Arke regains focus). Returns without touching the network; listing runs in the background.
+    /// Gho regains focus). Returns without touching the network; listing runs in the background.
     pub fn recheck(&self) {
         if let Some(tx) = self.recheck.lock().as_ref() {
             let _ = tx.try_send(());
@@ -436,7 +436,14 @@ impl Job {
                 .name(format!("probe-{}", self.generation))
                 .spawn(move || {
                     let reach = probe.reach(&server);
-                    if let Some(error) = crate::net::describe_reach(reach, &server) {
+                    // Only a server whose name resolves but doesn't answer is reported before the
+                    // listing ends. A name the probe can't resolve may still work for Windows'
+                    // network redirector (NetBIOS-only names, #262): the listing decides.
+                    let down = reach == crate::net::Reach::Down;
+                    if let Some(error) = down
+                        .then(|| crate::net::describe_reach(reach, &server))
+                        .flatten()
+                    {
                         log::info!("{server} unreachable ({reach:?}), not waiting for listing");
                         job.fail(path, error, FailKind::Offline);
                     }
@@ -1005,6 +1012,37 @@ mod tests {
         assert_eq!(complete_listing_of(&events, &share), None);
     }
 
+    /// A name the probe can't resolve doesn't fail the folder: Windows' redirector may still
+    /// reach it (a NetBIOS-only name, or one in characters the probe mangled: #262).
+    #[test]
+    fn an_unresolved_name_waits_for_the_listing() {
+        let fs = FakeFs::new();
+        let share = PathBuf::from(r"\\文件服务器\共享文件夹");
+        fs.insert_many(&share, 3);
+        // The listing takes a while (connecting), so the probe answers first.
+        fs.hang(&share);
+        let (svc, events, _) = network_service(
+            Arc::clone(&fs) as Arc<dyn Fs>,
+            crate::net::Reach::NoSuchHost,
+        );
+        let generation = svc.navigate(share.clone(), opts(false));
+        std::thread::sleep(Duration::from_millis(200));
+        fs.release(&share);
+        assert!(wait_for(&events, Duration::from_secs(2), |e| matches!(
+            e,
+            IoEvent::Listing { generation: g, complete: true, entries, .. }
+                if *g == generation && entries.len() == 3
+        )));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, IoEvent::ListFailed { .. })),
+            "not reported unreachable"
+        );
+    }
+
     /// Local folders are neither probed nor remembered.
     #[test]
     fn local_folders_are_not_probed() {
@@ -1067,7 +1105,7 @@ mod tests {
         fs.release_all();
     }
 
-    /// No watch events for network folders and no polling: recheck (Arke regains focus) relists
+    /// No watch events for network folders and no polling: recheck (Gho regains focus) relists
     /// and sends both additions and removals.
     #[test]
     fn network_folders_are_rechecked_on_request() {

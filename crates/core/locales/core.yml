@@ -264,13 +264,13 @@ archive.not_format:
   zh-TW: "不是有效的 %{format} 檔：%{error}"
   zh-CN: "不是有效的 %{format} 文件：%{error}"
 archive.encrypted:
-  en: "Arke can't open password-protected archives yet"
-  zh-TW: "Arke 還無法開啟有密碼保護的壓縮檔"
-  zh-CN: "Arke 暂时无法打开受密码保护的压缩文件"
+  en: "Gho can't open password-protected archives yet"
+  zh-TW: "Gho 還無法開啟有密碼保護的壓縮檔"
+  zh-CN: "Gho 暂时无法打开受密码保护的压缩文件"
 archive.unsupported_method:
-  en: "This archive uses a compression method Arke can't read (%{method})"
-  zh-TW: "這個壓縮檔使用 Arke 無法讀取的壓縮方式（%{method}）"
-  zh-CN: "此压缩文件使用了 Arke 无法读取的压缩方式（%{method}）"
+  en: "This archive uses a compression method Gho can't read (%{method})"
+  zh-TW: "這個壓縮檔使用 Gho 無法讀取的壓縮方式（%{method}）"
+  zh-CN: "此压缩文件使用了 Gho 无法读取的压缩方式（%{method}）"
 archive.system_missing:
   en: "Opening %{format} files needs Windows 11 version 23H2 or later"
   zh-TW: "開啟 %{format} 檔需要 Windows 11 23H2 以上版本"

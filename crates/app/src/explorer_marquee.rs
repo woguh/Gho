@@ -129,10 +129,11 @@ impl Explorer {
         if self.view_mode == ViewMode::Icons {
             let cols = self.grid_cols.max(1);
             let top = theme::s_4();
-            let left = theme::s_8();
             let tile = self.tile();
+            let left = theme::s_8();
+            let slot_width = ((bounds.size.width - left * 2.) / cols as f32).max(px(1.));
             let row = |y: Pixels| ((y - top) / tile.h).floor();
-            let col = |x: Pixels| ((x - left) / tile.w).floor();
+            let col = |x: Pixels| ((x - left) / slot_width).floor();
             let (r0, r1) = (row(y0).max(0.), row(y1));
             let (c0, c1) = (col(x0).max(0.), col(x1).min((cols - 1) as f32));
             // Grouped grid works per cell: find the cell rows that overlap the box.

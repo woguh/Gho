@@ -1,6 +1,6 @@
 [package]
 name = "arke-app"
-description = "Arke: a fast file explorer for Windows (GPUI app and Windows integration)"
+description = "Gho: a fast file explorer for Windows (GPUI app and Windows integration)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "arke"
+name = "gho"
 path = "src/main.rs"
 
 [dependencies]
@@ -60,6 +60,7 @@ features = [
     "Win32_NetworkManagement_WNet",
     # Update checks over WinHTTP (system certificates and proxy)
     "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     # Saved network credentials go to Windows Credential Manager

@@ -24,6 +24,13 @@ gpui-pre) and at <https://www.apache.org/licenses/LICENSE-2.0>
 Used unmodified from crates.io for fuzzy matching. MPL-2.0 is a file-level copyleft and is
 compatible with Arke's AGPL-3.0 license. Source is available at the link above or on crates.io.
 
+## GitHub icon
+
+The repository link uses the [GitHub icon from Bootstrap Icons](https://icons.getbootstrap.com/icons/github/).
+Copyright (c) 2019–2024 The Bootstrap Authors.
+Bootstrap Icons is distributed under its [MIT license](https://github.com/twbs/icons/blob/main/LICENSE).
+The GitHub mark identifies the destination.
+
 ## Other dependencies
 
 `image`, `zip`, `tar`, `flate2`, `sevenz-rust2`, `notify`, `flume`, `windows`, `russh` and

@@ -204,7 +204,7 @@ impl Explorer {
             ),
         )
         .with_priority(1);
-        let panel = panel(rows, cx);
+        let panel = panel(rows, &self.ops_scroll, &self.ops_wheel, cx);
         let flyout = deferred(
             anchored()
                 .anchor(gpui::Anchor::TopRight)
@@ -299,19 +299,26 @@ fn button(
 }
 
 /// The open list: title, "Clear completed", then one row per job (newest first).
-fn panel(rows: Vec<Row>, cx: &mut Context<Explorer>) -> impl IntoElement + use<> {
+fn panel(
+    rows: Vec<Row>,
+    scroll: &gpui::ScrollHandle,
+    wheel: &crate::wheel_scroll::WheelScroll,
+    cx: &mut Context<Explorer>,
+) -> impl IntoElement + use<> {
     let any_finished = rows.iter().any(|row| row.state != JobState::Running);
     // Pause only matters while something is running or waiting. A running job can't be paused
     // halfway (Windows' copy engine), so the button says it takes effect after the current job.
     let any_running = rows.iter().any(|row| row.state == JobState::Running);
     let paused = crate::op_queue::paused();
-    div()
+    let list = div()
         .id("op-center-panel")
+        .relative()
         .a11y(gpui::Role::List, t!("ops.center_title"))
         .occlude()
         .w(panel_w())
         .max_h(panel_max_h())
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .p(theme::s_8())
         .flex()
         .flex_col()
@@ -358,7 +365,9 @@ fn panel(rows: Vec<Row>, cx: &mut Context<Explorer>) -> impl IntoElement + use<>
                     )
                 }),
         )
-        .children(rows.into_iter().map(|row| job_row(row, cx)))
+        .children(rows.into_iter().map(|row| job_row(row, cx)));
+    let (list, capture) = wheel.bind(list, scroll.clone(), false);
+    list.child(capture)
         .with_animation("op-center-appear", crate::motion::enter(), |el, t| {
             crate::motion::slide_in(el, t, 0., -crate::motion::NUDGE)
         })

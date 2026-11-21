@@ -114,7 +114,7 @@ mod tests {
     /// A plain temp folder is no sync root and nothing in it is read as syncing.
     #[test]
     fn temp_folders_are_not_cloud() {
-        let dir = std::env::temp_dir().join(format!("arke-cloud-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-cloud-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), b"a").unwrap();
         assert!(!in_sync_root(&dir));

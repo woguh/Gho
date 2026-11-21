@@ -10,7 +10,7 @@
 //!
 //! Read-only. Parsing ([`Table::add`], [`decode_runs`], [`read_mft`], [`listing`]) never touches
 //! a real disk and is tested with fake data; only [`read_volume`] opens the volume. ReFS has no
-//! MFT: `FSCTL_GET_NTFS_VOLUME_DATA` fails and Arke walks folders as usual.
+//! MFT: `FSCTL_GET_NTFS_VOLUME_DATA` fails and Gho walks folders as usual.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -565,8 +565,8 @@ pub(crate) fn read_mft(
 }
 
 /// Lists breadth-first from the root: parents always come before children, and siblings are
-/// contiguous (Arke's build folder detection looks at siblings). Nothing is sent from inside
-/// folders Arke doesn't descend into ([`arke_core::index::descends_into`]), such as other users'
+/// contiguous (Gho's build folder detection looks at siblings). Nothing is sent from inside
+/// folders Gho doesn't descend into ([`arke_core::index::descends_into`]), such as other users'
 /// profiles or the recycle bin. Stops and returns false once `emit` returns false.
 pub(crate) fn listing(
     table: &mut Table,

@@ -2,7 +2,7 @@
 //!
 //! Only `HKEY_CURRENT_USER` is ever opened, and every call is refused for keys outside
 //! `Software\Classes` (the registration logic checks too; this is the second lock). Nothing here
-//! runs unless the user turned on "Open folders in Arke" or ran `arke --restore-explorer`.
+//! runs unless the user turned on "Open folders in Gho" or ran `arke --restore-explorer`.
 
 use arke_core::folder_handler::{CLASSES, Error, RegValue, Registry};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};

@@ -253,7 +253,7 @@ fn global(bytes: &[u8]) -> STGMEDIUM {
 /// A compound file in the temp folder with one stream, `body`, holding "message".
 fn message_storage() -> IStorage {
     let path = std::env::temp_dir().join(format!(
-        "arke-virtual-msg-{}-{:?}.msg",
+        "gho-virtual-msg-{}-{:?}.msg",
         std::process::id(),
         std::thread::current().id()
     ));
@@ -521,13 +521,13 @@ impl IStream_Impl for FakeStream_Impl {
 
 /// An empty scratch folder for one test.
 pub(crate) fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("arke-virtual-test-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("gho-virtual-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-/// Writes a drop into `stage` on a worker thread, as Arke does.
+/// Writes a drop into `stage` on a worker thread, as Gho does.
 fn extract_on_worker(
     drop: VirtualDrop,
     stage: &Path,
@@ -796,7 +796,7 @@ fn files_on_disk_win_over_virtual_ones() {
 }
 
 /// Live: the data object File Explorer itself makes for items inside a zip folder (what a drag
-/// out of a zip hands over), read on a single-threaded apartment like Arke's window thread,
+/// out of a zip hands over), read on a single-threaded apartment like Gho's window thread,
 /// which keeps handling messages while the worker reads through it. Only this test's own temp
 /// folder is touched.
 ///
@@ -866,7 +866,7 @@ fn zip_folder_items_are_taken_like_a_drop() {
                 drop.extract(&stage, &progress)
             })
         };
-        // Keep handling messages, as Arke's window thread does, while the worker calls back
+        // Keep handling messages, as Gho's window thread does, while the worker calls back
         // into this apartment.
         while !worker.is_finished() {
             let mut msg = MSG::default();

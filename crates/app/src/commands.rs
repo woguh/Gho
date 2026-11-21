@@ -1,4 +1,4 @@
-//! The commands of Arke: one list that the command palette (Ctrl+Shift+P) searches and the
+//! The commands of Gho: one list that the command palette (Ctrl+Shift+P) searches and the
 //! Keyboard shortcuts settings edit.
 //!
 //! Each command is an action that already exists, plus its name (a locale key), where its keys are
@@ -35,7 +35,7 @@ const LIST: &[&str] = &["FileList"];
 /// Command palette rows for recently run commands.
 const RECENT_MAX: usize = 8;
 
-/// The system the keys are spelled for (Arke runs on Windows only).
+/// The system the keys are spelled for (Gho runs on Windows only).
 const OS: OperatingSystem = OperatingSystem::Windows;
 
 pub(crate) struct Command {
@@ -225,12 +225,6 @@ pub(crate) static COMMANDS: &[Command] = &[
         EXPLORER,
         ["ctrl-shift-c"],
         crate::explorer::CopyAsPath
-    ),
-    command!(
-        "add_to_shelf",
-        EXPLORER,
-        ["ctrl-shift-a"],
-        crate::explorer::AddToShelf
     ),
     command!(
         "copy",

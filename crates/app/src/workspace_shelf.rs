@@ -1,6 +1,6 @@
 //! The shelf in the sidebar (`shelf.rs` holds the items).
 //!
-//! - The Shelf row is always there: drop files on it (from Arke or Windows) to add them, click it
+//! - Where the Shelf row is enabled, drop files on it (from Gho or Windows) to add them, click it
 //!   to show or hide the items. Its menu has "Copy here", "Move here" and "Clear shelf".
 //! - Each item shows its name and folder; click goes to it, drag copies it out (Shift moves), the
 //!   x removes it. Missing items are dimmed.

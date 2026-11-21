@@ -1,7 +1,7 @@
 //! The Windows context menu ("More options") is read and invoked in a separate
-//! process, `arke.exe --shell-host`.
+//! process, `gho.exe --shell-host`.
 //!
-//! Arke never loads third-party shell extensions in its own process, so a crashing or
+//! Gho never loads third-party shell extensions in its own process, so a crashing or
 //! hung extension can't take it down. Reading the menu always loads them, hence:
 //!
 //! - A standby host starts in the background and reads one menu up front, so slow
@@ -9,11 +9,11 @@
 //! - The host is asked to read as soon as the context menu opens (`win_menu.rs` runs
 //!   inside it), so the menu is usually ready by the time "More options" is reached.
 //! - A read past the timeout means the host is stuck: kill it and start a new one later.
-//!   A crash looks the same to Arke: the read just fails.
+//!   A crash looks the same to Gho: the read just fails.
 //! - An invoked item runs in the host that read it (some commands open dialogs or keep
 //!   working in the background). That host then retires: it takes no new requests and
 //!   exits once its windows have been closed for a while. A fresh standby replaces it.
-//! - A host that only read menus exits as soon as Arke closes it (Arke quitting, the installer
+//! - A host that only read menus exits as soon as Gho closes it (Gho quitting, the installer
 //!   replacing the exe): nothing of the user's is running in it.
 //! - A host is replaced after [`RECYCLE_AFTER`] menus: some Windows extensions leave a thread
 //!   behind every time they are loaded (Work Folders, `WorkfoldersShell.dll`, on a PC where it
@@ -27,7 +27,7 @@
 //! - A submenu filled only when opened (`win_menu::fill_submenu`) is filled in the host that read
 //!   its menu, answered the same way.
 //!
-//! Transport is one JSON message per line over stdin/stdout. Arke reads and writes on
+//! Transport is one JSON message per line over stdin/stdout. Gho reads and writes on
 //! dedicated threads; the UI thread never waits on the host.
 
 use std::collections::HashMap;
@@ -51,7 +51,7 @@ use windows::core::BOOL;
 use crate::shell::{ShellError, ShellMenu, ShellMenuEntry};
 use crate::win_menu_parts::MenuHandler;
 
-/// Starts arke.exe as a menu host only: no window, no tray, no settings.
+/// Starts gho.exe as a menu host only: no window, no tray, no settings.
 pub(crate) const HOST_ARG: &str = "--shell-host";
 /// A menu read longer than this counts as hung (a cold "Send to" takes about 0.7 s).
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -93,7 +93,7 @@ enum HostRequest {
         paths: Vec<PathBuf>,
         background: bool,
         handler: MenuHandler,
-        /// Arke's menu asking; older menus' extension menus are released.
+        /// Gho's menu asking; older menus' extension menus are released.
         group: u64,
     },
     /// A submenu its extension fills only when opened (answered when ready, beside a whole menu
@@ -129,7 +129,7 @@ struct HostReply {
 
 // ───────────────────────── Host side ─────────────────────────
 
-/// Entry point of `arke.exe --shell-host`. Serves requests from stdin until Arke closes it.
+/// Entry point of `gho.exe --shell-host`. Serves requests from stdin until Gho closes it.
 pub(crate) fn run() {
     serve(
         BufReader::new(std::io::stdin()),
@@ -336,7 +336,7 @@ fn serve_extension(request: HostRequest, send_reply: impl Fn(&HostReply) + Send 
         });
 }
 
-/// Reads the menu for arke.exe once so extensions load and "Send to" builds its list.
+/// Reads the menu for gho.exe once so extensions load and "Send to" builds its list.
 fn warm_up() {
     if let Ok(exe) = std::env::current_exe()
         && let Ok(menu) = crate::win_menu::query(&[exe], false)
@@ -367,7 +367,7 @@ fn has_visible_window() -> bool {
     found
 }
 
-// ───────────────────────── Arke side ─────────────────────────
+// ───────────────────────── Gho side ─────────────────────────
 
 /// Requests awaiting a reply. `None` once the host has exited, so later requests fail
 /// instead of waiting forever.
@@ -398,19 +398,19 @@ const RETIRED_LINGER: Duration = Duration::from_secs(60);
 /// When the host last failed to start (antivirus or group policy blocking child
 /// processes). Retries are suppressed for a while and [`ShellError::HostBlocked`] is reported.
 ///
-/// There is deliberately no fallback to reading in Arke's own process: that loads
-/// third-party shell extensions into Arke and has crashed it in practice.
+/// There is deliberately no fallback to reading in Gho's own process: that loads
+/// third-party shell extensions into Gho and has crashed it in practice.
 static SPAWN_FAILED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 const SPAWN_RETRY_AFTER: Duration = Duration::from_secs(30);
-/// High 32 bits of the session for menus read inside Arke's process.
+/// High 32 bits of the session for menus read inside Gho's process.
 const IN_PROCESS: u64 = 0;
 
-/// Whether menus are read in the host process. Only `ARKE_NO_SHELL_HOST` turns this off,
-/// for development and debugging; extensions then load into Arke and "More options" is
+/// Whether menus are read in the host process. Only `GHO_NO_SHELL_HOST` turns this off,
+/// for development and debugging; extensions then load into Gho and "More options" is
 /// read only when opened.
 pub(crate) fn isolated() -> bool {
     static FORCED_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !*FORCED_OFF.get_or_init(|| std::env::var_os("ARKE_NO_SHELL_HOST").is_some())
+    !*FORCED_OFF.get_or_init(|| std::env::var_os("GHO_NO_SHELL_HOST").is_some())
 }
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -419,10 +419,10 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 /// [`ShellError::HostBlocked`].
 #[derive(Debug, thiserror::Error)]
 enum SpawnError {
-    /// `ARKE_TEST_HOST_BLOCKED` is set (simulates a machine that blocks child processes).
-    #[error("{}", t!("menu.host_start_failed", error = "ARKE_TEST_HOST_BLOCKED"))]
+    /// `GHO_TEST_HOST_BLOCKED` is set (simulates a machine that blocks child processes).
+    #[error("{}", t!("menu.host_start_failed", error = "GHO_TEST_HOST_BLOCKED"))]
     TestBlocked,
-    /// Arke's own exe path is unknown.
+    /// Gho's own exe path is unknown.
     #[error("{0}")]
     Exe(#[source] std::io::Error),
     /// The child process could not be started.
@@ -437,8 +437,8 @@ enum SpawnError {
 }
 
 fn spawn_host() -> Result<Host, SpawnError> {
-    // ARKE_TEST_HOST_BLOCKED simulates a machine that blocks child processes.
-    if std::env::var_os("ARKE_TEST_HOST_BLOCKED").is_some() {
+    // GHO_TEST_HOST_BLOCKED simulates a machine that blocks child processes.
+    if std::env::var_os("GHO_TEST_HOST_BLOCKED").is_some() {
         return Err(SpawnError::TestBlocked);
     }
     let exe = std::env::current_exe().map_err(SpawnError::Exe)?;
@@ -501,11 +501,11 @@ fn spawn_host() -> Result<Host, SpawnError> {
     })
 }
 
-/// Menus a host reads before it is replaced; `ARKE_MENU_HOST_RECYCLE` overrides it in debug
+/// Menus a host reads before it is replaced; `GHO_MENU_HOST_RECYCLE` overrides it in debug
 /// builds, for testing by hand.
 fn recycle_after() -> u32 {
     #[cfg(debug_assertions)]
-    if let Some(n) = std::env::var("ARKE_MENU_HOST_RECYCLE")
+    if let Some(n) = std::env::var("GHO_MENU_HOST_RECYCLE")
         .ok()
         .and_then(|v| v.parse().ok())
     {
@@ -688,7 +688,7 @@ pub(crate) fn menu_handlers(
 }
 
 /// One extension's menu, read in the host on a thread of its own, and how long that took.
-/// `group` is Arke's menu asking. A hung extension isn't killed here: the whole menu read beside
+/// `group` is Gho's menu asking. A hung extension isn't killed here: the whole menu read beside
 /// it hangs on it too, and that one restarts the host. Call from a background thread.
 pub(crate) fn query_handler(
     paths: &[PathBuf],
@@ -768,7 +768,7 @@ pub(crate) fn invoke(
         .take_if(|h| h.generation == generation)
         .or_else(|| RETIRED.lock().take_if(|h| h.generation == generation))
         .ok_or(ShellError::MenuExpired)?;
-    // Arke owns the foreground; let the host bring any dialog the command opens to the front.
+    // Gho owns the foreground; let the host bring any dialog the command opens to the front.
     // SAFETY: plain Win32 call taking the host's PID.
     let _ = unsafe { AllowSetForegroundWindow(host.child.id()) };
     let wait = submit(&host, |id| HostRequest::Invoke {
@@ -891,7 +891,7 @@ mod tests {
         match &second.result {
             Ok(Reply::Menu(menu)) => {
                 assert!(count(&menu.entries) > 3, "{menu:?}");
-                // Built-in items carry canonical verbs, which Arke uses to drop duplicates.
+                // Built-in items carry canonical verbs, which Gho uses to drop duplicates.
                 assert!(
                     menu.entries.iter().any(|e| matches!(
                         e,
@@ -957,7 +957,7 @@ mod tests {
         host.join().unwrap();
     }
 
-    /// A host that only read menus doesn't linger once Arke closes it, so quitting Arke (or the
+    /// A host that only read menus doesn't linger once Gho closes it, so quitting Gho (or the
     /// installer replacing the exe) isn't held up by it.
     #[test]
     fn a_host_without_commands_exits_when_closed() {

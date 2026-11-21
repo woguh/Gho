@@ -1197,7 +1197,7 @@ mod tests {
         use crate::office::fixtures as office;
         use crate::pdf_text::fixtures::pdf;
         use std::fmt::Write as _;
-        let root = std::env::temp_dir().join(format!("arke-content-bench-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gho-content-bench-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let words = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";

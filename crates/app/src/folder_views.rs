@@ -1,7 +1,7 @@
 //! Per-folder view memory, like Windows File Explorer: the view mode, icon size and sort the user
 //! picked in a folder come back whenever that folder is opened again, in any tab and after a restart.
 //!
-//! Stored in its own file, `%APPDATA%\Arke\folder_views.json`, next to `settings.json` rather than
+//! Stored in its own file, `%APPDATA%\Gho\folder_views.json`, next to `settings.json` rather than
 //! inside it:
 //! - it can hold up to [`MAX_FOLDERS`] entries; inside `settings.json` they would bury the settings a
 //!   person might want to read or edit by hand;
@@ -116,7 +116,7 @@ struct StoredFolder {
     sort_by: SortBy,
     #[serde(default)]
     descending: bool,
-    /// Secondary and tertiary sort keys; left out when there are none. Older Arke ignores it.
+    /// Secondary and tertiary sort keys; left out when there are none. Older Gho ignores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     then_by: Vec<StoredKey>,
 }
@@ -162,7 +162,7 @@ fn then_keys(primary: SortColumn, stored: &[StoredKey]) -> [Option<SortKey>; MAX
     out
 }
 
-/// An unknown icon size (edited by hand, or from a newer Arke) falls back to the default rather
+/// An unknown icon size (edited by hand, or from a newer Gho) falls back to the default rather
 /// than dropping the folder.
 fn lenient_icon_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IconSize, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
@@ -323,7 +323,7 @@ impl FolderViews {
     }
 }
 
-/// Parse the file. Entries that can't be read (an unknown view mode from a newer Arke, a mangled
+/// Parse the file. Entries that can't be read (an unknown view mode from a newer Gho, a mangled
 /// hand edit) are skipped one by one instead of losing every folder.
 fn parse(bytes: &[u8], path: &Path) -> Result<Vec<StoredFolder>, FolderViewsError> {
     // Notepad and PowerShell add a byte order mark when saving UTF-8; serde_json rejects it
@@ -374,7 +374,7 @@ fn save(path: &Path, file: &StoredFile) -> Result<(), FolderViewsError> {
     std::fs::rename(&tmp, path).map_err(write_err)
 }
 
-/// `%APPDATA%\Arke\folder_views.json`, next to the settings (string work only).
+/// `%APPDATA%\Gho\folder_views.json`, next to the settings (string work only).
 pub(crate) fn default_path() -> Option<PathBuf> {
     crate::settings::default_path().map(|p| p.with_file_name("folder_views.json"))
 }
@@ -628,7 +628,7 @@ mod tests {
     /// the same order (so eviction after a restart still drops the right folder).
     #[test]
     fn file_round_trip_keeps_order_and_paths() {
-        let dir = std::env::temp_dir().join(format!("arke-folder-views-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-folder-views-{}", std::process::id()));
         let path = dir.join("folder_views.json");
         let mut views = FolderViews::default();
         views.insert(Path::new(r"C:\Old"), icons());

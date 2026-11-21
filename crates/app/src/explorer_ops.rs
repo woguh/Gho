@@ -391,7 +391,7 @@ impl JobEnv {
             let refused = std::io::Error::other(t!("error.share_list").into_owned());
             return (Err(refused.into()), None, false);
         }
-        // Servers (SFTP, WebDAV) are Arke's own: TeraCopy and verify-after-copy only see local
+        // Servers (SFTP, WebDAV) are Gho's own: TeraCopy and verify-after-copy only see local
         // and network-share paths.
         let remote = op_paths(op).iter().any(|p| arke_core::remote::is_remote(p));
         if let Some(exe) = &self.teracopy
@@ -400,7 +400,7 @@ impl JobEnv {
         {
             match crate::teracopy::hand_off(exe, op) {
                 Ok(()) => return (Ok(OpOutcome::Done), None, true),
-                Err(err) => log::warn!("TeraCopy did not start, copying in Arke: {err}"),
+                Err(err) => log::warn!("TeraCopy did not start, copying in Gho: {err}"),
             }
         }
         let _turn = if op.listed() {
@@ -434,6 +434,29 @@ impl JobEnv {
             self.shell.undo_tracked(undo, self.owner, progress)
         }))
         .unwrap_or_else(|_| Err(job_crashed()))
+    }
+}
+
+/// Writes virtual files to a folder of Gho's own, then moves them into `dest`: what a drop and
+/// a paste of virtual files (#206, #221) share. Background thread with COM.
+fn stage_and_move_virtual(
+    drop: crate::win_virtual_drop::VirtualDrop,
+    dest: PathBuf,
+    env: &JobEnv,
+    progress: &Arc<OpProgress>,
+    follow: &mut OpFollowUp,
+) -> Result<OpOutcome, ShellError> {
+    match super::new_drop_folder() {
+        Err(e) => Err(e.into()),
+        Ok(stage) => {
+            let result = move_virtual_drop(drop, &stage, dest, env, progress, follow);
+            // What the move left (skipped in a conflict, or cancelled) goes too, unless
+            // TeraCopy still has to move it.
+            if !follow.handed_off {
+                let _ = std::fs::remove_dir_all(&stage);
+            }
+            result
+        }
     }
 }
 
@@ -798,7 +821,22 @@ impl Explorer {
             let mut verb = "op.paste";
             let result = match shell.clipboard_files() {
                 Err(e) => Err(e),
-                Ok(None) => Err(crate::shell::ShellError::ClipboardEmpty),
+                // No files on disk: it may still hold virtual ones (a Remote Desktop copy, an
+                // Outlook attachment), which are saved here like a drop (#221).
+                Ok(None) => {
+                    // The clipboard's data object may be a proxy to the program that copied
+                    // the files, so OLE stays up on this thread until they are written.
+                    let _ole = crate::win_virtual_drop::ComThread::ole();
+                    match shell.clipboard_virtual_files() {
+                        Err(e) => Err(e),
+                        Ok(None) => Err(crate::shell::ShellError::ClipboardEmpty),
+                        Ok(Some(drop)) => {
+                            verb = "op.copy";
+                            follow.subject = drop.subject();
+                            stage_and_move_virtual(drop, dest, &env, &progress, &mut follow)
+                        }
+                    }
+                }
                 // Cut and pasted back into the same folder: nothing to do.
                 Ok(Some((files, _)))
                     if files.cut && files.paths.iter().all(|p| p.parent() == Some(&*dest)) =>
@@ -943,7 +981,7 @@ impl Explorer {
     }
 
     /// Virtual files dropped into `dest` (see `win_virtual_drop.rs`): written to a folder of
-    /// Arke's own on a background thread, then moved into `dest` like any drop, so conflicts
+    /// Gho's own on a background thread, then moved into `dest` like any drop, so conflicts
     /// ask the same question. Listed in the progress center as a copy, and undone like one.
     pub(crate) fn drop_virtual_files(
         &mut self,
@@ -962,19 +1000,7 @@ impl Explorer {
                 touched: Some(dest.clone()),
                 ..OpFollowUp::default()
             };
-            let result = match super::new_drop_folder() {
-                Err(e) => Err(e.into()),
-                Ok(stage) => {
-                    let result =
-                        move_virtual_drop(drop, &stage, dest, &env, &progress, &mut follow);
-                    // What the move left (skipped in a conflict, or cancelled) goes too, unless
-                    // TeraCopy still has to move it.
-                    if !follow.handed_off {
-                        let _ = std::fs::remove_dir_all(&stage);
-                    }
-                    result
-                }
-            };
+            let result = stage_and_move_virtual(drop, dest, &env, &progress, &mut follow);
             let _ = tx.send(AppEvent::OpFinished {
                 verb: "op.copy",
                 result,
@@ -1650,7 +1676,7 @@ impl Explorer {
 
     // ───────────────────────── Execution and results ─────────────────────────
 
-    /// Starts tracking an operation's progress (drawn by Arke instead of the Windows progress
+    /// Starts tracking an operation's progress (drawn by Gho instead of the Windows progress
     /// dialog).
     /// The background thread writes counts into the returned handle. `listed` adds it to the
     /// progress

@@ -29,9 +29,9 @@ remote.host_unknown:
   zh-TW: "第一次連線到這台伺服器，請確認它的金鑰指紋是 %{fingerprint}"
   zh-CN: "第一次连接到此服务器，请确认它的密钥指纹是 %{fingerprint}"
 remote.host_changed:
-  en: "The key of %{host} has changed. Someone may be intercepting the connection; Arke did not connect"
-  zh-TW: "%{host} 的金鑰變了，可能有人在攔截連線，Arke 沒有連線"
-  zh-CN: "%{host} 的密钥变了，可能有人在拦截连接，Arke 没有连接"
+  en: "The key of %{host} has changed. Someone may be intercepting the connection; Gho did not connect"
+  zh-TW: "%{host} 的金鑰變了，可能有人在攔截連線，Gho 沒有連線"
+  zh-CN: "%{host} 的密钥变了，可能有人在拦截连接，Gho 没有连接"
 remote.insecure:
   en: "Sign-in over plain http would send the password unencrypted; use https"
   zh-TW: "透過 http 登入會以明文傳送密碼，請改用 https"

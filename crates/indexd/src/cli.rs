@@ -1,6 +1,6 @@
-//! Command line for the background service: `arke-indexd.exe <command>`, or
-//! `arke.exe --indexd <command>` in the single-exe build. Reads the NTFS USN journal and hands
-//! changes to Arke as paths. Installing it is opt-in.
+//! Command line for the background service: `gho-indexd.exe <command>`, or
+//! `gho.exe --indexd <command>` in the single-exe build. Reads the NTFS USN journal and hands
+//! changes to Gho as paths. Installing it is opt-in.
 //!
 //! ```text
 //! arke-indexd install --user <SID>   install, or add a user (admin)
@@ -40,7 +40,7 @@ fn values<'a>(args: &'a [String], name: &str) -> Vec<&'a str> {
 }
 
 /// Arguments placed before the command in the service command line for the single-exe build
-/// (`arke.exe --indexd run ...`).
+/// (`gho.exe --indexd run ...`).
 static PREFIX: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 pub(crate) fn prefix() -> Option<&'static str> {
@@ -48,7 +48,7 @@ pub(crate) fn prefix() -> Option<&'static str> {
 }
 
 /// Runs one command. `prefix` is `--indexd` for the single exe (written into the service command
-/// line on install), `None` for the standalone `arke-indexd.exe`.
+/// line on install), `None` for the standalone `gho-indexd.exe`.
 pub fn run(args: Vec<String>, prefix: Option<&'static str>) -> ExitCode {
     if let Some(prefix) = prefix {
         let _ = PREFIX.set(prefix);
@@ -120,7 +120,7 @@ pub fn run(args: Vec<String>, prefix: Option<&'static str>) -> ExitCode {
     }
 }
 
-/// Reads the MFT once, builds the listing with Arke's rules and prints stats only (writes nothing).
+/// Reads the MFT once, builds the listing with Gho's rules and prints stats only (writes nothing).
 fn mft_probe(args: &[String]) -> ExitCode {
     let root = PathBuf::from(args.get(1).map_or(r"C:\", String::as_str));
     let started = Instant::now();

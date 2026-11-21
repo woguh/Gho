@@ -668,30 +668,22 @@ settings.theme_gray:
   en: Dark gray
   zh-TW: 深灰
   zh-CN: 深灰
-settings.material:
-  en: "Background material"
-  zh-TW: "背景材質"
-  zh-CN: "背景材质"
-settings.material_desc:
-  en: "Transparency of the sidebar and top bar"
-  zh-TW: "側邊欄與頂列的透明效果"
-  zh-CN: "侧边栏和顶栏的透明效果"
-material.mica:
-  en: Mica
-  zh-TW: Mica
-  zh-CN: Mica
-material.mica_alt:
-  en: Mica Alt
-  zh-TW: Mica Alt
-  zh-CN: Mica Alt
-material.solid:
-  en: Solid
-  zh-TW: 實色
-  zh-CN: 纯色
+settings.window_transparency:
+  en: "Background transparency"
+  zh-TW: "背景透明度"
+  zh-CN: "背景透明度"
+settings.window_transparency_desc:
+  en: "Only the outer frame, sidebar, and top bar"
+  zh-TW: "僅影響外框、側邊欄和頂部列"
+  zh-CN: "仅影响外框、侧栏和顶栏"
+settings.scale_toast:
+  en: "Interface scale %{scale}%"
+  zh-TW: "介面縮放 %{scale}%"
+  zh-CN: "界面缩放 %{scale}%"
 accent.arke:
-  en: Arke orange
-  zh-TW: Arke 橘
-  zh-CN: Arke 橙
+  en: Gho orange
+  zh-TW: Gho 橘
+  zh-CN: Gho 橙
 accent.blue:
   en: Blue
   zh-TW: "藍色"
@@ -733,13 +725,45 @@ settings.font:
   zh-TW: 字體
   zh-CN: 字体
 settings.font_sample:
-  en: "Arke File Explorer Aa 123"
-  zh-TW: "Arke 檔案總管 Aa 123"
-  zh-CN: "Arke 文件管理器 Aa 123"
+  en: "Gho File Explorer Aa 123"
+  zh-TW: "Gho 檔案總管 Aa 123"
+  zh-CN: "Gho 文件管理器 Aa 123"
+settings.font_search:
+  en: Search fonts
+  zh-TW: 搜尋字體
+  zh-CN: 搜索字体
+settings.show_network_sidebar:
+  en: Show Network in sidebar
+  zh-TW: 在側邊欄顯示網路
+  zh-CN: 在侧边栏显示网络
+settings.font_add:
+  en: "+ Add Font"
+  zh-TW: "+ 新增字體"
+  zh-CN: "+ 添加字体"
+settings.font_saved:
+  en: Back to saved fonts
+  zh-TW: 返回已儲存字體
+  zh-CN: 返回已保存字体
+settings.font_no_results:
+  en: No matching fonts
+  zh-TW: 找不到符合的字體
+  zh-CN: 找不到匹配的字体
+settings.selection_summary:
+  en: Selection count and size
+  zh-TW: 選取項目數量與大小
+  zh-CN: 所选项目数量和大小
+settings.selection_top:
+  en: Top right
+  zh-TW: 右上角
+  zh-CN: 右上角
+settings.selection_bottom:
+  en: Bottom right
+  zh-TW: 右下角
+  zh-CN: 右下角
 settings.font_default:
-  en: Default
-  zh-TW: 預設
-  zh-CN: 默认
+  en: "%{font} (default)"
+  zh-TW: "%{font}（預設）"
+  zh-CN: "%{font}（默认）"
 settings.background:
   en: Background image
   zh-TW: 背景圖片
@@ -785,17 +809,17 @@ settings.background_preview:
   zh-TW: "左邊是預覽：檔案清單疊在這個不透明度的圖片上"
   zh-CN: "左边是预览：文件列表叠在这个不透明度的图片上"
 settings.background_hint:
-  en: "You can also right-click an image › Set as Arke background"
-  zh-TW: "也可以在圖片上按右鍵 →「設為 Arke 背景」"
-  zh-CN: "也可以右键单击图片 →“设为 Arke 背景”"
+  en: "You can also right-click an image › Set as Gho background"
+  zh-TW: "也可以在圖片上按右鍵 →「設為 Gho 背景」"
+  zh-CN: "也可以右键单击图片 →“设为 Gho 背景”"
 menu.set_background:
-  en: Set as Arke background
-  zh-TW: "設為 Arke 背景"
-  zh-CN: 设为 Arke 背景
+  en: Set as Gho background
+  zh-TW: "設為 Gho 背景"
+  zh-CN: 设为 Gho 背景
 menu.import_settings:
-  en: Import as Arke settings
-  zh-TW: 匯入 Arke 設定
-  zh-CN: 导入 Arke 设置
+  en: Import as Gho settings
+  zh-TW: 匯入 Gho 設定
+  zh-CN: 导入 Gho 设置
 settings.checkboxes:
   en: Item check boxes
   zh-TW: 顯示核取方塊
@@ -1005,9 +1029,9 @@ menupref.more_note:
   zh-TW: "Windows 原本的右鍵選單"
   zh-CN: "Windows 原来的右键菜单"
 report.title:
-  en: Report a problem
-  zh-TW: 回報問題
-  zh-CN: 反馈问题
+  en: Diagnostics
+  zh-TW: 診斷
+  zh-CN: 诊断
 report.desc:
   en: "Includes the version and recent log"
   zh-TW: "附上版本與最近的記錄"
@@ -1016,10 +1040,6 @@ report.what:
   en: "Exactly this is copied or saved. Your account name, profile folder and server names are replaced; save it as a file to edit it before sending."
   zh-TW: "複製或儲存的就是下面這些內容。帳戶名稱、個人資料夾和伺服器名稱都已替換；想先修改的話可以存成檔案再編輯。"
   zh-CN: "复制或保存的就是下面这些内容。账户名、个人文件夹和服务器名称都已替换；想先修改的话可以保存为文件再编辑。"
-report.github:
-  en: Open an issue on GitHub
-  zh-TW: 在 GitHub 回報
-  zh-CN: 在 GitHub 上反馈
 report.copy:
   en: Copy report
   zh-TW: 複製回報內容
@@ -1033,17 +1053,17 @@ report.open_log:
   zh-TW: 顯示記錄檔
   zh-CN: 显示日志文件
 report.copied:
-  en: "Copied. Paste it into the GitHub issue."
-  zh-TW: "已複製，請貼到 GitHub 的回報欄位"
-  zh-CN: "已复制，请粘贴到 GitHub Issue 中"
+  en: "Copied to clipboard."
+  zh-TW: "已複製到剪貼簿。"
+  zh-CN: "已复制到剪贴板。"
 report.saved:
   en: "Saved: %{path}"
   zh-TW: 已存成：%{path}
   zh-CN: 已保存：%{path}
 report.file_stem:
-  en: Arke problem report
-  zh-TW: Arke 問題回報
-  zh-CN: Arke 问题反馈
+  en: Gho problem report
+  zh-TW: Gho 問題回報
+  zh-CN: Gho 问题反馈
 report.environment:
   en: Environment
   zh-TW: 環境
@@ -1053,9 +1073,9 @@ report.settings:
   zh-TW: 設定
   zh-CN: 设置
 report.shell:
-  en: "Open folders in Arke and Win+E"
-  zh-TW: "用 Arke 開啟資料夾與 Win+E"
-  zh-CN: "用 Arke 打开文件夹与 Win+E"
+  en: "Open folders in Gho and Win+E"
+  zh-TW: "用 Gho 開啟資料夾與 Win+E"
+  zh-CN: "用 Gho 打开文件夹与 Win+E"
 report.log:
   en: Recent log
   zh-TW: 最近的記錄
@@ -1064,10 +1084,6 @@ report.no_log:
   en: (no log file; dev builds log to the console)
   zh-TW: （沒有記錄檔；開發版的記錄在主控台）
   zh-CN: （没有日志文件；开发版的日志输出到控制台）
-report.default_title:
-  en: "Problem: "
-  zh-TW: 問題：
-  zh-CN: 问题：
 update.title:
   en: Updates
   zh-TW: 更新
@@ -1077,9 +1093,9 @@ update.desc_short:
   zh-TW: "更新頻道、自動檢查與安裝新版本"
   zh-CN: "更新渠道、自动检查与安装新版本"
 update.desc:
-  en: "Current version: Arke %{version}"
-  zh-TW: "目前版本：Arke %{version}"
-  zh-CN: "当前版本：Arke %{version}"
+  en: "Current version: Gho %{version}"
+  zh-TW: "目前版本：Gho %{version}"
+  zh-CN: "当前版本：Gho %{version}"
 update.channel:
   en: Channel
   zh-TW: "更新通道"
@@ -1093,9 +1109,9 @@ update.auto:
   zh-TW: 自動更新
   zh-CN: 自动更新
 update.auto_desc:
-  en: "Checks once a day and downloads in the background; installs the next time Arke restarts"
-  zh-TW: "一天檢查一次並在背景下載，下次 Arke 重新啟動時安裝"
-  zh-CN: "每天检查一次并在后台下载，下次 Arke 重启时安装"
+  en: "Checks once a day and downloads in the background; installs the next time Gho restarts"
+  zh-TW: "一天檢查一次並在背景下載，下次 Gho 重新啟動時安裝"
+  zh-CN: "每天检查一次并在后台下载，下次 Gho 重启时安装"
 update.check:
   en: Check now
   zh-TW: "立即檢查"
@@ -1113,9 +1129,9 @@ update.up_to_date:
   zh-TW: 已經是最新版
   zh-CN: 已是最新版本
 update.available:
-  en: "Arke %{version} is available"
-  zh-TW: 有新版：Arke %{version}
-  zh-CN: 有新版本：Arke %{version}
+  en: "Gho %{version} is available"
+  zh-TW: 有新版：Gho %{version}
+  zh-CN: 有新版本：Gho %{version}
 update.notes:
   en: What's new
   zh-TW: "查看更新內容"
@@ -1133,9 +1149,9 @@ update.downloading_short:
   zh-TW: 下載中…
   zh-CN: 正在下载…
 update.ready:
-  en: "%{version} downloaded; restart Arke to update"
-  zh-TW: "%{version} 已下載，重新啟動 Arke 後套用"
-  zh-CN: "%{version} 已下载，重启 Arke 后生效"
+  en: "%{version} downloaded; restart Gho to update"
+  zh-TW: "%{version} 已下載，重新啟動 Gho 後套用"
+  zh-CN: "%{version} 已下载，重启 Gho 后生效"
 update.ready_short:
   en: Restart to update
   zh-TW: "重新啟動以更新"
@@ -1153,21 +1169,21 @@ update.failed:
   zh-TW: 無法更新：%{error}
   zh-CN: 无法更新：%{error}
 update.rolled_back:
-  en: "the new version couldn't start (antivirus software may have blocked it), so Arke stays on this version. Allow arke.exe in your antivirus and update again. (%{error})"
-  zh-TW: 新版本無法啟動（可能被防毒軟體擋下），Arke 維持在目前版本。請在防毒軟體中允許 arke.exe 後再更新一次。（%{error}）
-  zh-CN: 新版本无法启动（可能被杀毒软件拦截），Arke 保持在当前版本。请在杀毒软件中允许 arke.exe 后再更新一次。（%{error}）
+  en: "the new version couldn't start (antivirus software may have blocked it), so Gho stays on this version. Allow gho.exe in your antivirus and update again. (%{error})"
+  zh-TW: 新版本無法啟動（可能被防毒軟體擋下），Gho 維持在目前版本。請在防毒軟體中允許 gho.exe 後再更新一次。（%{error}）
+  zh-CN: 新版本无法启动（可能被杀毒软件拦截），Gho 保持在当前版本。请在杀毒软件中允许 gho.exe 后再更新一次。（%{error}）
 update.setup_canceled:
-  en: "the installer stopped before installing (for example, the Windows approval prompt was declined), so Arke stays on this version. Update again to retry."
-  zh-TW: 安裝程式在安裝前就結束了（例如在 Windows 的權限確認視窗按了「否」），Arke 維持在目前版本。再更新一次即可重試。
-  zh-CN: 安装程序在安装前就退出了（例如在 Windows 的权限确认窗口点了“否”），Arke 保持在当前版本。再更新一次即可重试。
+  en: "the installer stopped before installing (for example, the Windows approval prompt was declined), so Gho stays on this version. Update again to retry."
+  zh-TW: 安裝程式在安裝前就結束了（例如在 Windows 的權限確認視窗按了「否」），Gho 維持在目前版本。再更新一次即可重試。
+  zh-CN: 安装程序在安装前就退出了（例如在 Windows 的权限确认窗口点了“否”），Gho 保持在当前版本。再更新一次即可重试。
 update.canceled_short:
   en: Not updated
   zh-TW: 未更新
   zh-CN: 未更新
 update.canceled:
-  en: "%{version} wasn't installed: the installer stopped before installing (for example, the Windows approval prompt was declined). Arke stays on this version."
-  zh-TW: 沒有安裝 %{version}：安裝程式在安裝前就結束了（例如在 Windows 的權限確認視窗按了「否」）。Arke 維持在目前版本。
-  zh-CN: 没有安装 %{version}：安装程序在安装前就退出了（例如在 Windows 的权限确认窗口点了“否”）。Arke 保持在当前版本。
+  en: "%{version} wasn't installed: the installer stopped before installing (for example, the Windows approval prompt was declined). Gho stays on this version."
+  zh-TW: 沒有安裝 %{version}：安裝程式在安裝前就結束了（例如在 Windows 的權限確認視窗按了「否」）。Gho 維持在目前版本。
+  zh-CN: 没有安装 %{version}：安装程序在安装前就退出了（例如在 Windows 的权限确认窗口点了“否”）。Gho 保持在当前版本。
 update.retry:
   en: Try again
   zh-TW: 再試一次
@@ -1189,17 +1205,17 @@ update.bad_hash:
   zh-TW: "下載的檔案與檢查碼不符"
   zh-CN: 下载的文件与校验和不符
 update.cannot_replace:
-  en: "couldn't replace arke.exe (%{error}); download it from the release page instead"
-  zh-TW: "無法取代 arke.exe（%{error}）；請從發行頁面手動下載"
-  zh-CN: 无法替换 arke.exe（%{error}）；请从发布页面手动下载
+  en: "couldn't replace gho.exe (%{error}); download it from the release page instead"
+  zh-TW: "無法取代 gho.exe（%{error}）；請從發行頁面手動下載"
+  zh-CN: 无法替换 gho.exe（%{error}）；请从发布页面手动下载
 update.badge:
   en: Update
   zh-TW: 有更新
   zh-CN: 有更新
 update.notice_body:
-  en: "Nothing changes until you choose to update; the new version starts when Arke restarts"
-  zh-TW: "按下更新之前不會有任何變動；Arke 重新啟動後才會換成新版本"
-  zh-CN: "点击更新之前不会有任何变化；Arke 重启后才会换成新版本"
+  en: "Nothing changes until you choose to update; the new version starts when Gho restarts"
+  zh-TW: "按下更新之前不會有任何變動；Gho 重新啟動後才會換成新版本"
+  zh-CN: "点击更新之前不会有任何变化；Gho 重启后才会换成新版本"
 whats_new.title:
   en: "What's new"
   zh-TW: "新功能"
@@ -1217,13 +1233,13 @@ whats_new.auto:
   zh-TW: "更新後顯示新功能"
   zh-CN: "更新后显示新功能"
 whats_new.auto_desc:
-  en: "Opens a tab once, the first time Arke runs after an update"
+  en: "Opens a tab once, the first time Gho runs after an update"
   zh-TW: "更新後第一次啟動時開一個分頁，只開一次"
   zh-CN: "更新后第一次启动时打开一个标签页，只打开一次"
 whats_new.updated:
-  en: "Arke is now %{version}"
-  zh-TW: "Arke 已更新到 %{version}"
-  zh-CN: "Arke 已更新到 %{version}"
+  en: "Gho is now %{version}"
+  zh-TW: "Gho 已更新到 %{version}"
+  zh-CN: "Gho 已更新到 %{version}"
 whats_new.since:
   en: "What changed since %{version}"
   zh-TW: "自 %{version} 以來的改動"
@@ -1297,37 +1313,37 @@ backup.import_title:
   zh-TW: 匯入
   zh-CN: 导入
 backup.import_desc:
-  en: "Browse for a .json file or paste its path and press Enter. You can also right-click the file › Import as Arke settings"
-  zh-TW: "瀏覽選擇 .json 檔，或貼上路徑後按 Enter；也可以在檔案上按右鍵 →「匯入 Arke 設定」"
-  zh-CN: "浏览选择 .json 文件，或粘贴路径后按 Enter；也可以右键单击该文件 →“导入 Arke 设置”"
+  en: "Browse for a .json file or paste its path and press Enter. You can also right-click the file › Import as Gho settings"
+  zh-TW: "瀏覽選擇 .json 檔，或貼上路徑後按 Enter；也可以在檔案上按右鍵 →「匯入 Gho 設定」"
+  zh-CN: "浏览选择 .json 文件，或粘贴路径后按 Enter；也可以右键单击该文件 →“导入 Gho 设置”"
 backup.pick_title:
-  en: Choose an Arke settings file
-  zh-TW: 選擇 Arke 設定檔
-  zh-CN: 选择 Arke 设置文件
+  en: Choose an Gho settings file
+  zh-TW: 選擇 Gho 設定檔
+  zh-CN: 选择 Gho 设置文件
 backup.filter:
-  en: Arke settings (JSON)
-  zh-TW: Arke 設定（JSON）
-  zh-CN: Arke 设置（JSON）
+  en: Gho settings (JSON)
+  zh-TW: Gho 設定（JSON）
+  zh-CN: Gho 设置（JSON）
 backup.import_placeholder:
   en: Path to the .json file
   zh-TW: .json 檔的路徑
   zh-CN: .json 文件的路径
 backup.file_stem:
-  en: Arke settings
-  zh-TW: Arke 設定
-  zh-CN: Arke 设置
+  en: Gho settings
+  zh-TW: Gho 設定
+  zh-CN: Gho 设置
 backup.file_stem_dated:
-  en: Arke settings %{date}
-  zh-TW: Arke 設定 %{date}
-  zh-CN: Arke 设置 %{date}
+  en: Gho settings %{date}
+  zh-TW: Gho 設定 %{date}
+  zh-CN: Gho 设置 %{date}
 backup.exported:
   en: "Exported: %{path}"
   zh-TW: 已匯出：%{path}
   zh-CN: 已导出：%{path}
 backup.reveal:
-  en: Show in Arke
-  zh-TW: 在 Arke 裡顯示
-  zh-CN: 在 Arke 中显示
+  en: Show in Gho
+  zh-TW: 在 Gho 裡顯示
+  zh-CN: 在 Gho 中显示
 backup.imported:
   en: Imported settings from “%{name}”
   zh-TW: 已從「%{name}」匯入設定
@@ -1361,17 +1377,21 @@ backup.not_json:
   zh-TW: 這不是 JSON 檔
   zh-CN: 这不是 JSON 文件
 backup.not_arke:
-  en: this isn't an Arke settings backup
-  zh-TW: 這不是 Arke 的設定備份
-  zh-CN: 这不是 Arke 的设置备份
+  en: this isn't an Gho settings backup
+  zh-TW: 這不是 Gho 的設定備份
+  zh-CN: 这不是 Gho 的设置备份
 backup.broken:
   en: "the backup is damaged (%{error})"
   zh-TW: 備份的內容有問題（%{error}）
   zh-CN: 备份内容有问题（%{error}）
-settings.density:
-  en: Density and scale
-  zh-TW: 密度與縮放
-  zh-CN: 密度与缩放
+settings.ui_scale:
+  en: Interface scale
+  zh-TW: 介面縮放
+  zh-CN: 界面缩放
+settings.list_density:
+  en: List density
+  zh-TW: 清單密度
+  zh-CN: 列表密度
 settings.tabs:
   en: "Tab position"
   zh-TW: 分頁位置
@@ -1449,13 +1469,13 @@ settings.space_quicklook:
   zh-TW: 空白鍵開啟 QuickLook
   zh-CN: 空格键打开 QuickLook
 settings.space_quicklook_tip:
-  en: "Space opens QuickLook (found at %{path}) instead of Arke's quick look"
-  zh-TW: "空白鍵改用 QuickLook（位於 %{path}）預覽，而不是 Arke 的快速預覽"
-  zh-CN: "空格键改用 QuickLook（位于 %{path}）预览，而不是 Arke 的快速预览"
+  en: "Space opens QuickLook (found at %{path}) instead of Gho's quick look"
+  zh-TW: "空白鍵改用 QuickLook（位於 %{path}）預覽，而不是 Gho 的快速預覽"
+  zh-CN: "空格键改用 QuickLook（位于 %{path}）预览，而不是 Gho 的快速预览"
 settings.space_quicklook_tip_running:
-  en: "Space opens the running QuickLook instead of Arke's quick look"
-  zh-TW: "空白鍵改用執行中的 QuickLook 預覽，而不是 Arke 的快速預覽"
-  zh-CN: "空格键改用正在运行的 QuickLook 预览，而不是 Arke 的快速预览"
+  en: "Space opens the running QuickLook instead of Gho's quick look"
+  zh-TW: "空白鍵改用執行中的 QuickLook 預覽，而不是 Gho 的快速預覽"
+  zh-CN: "空格键改用正在运行的 QuickLook 预览，而不是 Gho 的快速预览"
 settings.startup:
   en: Startup
   zh-TW: 啟動
@@ -1621,17 +1641,17 @@ settings.columns_desc:
   zh-TW: "名稱一定會顯示，拖曳欄位標題可調整順序"
   zh-CN: "名称始终显示，拖动列标题可调整顺序"
 settings.dates:
-  en: "Date format"
-  zh-TW: "日期格式"
-  zh-CN: "日期格式"
+  en: "Creation date format"
+  zh-TW: "建立日期格式"
+  zh-CN: "创建日期格式"
 settings.dates_short:
-  en: "Short (Today 07:49)"
-  zh-TW: "簡短（今天 07:49）"
-  zh-CN: "简短（今天 07:49）"
+  en: "Date only (11/20/2026)"
+  zh-TW: "僅日期（11/20/2026）"
+  zh-CN: "仅日期（11/20/2026）"
 settings.dates_full:
-  en: "Full (2026/11/11 07:49)"
-  zh-TW: "完整（2026/11/11 07:49）"
-  zh-CN: "完整（2026/11/11 07:49）"
+  en: "Date and time (11/20/2026 8:30pm)"
+  zh-TW: "日期與時間（11/20/2026 8:30pm）"
+  zh-CN: "日期和时间（11/20/2026 8:30pm）"
 settings.size_units:
   en: "File size units"
   zh-TW: "檔案大小單位"
@@ -1665,25 +1685,25 @@ settings.keep_running_desc:
   zh-TW: "下次開啟更快"
   zh-CN: "下次打开更快"
 settings.takeover:
-  en: "Open folders in Arke"
-  zh-TW: "用 Arke 開啟資料夾"
-  zh-CN: "用 Arke 打开文件夹"
+  en: "Open folders in Gho"
+  zh-TW: "用 Gho 開啟資料夾"
+  zh-CN: "用 Gho 打开文件夹"
 settings.takeover_desc:
-  en: "Registers Arke as the folder handler for this Windows account, so \"Show in folder\" in other apps opens Arke too. Turn it off to undo it"
-  zh-TW: "將 Arke 登錄為這個 Windows 帳戶的資料夾開啟程式，其他程式的「在資料夾中顯示」也會開 Arke，關閉即還原"
-  zh-CN: "将 Arke 注册为这个 Windows 账户的文件夹打开程序，其他程序的“在文件夹中显示”也会打开 Arke，关闭即还原"
+  en: "Registers Gho as the folder handler for this Windows account, so \"Show in folder\" in other apps opens Gho too. Turn it off to undo it"
+  zh-TW: "將 Gho 登錄為這個 Windows 帳戶的資料夾開啟程式，其他程式的「在資料夾中顯示」也會開 Gho，關閉即還原"
+  zh-CN: "将 Gho 注册为这个 Windows 账户的文件夹打开程序，其他程序的“在文件夹中显示”也会打开 Gho，关闭即还原"
 settings.single_window:
   en: "Single window"
   zh-TW: "單一視窗"
   zh-CN: "单一窗口"
 settings.single_window_desc:
-  en: "Folders from other apps, Win+E and starting Arke again add a tab to the window you used last. Off: each gets a new window"
-  zh-TW: "從其他程式開啟的資料夾、Win+E 和再次啟動 Arke 都加成最近使用視窗的分頁。關閉則每次都開新視窗"
-  zh-CN: "从其他程序打开的文件夹、Win+E 和再次启动 Arke 都加为最近使用窗口的标签页。关闭则每次都开新窗口"
+  en: "Folders from other apps, Win+E and starting Gho again add a tab to the window you used last. Off: each gets a new window"
+  zh-TW: "從其他程式開啟的資料夾、Win+E 和再次啟動 Gho 都加成最近使用視窗的分頁。關閉則每次都開新視窗"
+  zh-CN: "从其他程序打开的文件夹、Win+E 和再次启动 Gho 都加为最近使用窗口的标签页。关闭则每次都开新窗口"
 settings.win_e:
-  en: "Win+E and the File Explorer icon open Arke too"
-  zh-TW: "Win+E 和檔案總管圖示也開 Arke"
-  zh-CN: "Win+E 和文件资源管理器图标也打开 Arke"
+  en: "Win+E and the File Explorer icon open Gho too"
+  zh-TW: "Win+E 和檔案總管圖示也開 Gho"
+  zh-CN: "Win+E 和文件资源管理器图标也打开 Gho"
 settings.win_e_desc:
   en: "Off: File Explorer you start yourself stays File Explorer"
   zh-TW: "關閉時，自己開的檔案總管仍是檔案總管"
@@ -1821,13 +1841,17 @@ settings.version_line:
   zh-TW: "版本 %{version}"
   zh-CN: "版本 %{version}"
 settings.about_legal:
-  en: "Arke is free software under the AGPL-3.0 and comes with no warranty."
-  zh-TW: "Arke 是採用 AGPL-3.0 授權的自由軟體，不提供任何擔保。"
-  zh-CN: "Arke 是采用 AGPL-3.0 许可证的自由软件，不提供任何担保。"
+  en: "Gho is a fork of Arke 0.7.3 under the AGPL-3.0, with no warranty."
+  zh-TW: "Gho 是 Arke 0.7.3 的分支，採用 AGPL-3.0 授權，不提供任何擔保。"
+  zh-CN: "Gho 是 Arke 0.7.3 的分支，采用 AGPL-3.0 许可证，不提供任何担保。"
 settings.source_code:
   en: "Source code"
   zh-TW: "原始碼"
   zh-CN: "源代码"
+settings.github:
+  en: GitHub
+  zh-TW: GitHub
+  zh-CN: GitHub
 settings.licenses:
   en: "Licenses"
   zh-TW: "授權"
@@ -1837,9 +1861,9 @@ settings.settings_file:
   zh-TW: 設定檔
   zh-CN: 设置文件
 settings.version:
-  en: "Arke %{version}"
-  zh-TW: "Arke %{version}"
-  zh-CN: "Arke %{version}"
+  en: "Gho %{version}"
+  zh-TW: "Gho %{version}"
+  zh-CN: "Gho %{version}"
 settings.open_folder:
   en: Show settings file
   zh-TW: 開啟設定檔位置
@@ -2255,13 +2279,13 @@ settings.service:
   zh-TW: 即時更新（背景服務）
   zh-CN: 实时更新（后台服务）
 settings.service_desc:
-  en: Catches up on changes made while Arke is closed and builds the index faster. Needs administrator approval.
-  zh-TW: Arke 關閉期間的變更也能補上，建索引也更快。需要系統管理員同意。
-  zh-CN: Arke 关闭期间的更改也能补上，建立索引也更快。需要管理员批准。
+  en: Catches up on changes made while Gho is closed and builds the index faster. Needs administrator approval.
+  zh-TW: Gho 關閉期間的變更也能補上，建索引也更快。需要系統管理員同意。
+  zh-CN: Gho 关闭期间的更改也能补上，建立索引也更快。需要管理员批准。
 settings.service_outdated:
-  en: "Installed with another version of Arke, so it misses this version's improvements. Update it to match; needs administrator approval."
-  zh-TW: "是用另一個版本的 Arke 安裝的，沒有這個版本的改進。請更新成相同版本；需要系統管理員同意。"
-  zh-CN: "是用另一个版本的 Arke 安装的，没有这个版本的改进。请更新成相同版本；需要管理员批准。"
+  en: "Installed with another version of Gho, so it misses this version's improvements. Update it to match; needs administrator approval."
+  zh-TW: "是用另一個版本的 Gho 安裝的，沒有這個版本的改進。請更新成相同版本；需要系統管理員同意。"
+  zh-CN: "是用另一个版本的 Gho 安装的，没有这个版本的改进。请更新成相同版本；需要管理员批准。"
 settings.service_update:
   en: Update
   zh-TW: 更新
@@ -2575,9 +2599,9 @@ net.key_changed_title:
   zh-TW: 警告：伺服器的金鑰變了
   zh-CN: 警告：服务器的密钥变了
 net.key_changed_body:
-  en: "%{host} no longer has the key Arke saw before. Someone may be intercepting the connection. Only continue if you know the server was reinstalled or its key replaced."
-  zh-TW: "%{host} 的金鑰和 Arke 先前看到的不同，可能有人在攔截連線。只有確定伺服器重灌或換過金鑰時才繼續。"
-  zh-CN: "%{host} 的密钥与 Arke 之前看到的不同，可能有人在拦截连接。只有确定服务器重装或更换过密钥时才继续。"
+  en: "%{host} no longer has the key Gho saw before. Someone may be intercepting the connection. Only continue if you know the server was reinstalled or its key replaced."
+  zh-TW: "%{host} 的金鑰和 Gho 先前看到的不同，可能有人在攔截連線。只有確定伺服器重灌或換過金鑰時才繼續。"
+  zh-CN: "%{host} 的密钥与 Gho 之前看到的不同，可能有人在拦截连接。只有确定服务器重装或更换过密钥时才继续。"
 net.key_replace:
   en: Replace key and connect
   zh-TW: 取代金鑰並連線
@@ -2603,17 +2627,17 @@ tray.open:
   zh-TW: 開新視窗
   zh-CN: 新建窗口
 tray.takeover:
-  en: Open folders in Arke
-  zh-TW: 用 Arke 開啟資料夾
-  zh-CN: 用 Arke 打开文件夹
+  en: Open folders in Gho
+  zh-TW: 用 Gho 開啟資料夾
+  zh-CN: 用 Gho 打开文件夹
 tray.quit:
-  en: Quit Arke
-  zh-TW: 結束 Arke
-  zh-CN: 退出 Arke
+  en: Quit Gho
+  zh-TW: 結束 Gho
+  zh-CN: 退出 Gho
 tray.update:
-  en: "Update to Arke %{version}"
-  zh-TW: "更新到 Arke %{version}"
-  zh-CN: "更新到 Arke %{version}"
+  en: "Update to Gho %{version}"
+  zh-TW: "更新到 Gho %{version}"
+  zh-CN: "更新到 Gho %{version}"
 menu.host_blocked:
   en: "The Windows menu was blocked (usually by antivirus)"
   zh-TW: "Windows 選單遭到封鎖（通常是防毒軟體）"
@@ -2777,9 +2801,9 @@ ops.virtual_failed:
   zh-TW: "無法從來源程式取得「%{name}」：%{error}"
   zh-CN: "无法从来源程序获取“%{name}”：%{error}"
 ops.crashed:
-  en: "Something went wrong inside Arke; nothing more was done"
-  zh-TW: "Arke 內部發生錯誤，已停止這項作業"
-  zh-CN: "Arke 内部出错，已停止此操作"
+  en: "Something went wrong inside Gho; nothing more was done"
+  zh-TW: "Gho 內部發生錯誤，已停止這項作業"
+  zh-CN: "Gho 内部出错，已停止此操作"
 error.command_failed:
   en: "Couldn't run “%{name}”: %{error}"
   zh-TW: 無法執行「%{name}」：%{error}
@@ -3630,9 +3654,9 @@ search.index_live:
   zh-TW: 整台電腦 %{count} 項 · 即時更新
   zh-CN: 整台电脑 %{count} 项 · 实时更新
 search.service_install:
-  en: "Live updates: install a background service so changes made while Arke is closed are picked up too (needs administrator approval)"
-  zh-TW: "即時更新：安裝背景服務，Arke 關閉期間的變更也能補上（需要系統管理員同意）"
-  zh-CN: "实时更新：安装后台服务，Arke 关闭期间的更改也能补上（需要管理员批准）"
+  en: "Live updates: install a background service so changes made while Gho is closed are picked up too (needs administrator approval)"
+  zh-TW: "即時更新：安裝背景服務，Gho 關閉期間的變更也能補上（需要系統管理員同意）"
+  zh-CN: "实时更新：安装后台服务，Gho 关闭期间的更改也能补上（需要管理员批准）"
 search.service_live:
   en: "Updating live. Click to remove the background service."
   zh-TW: "即時更新中。按一下移除背景服務。"
@@ -4168,9 +4192,9 @@ settings.use_teracopy:
   zh-TW: "用 TeraCopy 複製和移動"
   zh-CN: "用 TeraCopy 复制和移动"
 settings.use_teracopy_desc:
-  en: "Found at %{path}. Arke can't undo jobs TeraCopy runs."
-  zh-TW: "位於 %{path}。交給 TeraCopy 的工作無法在 Arke 復原"
-  zh-CN: "位于 %{path}。交给 TeraCopy 的任务无法在 Arke 撤销"
+  en: "Found at %{path}. Gho can't undo jobs TeraCopy runs."
+  zh-TW: "位於 %{path}。交給 TeraCopy 的工作無法在 Gho 復原"
+  zh-CN: "位于 %{path}。交给 TeraCopy 的任务无法在 Gho 撤销"
 
 # ─── Cloud file states (badge tooltips)
 cloud.online_only:
@@ -4452,21 +4476,21 @@ preview.sheets_n_other:
 
 # ─── Start menu (Settings > Startup, first-run card)
 settings.start_menu:
-  en: "Show Arke in the Start menu"
-  zh-TW: "在開始功能表顯示 Arke"
-  zh-CN: "在开始菜单中显示 Arke"
+  en: "Show Gho in the Start menu"
+  zh-TW: "在開始功能表顯示 Gho"
+  zh-CN: "在开始菜单中显示 Gho"
 settings.start_menu_desc:
-  en: "A shortcut in your Start menu folder; follows Arke if you move it"
-  zh-TW: "在開始功能表資料夾放一個捷徑；搬動 Arke 時會跟著更新"
-  zh-CN: "在开始菜单文件夹放一个快捷方式；移动 Arke 后会自动更新"
+  en: "A shortcut in your Start menu folder; follows Gho if you move it"
+  zh-TW: "在開始功能表資料夾放一個捷徑；搬動 Gho 時會跟著更新"
+  zh-CN: "在开始菜单文件夹放一个快捷方式；移动 Gho 后会自动更新"
 welcome.title:
-  en: "Add Arke to the Start menu?"
-  zh-TW: "要把 Arke 加到開始功能表嗎？"
-  zh-CN: "要把 Arke 添加到开始菜单吗？"
+  en: "Add Gho to the Start menu?"
+  zh-TW: "要把 Gho 加到開始功能表嗎？"
+  zh-CN: "要把 Gho 添加到开始菜单吗？"
 welcome.body:
-  en: "Arke is a single program file. A Start menu shortcut makes it easy to find and pin."
-  zh-TW: "Arke 只是一個程式檔。加到開始功能表就容易找到，也能釘選。"
-  zh-CN: "Arke 只是一个程序文件。添加到开始菜单后更容易找到，也能固定。"
+  en: "Gho is a single program file. A Start menu shortcut makes it easy to find and pin."
+  zh-TW: "Gho 只是一個程式檔。加到開始功能表就容易找到，也能釘選。"
+  zh-CN: "Gho 只是一个程序文件。添加到开始菜单后更容易找到，也能固定。"
 welcome.autostart:
   en: "Also start when I sign in to Windows"
   zh-TW: "也在登入 Windows 時啟動"
@@ -4486,9 +4510,9 @@ welcome.later_hint:
 
 # ─── Uninstall (Settings > About, arke --uninstall)
 uninstall.title:
-  en: "Remove Arke from this PC"
-  zh-TW: "從這台電腦移除 Arke"
-  zh-CN: "从这台电脑卸载 Arke"
+  en: "Remove Gho from this PC"
+  zh-TW: "從這台電腦移除 Gho"
+  zh-CN: "从这台电脑卸载 Gho"
 uninstall.desc:
   en: "Removes the program, its shortcuts and everything it saved"
   zh-TW: "移除程式、捷徑和它存下的所有資料"
@@ -4498,9 +4522,9 @@ uninstall.button:
   zh-TW: "移除…"
   zh-CN: "卸载…"
 uninstall.confirm_title:
-  en: "Remove Arke from this PC?"
-  zh-TW: "要從這台電腦移除 Arke 嗎？"
-  zh-CN: "要从这台电脑卸载 Arke 吗？"
+  en: "Remove Gho from this PC?"
+  zh-TW: "要從這台電腦移除 Gho 嗎？"
+  zh-CN: "要从这台电脑卸载 Gho 吗？"
 uninstall.intro:
   en: "This removes:"
   zh-TW: "會移除："
@@ -4518,37 +4542,37 @@ uninstall.uac_note:
   zh-TW: "移除搜尋服務時，Windows 會要求系統管理員核准。"
   zh-CN: "卸载搜索服务时，Windows 会请求管理员批准。"
 uninstall.closes_note:
-  en: "Arke closes now, finishes in the background and then shows what was removed."
-  zh-TW: "Arke 會先關閉，在背景完成後顯示移除了哪些項目。"
-  zh-CN: "Arke 会先关闭，在后台完成后显示删除了哪些内容。"
+  en: "Gho closes now, finishes in the background and then shows what was removed."
+  zh-TW: "Gho 會先關閉，在背景完成後顯示移除了哪些項目。"
+  zh-CN: "Gho 会先关闭，在后台完成后显示删除了哪些内容。"
 uninstall.ok:
-  en: "Remove Arke"
-  zh-TW: "移除 Arke"
-  zh-CN: "卸载 Arke"
+  en: "Remove Gho"
+  zh-TW: "移除 Gho"
+  zh-CN: "卸载 Gho"
 uninstall.start_failed:
   en: "Couldn't start the removal: %{error}"
   zh-TW: "無法開始移除：%{error}"
   zh-CN: "无法开始卸载：%{error}"
 uninstall.step_quit:
-  en: "Close Arke"
-  zh-TW: "關閉 Arke"
-  zh-CN: "关闭 Arke"
+  en: "Close Gho"
+  zh-TW: "關閉 Gho"
+  zh-CN: "关闭 Gho"
 uninstall.step_service:
   en: "The search service"
   zh-TW: "搜尋服務"
   zh-CN: "搜索服务"
 uninstall.step_takeover:
-  en: "\"Open folders in Arke\" (folders open in File Explorer again)"
-  zh-TW: "「在 Arke 開啟資料夾」（資料夾改回由檔案總管開啟）"
-  zh-CN: "“在 Arke 中打开文件夹”（文件夹改回由文件资源管理器打开）"
+  en: "\"Open folders in Gho\" (folders open in File Explorer again)"
+  zh-TW: "「在 Gho 開啟資料夾」（資料夾改回由檔案總管開啟）"
+  zh-CN: "“在 Gho 中打开文件夹”（文件夹改回由文件资源管理器打开）"
 uninstall.step_start_menu:
   en: "The Start menu shortcut"
   zh-TW: "開始功能表的捷徑"
   zh-CN: "开始菜单快捷方式"
 uninstall.step_startup:
-  en: "The shortcut that starts Arke when you sign in"
-  zh-TW: "登入時啟動 Arke 的捷徑"
-  zh-CN: "登录时启动 Arke 的快捷方式"
+  en: "The shortcut that starts Gho when you sign in"
+  zh-TW: "登入時啟動 Gho 的捷徑"
+  zh-CN: "登录时启动 Gho 的快捷方式"
 uninstall.step_passwords:
   en: "Saved SFTP and WebDAV passwords"
   zh-TW: "記住的 SFTP 與 WebDAV 密碼"
@@ -4578,17 +4602,17 @@ uninstall.step_keep_exe:
   zh-TW: "程式本身由 %{manager} 管理，會留著：請用 %{command} 移除"
   zh-CN: "程序本身由 %{manager} 管理，会保留：请用 %{command} 卸载"
 uninstall.step_leave_to_setup:
-  en: "The program files, Start menu shortcut and entry in Settings › Apps go with Arke's uninstaller"
-  zh-TW: "程式檔案、開始功能表捷徑和「設定 › 應用程式」裡的項目，由 Arke 的解除安裝程式移除"
-  zh-CN: "程序文件、开始菜单快捷方式和“设置 › 应用”中的条目，由 Arke 的卸载程序移除"
+  en: "The program files, Start menu shortcut and entry in Settings › Apps go with Gho's uninstaller"
+  zh-TW: "程式檔案、開始功能表捷徑和「設定 › 應用程式」裡的項目，由 Gho 的解除安裝程式移除"
+  zh-CN: "程序文件、开始菜单快捷方式和“设置 › 应用”中的条目，由 Gho 的卸载程序移除"
 uninstall.step_keep_shared:
-  en: "Another Arke stays at %{path}, so the search service, settings, saved passwords and index are kept for it"
-  zh-TW: "另一份 Arke 還在（%{path}），所以搜尋服務、設定、儲存的密碼和索引都留給它"
-  zh-CN: "另一份 Arke 还在（%{path}），所以搜索服务、设置、保存的密码和索引都留给它"
+  en: "Another Gho stays at %{path}, so the search service, settings, saved passwords and index are kept for it"
+  zh-TW: "另一份 Gho 還在（%{path}），所以搜尋服務、設定、儲存的密碼和索引都留給它"
+  zh-CN: "另一份 Gho 还在（%{path}），所以搜索服务、设置、保存的密码和索引都留给它"
 uninstall.other_running:
-  en: "the Arke running now is another copy (%{path}), left open"
-  zh-TW: "正在執行的是另一份 Arke（%{path}），保持開著"
-  zh-CN: "正在运行的是另一份 Arke（%{path}），保持打开"
+  en: "the Gho running now is another copy (%{path}), left open"
+  zh-TW: "正在執行的是另一份 Gho（%{path}），保持開著"
+  zh-CN: "正在运行的是另一份 Gho（%{path}），保持打开"
 uninstall.none:
   en: "nothing to remove"
   zh-TW: "沒有需要移除的"
@@ -4602,13 +4626,13 @@ uninstall.passwords_removed_other:
   zh-TW: "移除了 %{count} 個"
   zh-CN: "删除了 %{count} 个"
 uninstall.exe_later:
-  en: "deleted as soon as Arke has closed"
-  zh-TW: "Arke 關閉後就會刪除"
-  zh-CN: "Arke 关闭后即删除"
+  en: "deleted as soon as Gho has closed"
+  zh-TW: "Gho 關閉後就會刪除"
+  zh-CN: "Gho 关闭后即删除"
 uninstall.still_running:
-  en: "Arke is still running; close it and try again"
-  zh-TW: "Arke 還在執行，請關閉後再試一次"
-  zh-CN: "Arke 仍在运行，请关闭后再试一次"
+  en: "Gho is still running; close it and try again"
+  zh-TW: "Gho 還在執行，請關閉後再試一次"
+  zh-CN: "Gho 仍在运行，请关闭后再试一次"
 uninstall.exit_code:
   en: "not removed (exit code %{code})"
   zh-TW: "沒有移除（結束代碼 %{code}）"
@@ -4618,17 +4642,17 @@ uninstall.settings_unreadable:
   zh-TW: "讀不到設定檔，這個設定維持原狀"
   zh-CN: "读不到设置文件，这个设置保持原样"
 uninstall.refused:
-  en: "not deleted, %{path} is not Arke's own folder"
-  zh-TW: "沒有刪除，%{path} 不是 Arke 自己的資料夾"
-  zh-CN: "未删除，%{path} 不是 Arke 自己的文件夹"
+  en: "not deleted, %{path} is not Gho's own folder"
+  zh-TW: "沒有刪除，%{path} 不是 Gho 自己的資料夾"
+  zh-CN: "未删除，%{path} 不是 Gho 自己的文件夹"
 uninstall.summary_ok:
-  en: "Arke was removed from this PC."
-  zh-TW: "已從這台電腦移除 Arke。"
-  zh-CN: "已从这台电脑卸载 Arke。"
+  en: "Gho was removed from this PC."
+  zh-TW: "已從這台電腦移除 Gho。"
+  zh-CN: "已从这台电脑卸载 Gho。"
 uninstall.summary_failed:
-  en: "Arke was removed, but some steps didn't go through:"
-  zh-TW: "Arke 已移除，但有些步驟沒有完成："
-  zh-CN: "Arke 已卸载，但有些步骤没有完成："
+  en: "Gho was removed, but some steps didn't go through:"
+  zh-TW: "Gho 已移除，但有些步驟沒有完成："
+  zh-CN: "Gho 已卸载，但有些步骤没有完成："
 
 # ─── Report a problem: privacy
 report.mask_names:
@@ -4873,3 +4897,11 @@ cmd.move_to_peer:
   en: Move to the other pane
   zh-TW: 移動到另一側窗格
   zh-CN: 移动到另一侧窗格
+tabs.drop_new_window:
+  en: Release to open in a new window
+  zh-TW: 放開以在新視窗開啟
+  zh-CN: 松开以在新窗口打开
+tabs.drop_into_window:
+  en: Release to move to this window
+  zh-TW: 放開以移到這個視窗
+  zh-CN: 松开以移到这个窗口

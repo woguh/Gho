@@ -1,5 +1,5 @@
-//! Saved passwords: Windows Credential Manager, generic credential `Arke:<host>`, written only
-//! when the user ticks "Remember". Never in settings or any file of Arke's.
+//! Saved passwords: Windows Credential Manager, generic credential `Gho:<host>`, written only
+//! when the user ticks "Remember". Never in settings or any file of Gho's.
 
 use arke_core::remote::RemoteUrl;
 
@@ -26,13 +26,13 @@ impl SecretStore for NoSecrets {
 
 /// Credential Manager target name.
 pub fn target_name(url: &RemoteUrl) -> String {
-    format!("Arke:{}", url.host)
+    format!("Gho:{}", url.host)
 }
 
-/// Prefix of every target name Arke writes (`Arke:<host>`).
-pub const TARGET_PREFIX: &str = "Arke:";
+/// Prefix of every target name Gho writes (`Gho:<host>`).
+pub const TARGET_PREFIX: &str = "Gho:";
 
-/// Whether a Credential Manager target name is one of Arke's (case as Windows compares them).
+/// Whether a Credential Manager target name is one of Gho's (case as Windows compares them).
 #[must_use]
 pub fn is_arke_target(name: &str) -> bool {
     name.get(..TARGET_PREFIX.len())
@@ -40,7 +40,7 @@ pub fn is_arke_target(name: &str) -> bool {
         && name.len() > TARGET_PREFIX.len()
 }
 
-/// Deletes every saved Arke password (uninstall). Returns how many were removed.
+/// Deletes every saved Gho password (uninstall). Returns how many were removed.
 ///
 /// # Errors
 /// Listing the saved credentials failed (other than there being none).
@@ -186,9 +186,9 @@ mod tests {
 
     #[test]
     fn only_arke_targets_are_forgotten() {
-        assert!(is_arke_target("Arke:nas.local"));
+        assert!(is_arke_target("Gho:nas.local"));
         assert!(is_arke_target("arke:files.example.com"));
-        assert!(!is_arke_target("Arke:"));
+        assert!(!is_arke_target("Gho:"));
         assert!(!is_arke_target("Arkey:host"));
         assert!(!is_arke_target("git:https://github.com"));
         assert!(!is_arke_target("Ark"));

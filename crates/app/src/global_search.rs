@@ -2,7 +2,7 @@
 //! default).
 //!
 //! - Indexes local fixed drives (no network or removable drives), stored at
-//!   `%LOCALAPPDATA%\Arke\index.bin`.
+//!   `%LOCALAPPDATA%\Gho\index.bin`.
 //! - The walk runs on a background thread at lowest I/O priority (`THREAD_MODE_BACKGROUND_BEGIN`).
 //! - Core logic is in `arke_core::index_service`; this module handles toggling, status and
 //!   dispatching queries.
@@ -13,7 +13,7 @@
 //!   its disks and the network busy. Each one is opted in from the sidebar context menu
 //!   (`Settings::search_network`) and gets its own index and cache file, so a slow or offline share
 //!   never holds up local drives. Unreachable shares use the last cache (no rebuild, results stay)
-//!   and are probed again when Arke regains focus. Full rewalks happen at most daily; otherwise the
+//!   and are probed again when Gho regains focus. Full rewalks happen at most daily; otherwise the
 //!   watcher keeps them current. A share reached both through a mapped drive and as
 //!   `\\server\share` is indexed once.
 
@@ -71,7 +71,7 @@ pub(crate) enum Roots {
 }
 
 /// Most items one network location's index holds. A share can be far larger than anyone searches
-/// (a NAS with years of files), and walking all of it keeps the NAS and Arke busy for hours.
+/// (a NAS with years of files), and walking all of it keeps the NAS and Gho busy for hours.
 const NET_MAX_ITEMS: usize = 2_000_000;
 /// Folders of one network location listed at once while indexing it. Listing a folder on a share
 /// is a round trip that the server answers from its disks: one at a time, a share of 1.4 million
@@ -126,8 +126,8 @@ pub(crate) struct GlobalSearch {
     pub(crate) status: IndexStatus,
     /// Whether the background service is installed (`None`: not asked yet)
     pub(crate) service_installed: Option<bool>,
-    /// The installed service's version when it isn't this Arke's (its program was copied at
-    /// install and stays as it was when Arke updates): Settings offers to update it.
+    /// The installed service's version when it isn't this Gho's (its program was copied at
+    /// install and stays as it was when Gho updates): Settings offers to update it.
     pub(crate) service_outdated: Option<String>,
     /// Install or remove in progress (waiting for UAC consent)
     pub(crate) service_busy: bool,
@@ -396,7 +396,7 @@ impl GlobalSearch {
                 // still answers everyone else.
                 threads: NET_THREADS,
                 thread_init: Arc::new(crate::win::lower_io_priority),
-                // The watcher keeps it current while Arke runs; changes made while it was closed come
+                // The watcher keeps it current while Gho runs; changes made while it was closed come
                 // in with a daily rewalk, which lists again only folders that may have changed.
                 refresh_after: std::time::Duration::from_hours(24),
                 journal: None,
@@ -474,7 +474,7 @@ impl GlobalSearch {
         });
     }
 
-    /// Arke regained focus: probe previously unreachable network locations and restart the ones
+    /// Gho regained focus: probe previously unreachable network locations and restart the ones
     /// that respond.
     pub(crate) fn recheck_network(&mut self, cx: &mut Context<Self>) {
         let offline: Vec<PathBuf> = self
@@ -594,7 +594,7 @@ impl GlobalSearch {
         if self.service_busy {
             return;
         }
-        // Single binary: the service is `arke.exe --indexd …` (copied to Program Files on install).
+        // Single binary: the service is `gho.exe --indexd …` (copied to Program Files on install).
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
@@ -656,14 +656,14 @@ impl GlobalSearch {
     }
 }
 
-/// The installed service's version if it isn't this Arke's (`installed`: what its program says;
+/// The installed service's version if it isn't this Gho's (`installed`: what its program says;
 /// `None` when that can't be read, e.g. the file is gone, which an update repairs too).
 fn service_outdated(installed: Option<String>) -> Option<String> {
     match installed {
         Some(v) if v == crate::build_info::VERSION => None,
         Some(v) => {
             log::info!(
-                "search service is version {v}, Arke is {}: Settings › Search offers to update it",
+                "search service is version {v}, Gho is {}: Settings › Search offers to update it",
                 crate::build_info::VERSION
             );
             Some(v)
@@ -997,11 +997,6 @@ fn is_within(path: &std::path::Path, root: &std::path::Path) -> bool {
             .is_some_and(|rest| rest.starts_with('\\'))
 }
 
-/// `%LOCALAPPDATA%\Arke\index.bin` (string handling only).
-pub(crate) fn default_cache_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Arke").join("index.bin"))
-}
-
 /// Whether a path is on the network (`\\server\share\…` or a mapped drive). Uses the path and the
 /// drive type Windows records, no network access.
 pub(crate) fn is_network_path(path: &std::path::Path) -> bool {
@@ -1151,7 +1146,7 @@ mod tests {
                 r"D:\" => r"\Device\HarddiskVolume5",
                 // Same volume as D: under a second letter.
                 r"E:\" => r"\Device\HARDDISKVOLUME5",
-                r"S:\" => r"\??\C:\Users\me\AppData\Local\Temp\Arke Demo",
+                r"S:\" => r"\??\C:\Users\me\AppData\Local\Temp\Gho Demo",
                 // subst of a subst: still on C:.
                 r"T:\" => r"\??\S:\nested",
                 // subst of a folder on a drive that isn't indexed (skipped in settings).

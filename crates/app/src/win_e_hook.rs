@@ -1,15 +1,15 @@
 //! Win+E where Windows no longer asks the registration (#34).
 //!
-//! "Win+E and the File Explorer icon open Arke too" registers Arke for the `opennewwindow` verb of
+//! "Win+E and the File Explorer icon open Gho too" registers Gho for the `opennewwindow` verb of
 //! `{52205fd8-...}` (`folder_handler.rs`). Since late 2026 Windows rolls out a "direct launch"
 //! path for Win+E: `explorer.exe` hands the key straight to a window File Explorer registered in
 //! `HKCU\...\Explorer\SessionInfo\<session>\DirectLaunchHandlers` (`microsoft.windows.explorer`)
 //! and never looks at the verb, so the registration is in place but File Explorer opens anyway.
 //!
-//! Only on those PCs, and only while Arke keeps running in the background, a low-level keyboard
-//! hook takes Win+E before Explorer sees it and opens an Arke window instead. Nothing flashes:
+//! Only on those PCs, and only while Gho keeps running in the background, a low-level keyboard
+//! hook takes Win+E before Explorer sees it and opens an Gho window instead. Nothing flashes:
 //! Explorer never gets the key. The hook looks at nothing but the E key while a Windows key is
-//! held; every other key goes straight on, and nothing is recorded. When Arke isn't running, or
+//! held; every other key goes straight on, and nothing is recorded. When Gho isn't running, or
 //! the foreground window belongs to an elevated program (Windows doesn't pass its keys to the
 //! hook), Win+E does what Windows does by itself.
 //!
@@ -80,14 +80,14 @@ fn wide(text: &str) -> Vec<u16> {
 pub(crate) enum Verdict {
     /// Not ours: Windows and the foreground program get it as usual.
     Pass,
-    /// Win+E: keep it from Explorer and open Arke.
+    /// Win+E: keep it from Explorer and open Gho.
     Open,
     /// The rest of a Win+E already handled (key repeat, the E release): keep it from Explorer.
     Swallow,
 }
 
 /// Decides one key event. `held` answers whether a key was down before this event; `e_taken`
-/// remembers that the E press went to Arke, so its repeats and release don't reach Explorer.
+/// remembers that the E press went to Gho, so its repeats and release don't reach Explorer.
 pub(crate) fn decide(
     vk: u16,
     down: bool,

@@ -1276,7 +1276,7 @@ fn closing_a_page_tab_returns_to_the_tab_it_came_from(cx: &mut TestAppContext) {
     assert_eq!(active(&ws, cx), 0, "settings was tab {settings_tab}");
 }
 
-/// #116: a window opened with no path after the settings were already read (a resident Arke, or
+/// #116: a window opened with no path after the settings were already read (a resident Gho, or
 /// the read finishing before the window listens for it) still goes where Startup says, without
 /// waiting for some later settings change to notice.
 #[gpui::test]
@@ -1700,11 +1700,8 @@ fn open_history_menu(
     cx: &mut VisualTestContext,
     back: bool,
 ) -> Option<Vec<String>> {
-    view.update(cx, |_, cx| {
-        cx.emit(ExplorerEvent::HistoryMenu {
-            back,
-            position: gpui::point(gpui::px(100.), gpui::px(40.)),
-        });
+    ws.update(cx, |ws, cx| {
+        ws.open_history_menu_for_test(view, back, gpui::point(gpui::px(100.), gpui::px(40.)), cx);
     });
     cx.run_until_parked();
     ws.update(cx, |ws, _| ws.history_menu_labels_for_test())
@@ -2079,13 +2076,13 @@ fn window_title_follows_the_active_tab(cx: &mut TestAppContext) {
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "alpha", loaded(r"C:\alpha"));
     cx.run_until_parked();
-    assert_eq!(cx.window_title().as_deref(), Some("alpha - Arke"));
+    assert_eq!(cx.window_title().as_deref(), Some("alpha - Gho"));
     open_tabs(&ws, cx, &[r"C:\beta"]);
     cx.run_until_parked();
-    assert_eq!(cx.window_title().as_deref(), Some("beta - Arke"));
+    assert_eq!(cx.window_title().as_deref(), Some("beta - Gho"));
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
     cx.run_until_parked();
-    assert_eq!(cx.window_title().as_deref(), Some("alpha - Arke"));
+    assert_eq!(cx.window_title().as_deref(), Some("alpha - Gho"));
 }
 
 /// In a split tab the title follows the pane in use; a page names the window after the page.
@@ -2100,15 +2097,15 @@ fn window_title_follows_the_active_pane_and_names_pages(cx: &mut TestAppContext)
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "alpha", loaded(r"C:\alpha"));
     let title = |cx: &mut VisualTestContext| cx.window_title().unwrap_or_default();
-    let page = |key: &str| format!("{} - Arke", t!(key));
+    let page = |key: &str| format!("{} - Gho", t!(key));
 
     let (left, right) = split_to(&ws, cx, r"C:\beta");
     right.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
     cx.run_until_parked();
-    assert_eq!(title(cx), "beta - Arke");
+    assert_eq!(title(cx), "beta - Gho");
     left.update(cx, |_, cx| cx.emit(ExplorerEvent::Activated));
     cx.run_until_parked();
-    assert_eq!(title(cx), "alpha - Arke");
+    assert_eq!(title(cx), "alpha - Gho");
 
     ws.update_in(cx, |ws, window, cx| {
         ws.open_external(Target::RecycleBin, Vec::new(), window, cx);
@@ -2126,7 +2123,7 @@ fn window_title_follows_the_active_pane_and_names_pages(cx: &mut TestAppContext)
     // Back to the split tab.
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
     cx.run_until_parked();
-    assert_eq!(title(cx), "alpha - Arke");
+    assert_eq!(title(cx), "alpha - Gho");
 }
 
 // --- History menus that go stale, the timeline, pinned tabs (#152) ---
@@ -2308,6 +2305,18 @@ fn a_history_jump_on_the_other_side_of_a_split(cx: &mut TestAppContext) {
     assert_eq!(ws.update(cx, |ws, _| ws.active_pane()), 0);
     assert_eq!(at(&right, cx), Some(p(r"C:\c")));
 
+    // The keys go to the pane the jump focused; a busy machine may take a moment to get there.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !cx.update(|window, cx| {
+        gpui::Focusable::focus_handle(left.read(cx), cx).contains_focused(window, cx)
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "the jump left the focus on the pane"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // The steps stay in line: forward on the left comes back after the right's own step.
     cx.simulate_keystrokes("alt-left");
     wait_until(cx, &right, "right back to b", loaded(r"C:\b"));

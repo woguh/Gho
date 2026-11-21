@@ -1,5 +1,5 @@
 //! GPUI tests for windows and sessions: single window mode routing what other programs and a
-//! second `arke.exe` ask for (`main.rs`), and the last session saving and restoring every window
+//! second `gho.exe` ask for (`main.rs`), and the last session saving and restoring every window
 //! (`session.rs`).
 
 use super::*;
@@ -161,7 +161,7 @@ fn saved_window(paths: &[&str], place: Option<WindowPlace>) -> SessionWindow {
     }
 }
 
-/// A folder from another program, a second `arke.exe <folder>` or Win+E while a window is open:
+/// A folder from another program, a second `gho.exe <folder>` or Win+E while a window is open:
 /// a tab in that window, no second window.
 #[gpui::test]
 fn single_window_mode_opens_what_comes_from_outside_as_tabs(cx: &mut TestAppContext) {
@@ -182,7 +182,7 @@ fn single_window_mode_opens_what_comes_from_outside_as_tabs(cx: &mut TestAppCont
     assert_eq!(workspaces(cx).len(), 1, "no second window");
     assert_eq!(tabs_of(window, cx), [Some(p(r"C:\a")), Some(p(r"C:\b"))]);
 
-    // Win+E or Arke started again: a tab on Home, where new windows open.
+    // Win+E or Gho started again: a tab on Home, where new windows open.
     let handled =
         cx.update(|cx| crate::handle_open(cx, &services, request(None, false), Instant::now()));
     assert!(handled);
@@ -383,7 +383,7 @@ fn last_tabs_restores_every_window_when_settings_arrive_late(cx: &mut TestAppCon
     assert_eq!(saved_firsts(cx), [p(r"C:\b"), p(r"C:\d")]);
 }
 
-/// "Show in folder" or "Open folder with Arke" while Arke isn't running: the first window opens
+/// "Show in folder" or "Open folder with Gho" while Gho isn't running: the first window opens
 /// on a folder, and the last session comes back all the same, the folder a tab of the window used
 /// last. It used to open alone and save itself over the session.
 #[gpui::test]
@@ -431,7 +431,7 @@ fn with_single_window_off_the_folder_opens_in_front_of_the_last_session(cx: &mut
     assert_eq!(saved_firsts(cx), [p(r"C:\d"), p(r"C:\a"), p(r"C:\c")]);
 }
 
-/// Win+E (File Explorer's Home) with no window open is Arke starting: the last session, without
+/// Win+E (File Explorer's Home) with no window open is Gho starting: the last session, without
 /// a Home tab beside it.
 #[gpui::test]
 fn win_e_with_no_window_open_brings_back_the_last_session(cx: &mut TestAppContext) {
@@ -519,7 +519,7 @@ fn the_front_window_stays_in_front_when_windows_behind_activate(cx: &mut TestApp
     assert_eq!(saved_firsts(cx), [p(r"C:\a"), p(r"C:\b"), p(r"C:\c")]);
 }
 
-/// A second `arke.exe` waits for its answer for 2 s, then opens a window of its own: the request
+/// A second `gho.exe` waits for its answer for 2 s, then opens a window of its own: the request
 /// that restores the session is answered once the front window is up, the others open after, and
 /// at most 20 come back.
 #[gpui::test]
@@ -546,7 +546,7 @@ fn restoring_answers_after_the_front_window_and_opens_at_most_twenty(cx: &mut Te
 }
 
 fn settings_file(name: &str, json: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("arke-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("gho-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("settings.json");
@@ -554,7 +554,7 @@ fn settings_file(name: &str, json: &str) -> PathBuf {
     path
 }
 
-/// The settings file read slowly (%APPDATA% on a network share): a folder visited and Arke
+/// The settings file read slowly (%APPDATA% on a network share): a folder visited and Gho
 /// quitting before it is read leave the file as it was, instead of the defaults.
 #[gpui::test]
 fn nothing_is_written_before_the_settings_file_is_read(cx: &mut TestAppContext) {
@@ -575,7 +575,7 @@ fn nothing_is_written_before_the_settings_file_is_read(cx: &mut TestAppContext) 
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
-/// Folders visited before the file was read join it, and are written even when Arke quits right
+/// Folders visited before the file was read join it, and are written even when Gho quits right
 /// after (the write at quit is for a change newer than any written).
 #[gpui::test]
 fn folders_visited_before_the_file_is_read_are_written_with_it(cx: &mut TestAppContext) {

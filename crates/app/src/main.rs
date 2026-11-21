@@ -1,4 +1,4 @@
-//! Arke: a file explorer for Windows that never hangs.
+//! Gho: a file explorer for Windows that never hangs.
 //!
 //! Usage:
 //!   arke [path]
@@ -8,16 +8,16 @@
 //!                                           memory (see `bench_index.rs`)
 //!   arke --no-resident [path]   don't use or become the resident process
 //!   arke --quit                 quit the resident process
-//!   arke --home                 what Win+E runs while "Open folders in Arke" is on: opens a window
-//!                               like starting Arke (Settings › "New windows open to")
+//!   arke --home                 what Win+E runs while "Open folders in Gho" is on: opens a window
+//!                               like starting Gho (Settings › "New windows open to")
 //!   arke --restore-explorer     undo the folder handler registration and turn the setting off
 //!   arke --uninstall [--keep-settings] [--quiet] [--dry-run]
-//!                               remove Arke from this PC (see `uninstall.rs`)
+//!                               remove Gho from this PC (see `uninstall.rs`)
 //!   arke --shell-host           (internal) hidden context menu process, see `shell_host.rs`
 //!   arke --thumb-host           (internal) hidden video thumbnail process, see `thumb_host.rs`
 //!   arke --pick-file            (internal) one file dialog for Settings, see `win_picker.rs`
 //!
-//! By default the first Arke stays in the background after its last window closes, so later
+//! By default the first Gho stays in the background after its last window closes, so later
 //! launches only open a window without reinitializing the GPU. See `instance.rs`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -63,6 +63,7 @@ mod palette;
 mod place_names;
 mod popup;
 mod prefs;
+mod press_guard;
 mod properties;
 mod quicklook;
 mod recycle_bin;
@@ -70,6 +71,7 @@ mod remote_shell;
 mod resident;
 mod saved_workspaces;
 mod scrollbar;
+mod wheel_scroll;
 mod search_history;
 mod session;
 mod settings;
@@ -199,7 +201,7 @@ fn parse_args_from(mut it: impl Iterator<Item = std::ffi::OsString>) -> Args {
             Some("--quit") => args.quit = true,
             Some("--background") => args.background = true,
             // Win+E's registration (folder_handler.rs). It used to open Home; now Win+E starts
-            // like Arke itself, last tabs included (#73). The name stays: it is in the registry.
+            // like Gho itself, last tabs included (#73). The name stays: it is in the registry.
             Some("--home") => {}
             Some("--restore-explorer") => args.restore_explorer = true,
             Some(NEW_WINDOW_ARG) => args.new_window = true,
@@ -209,7 +211,7 @@ fn parse_args_from(mut it: impl Iterator<Item = std::ffi::OsString>) -> Args {
                 let _ = it.next();
                 update::mark_just_updated();
             }
-            // An empty argument (`arke.exe ""`, a shortcut with an empty %1) names no folder.
+            // An empty argument (`gho.exe ""`, a shortcut with an empty %1) names no folder.
             _ if arg.is_empty() => {}
             _ => args.path = Some(path_arg(&arg)),
         }
@@ -222,7 +224,7 @@ fn parse_args_from(mut it: impl Iterator<Item = std::ffi::OsString>) -> Args {
     args
 }
 
-/// A folder argument as the shell passes it. The registered command is `"arke.exe" "%1"`, and for a
+/// A folder argument as the shell passes it. The registered command is `"gho.exe" "%1"`, and for a
 /// drive root `%1` ends in a backslash (`"C:\"`), which the command line rules read as an escaped
 /// quote: the argument arrives as `C:"`. The quote is the leftover of that, so it goes and the
 /// backslash comes back.
@@ -261,7 +263,7 @@ fn instant_from_unix_ms(launched_unix_ms: u64) -> Instant {
     now.checked_sub(ago).unwrap_or(now)
 }
 
-/// Single binary: `arke.exe --indexd <command>` is the background service (arke-indexd) and opens
+/// Single binary: `gho.exe --indexd <command>` is the background service (arke-indexd) and opens
 /// no window.
 const INDEXD_ARG: &str = "--indexd";
 
@@ -270,7 +272,7 @@ fn main() -> std::process::ExitCode {
     if args.get(1).map(String::as_str) == Some(INDEXD_ARG) {
         return arke_indexd::cli::run(args[2..].to_vec(), Some(INDEXD_ARG));
     }
-    // Before app_main: no log file (it would hold %LOCALAPPDATA%\Arke open), residency or window.
+    // Before app_main: no log file (it would hold %LOCALAPPDATA%\Gho open), residency or window.
     if args.get(1).map(String::as_str) == Some(uninstall::ARG) {
         rust_i18n::set_locale(&win::ui_locale());
         return uninstall::run_cli(&args[2..]);
@@ -281,7 +283,7 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     let mut args = parse_args();
-    // As the folder handler the shell hands over every folder, virtual ones included: what Arke
+    // As the folder handler the shell hands over every folder, virtual ones included: what Gho
     // can't show goes to Explorer right away, before anything is initialized.
     if let Some(target) = args.path.as_deref().and_then(Path::to_str) {
         match arke_core::takeover::route_argument(target) {
@@ -291,21 +293,21 @@ fn main() -> std::process::ExitCode {
             }
             // Home, This PC and Quick access are where File Explorer starts from Start or the
             // taskbar: File Explorer started on purpose stays File Explorer unless Win+E is meant to
-            // open Arke too.
-            arke_core::takeover::Route::Arke(Target::Home) if !settings::home_opens_arke() => {
+            // open Gho too.
+            arke_core::takeover::Route::Gho(Target::Home) if !settings::home_opens_arke() => {
                 win::open_in_explorer(target);
                 return std::process::ExitCode::SUCCESS;
             }
-            // Win+E, Start or the taskbar meant "open the file explorer": start like Arke itself
+            // Win+E, Start or the taskbar meant "open the file explorer": start like Gho itself
             // does, where Settings › "New windows open to" says (last tabs included) (#73).
-            arke_core::takeover::Route::Arke(Target::Home) => {
+            arke_core::takeover::Route::Gho(Target::Home) => {
                 args.path = None;
             }
-            arke_core::takeover::Route::Arke(Target::RecycleBin) => {
+            arke_core::takeover::Route::Gho(Target::RecycleBin) => {
                 args.path = None;
                 args.page = Some(Page::RecycleBin);
             }
-            arke_core::takeover::Route::Arke(Target::Folder(_)) => {}
+            arke_core::takeover::Route::Gho(Target::Folder(_)) => {}
         }
     }
     // Nothing else starts: no log file, tray, window or resident process.
@@ -343,7 +345,6 @@ fn app_main(mut args: Args) {
     crashlog::init();
     motion::refresh_system_setting();
     rust_i18n::set_locale(&win::ui_locale());
-    theme::set_mica_available(use_mica());
     // From here any filesystem call on this thread trips a debug assertion.
     arke_core::fs::mark_ui_thread();
 
@@ -356,7 +357,7 @@ fn app_main(mut args: Args) {
         args.path = Some(abs);
     }
 
-    // `arke --quit` (the installer before it replaces the exe): returns once the resident Arke is
+    // `arke --quit` (the installer before it replaces the exe): returns once the resident Gho is
     // gone, so its files are free.
     if args.quit {
         // Only this copy: the installer and uninstaller of one copy must not close another.
@@ -364,10 +365,10 @@ fn app_main(mut args: Args) {
             return;
         };
         match instance::quit_resident_of(&exe, Duration::from_secs(10)) {
-            instance::Quit::Gone => log::info!("--quit: resident Arke gone"),
-            instance::Quit::StillRunning => log::info!("--quit: resident Arke still running"),
+            instance::Quit::Gone => log::info!("--quit: resident Gho gone"),
+            instance::Quit::StillRunning => log::info!("--quit: resident Gho still running"),
             instance::Quit::OtherCopy(other) => log::info!(
-                "--quit: the resident Arke is another copy ({}), left running",
+                "--quit: the resident Gho is another copy ({}), left running",
                 other.display()
             ),
         }
@@ -410,7 +411,7 @@ fn app_main(mut args: Args) {
         None
     };
     if args.quit {
-        log::info!("no resident Arke running");
+        log::info!("no resident Gho running");
         return;
     }
 
@@ -438,6 +439,7 @@ fn app_main(mut args: Args) {
         app
     };
     app.run(move |cx: &mut App| {
+        theme::register_ui_fonts(cx);
         start_type_names(cx);
         motion::sync_app(cx);
         frame_probe::init();
@@ -527,7 +529,7 @@ fn app_main(mut args: Args) {
             follow_win_e_hook(&store, &services, cx);
         }
         // The shell registration follows the setting in every process that is running, resident
-        // or not (a standalone Arke started through the folder verb keeps it repaired too).
+        // or not (a standalone Gho started through the folder verb keeps it repaired too).
         if bench.is_none()
             && let Some(handler) = folder_handler::Handler::real()
         {
@@ -543,15 +545,15 @@ fn app_main(mut args: Args) {
                 Arc::clone(&services.fs),
                 Arc::clone(&services.shell),
                 global_search::Roots::LocalDrives,
-                global_search::default_cache_path(),
+                None,
                 cx,
             );
         }
         // Auto-update: delete the old binary left from last time; check a bit after startup so it
-        // doesn't compete, then every hour while Arke keeps running (it can stay in the
+        // doesn't compete, then every hour while Gho keeps running (it can stay in the
         // notification area for days). `auto_check` only checks when 20 hours have passed.
         // A download that is waiting (from before Windows restarted) waits again; with
-        // automatic updates on it goes in when Arke quits (`update_quiet.rs`).
+        // automatic updates on it goes in when Gho quits (`update_quiet.rs`).
         if bench.is_none() {
             let (pending_tx, pending_rx) = flume::bounded(1);
             explorer::spawn_thread("update-cleanup", move || {
@@ -617,7 +619,7 @@ fn app_main(mut args: Args) {
     });
 }
 
-/// Drives removed, locked or dismounted from outside Arke: watchers on them were already closed
+/// Drives removed, locked or dismounted from outside Gho: watchers on them were already closed
 /// on the notification thread (`win_devnotify.rs`); here every window moves its tabs off the drive.
 fn follow_drive_removals(cx: &mut App) {
     let events = win_devnotify::start();
@@ -674,7 +676,7 @@ fn follow_start_menu_setting(
     services: &Services,
     cx: &mut App,
 ) {
-    // The installer made its own shortcut and removes it with Arke; the setting is hidden then.
+    // The installer made its own shortcut and removes it with Gho; the setting is hidden then.
     if update::installed_by_setup() {
         return;
     }
@@ -705,7 +707,7 @@ fn follow_start_menu_setting(
         .detach();
 }
 
-/// "Open folders in Arke": while the setting is on (and Arke stays in the background), watch for new
+/// "Open folders in Gho": while the setting is on (and Gho stays in the background), watch for new
 /// File Explorer windows and show their folders here instead (`win_takeover.rs`). Turning the
 /// setting off stops the watcher at once.
 fn follow_takeover_setting(
@@ -745,8 +747,8 @@ fn follow_takeover_setting(
         .detach();
 }
 
-/// "Win+E opens Arke too" on PCs where Windows sends Win+E straight to File Explorer instead of
-/// asking the registration (`win_e_hook.rs`, #34): while the setting is on and Arke stays in the
+/// "Win+E opens Gho too" on PCs where Windows sends Win+E straight to File Explorer instead of
+/// asking the registration (`win_e_hook.rs`, #34): while the setting is on and Gho stays in the
 /// background, a keyboard hook takes Win+E there. Everywhere else the registration does the job and
 /// no hook runs. Windows can switch that path on or off when Explorer restarts, so it is looked at
 /// again every half minute (one registry read, off the UI thread).
@@ -757,9 +759,9 @@ fn follow_win_e_hook(
 ) {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
-    // `ARKE_WIN_E_HOOK` acts as if Windows sent Win+E straight to File Explorer, so the hook can be
-    // checked end to end on a PC without that (live checks also set `ARKE_NO_FOLDER_HANDLER`).
-    let forced = std::env::var_os("ARKE_WIN_E_HOOK").is_some();
+    // `GHO_WIN_E_HOOK` acts as if Windows sent Win+E straight to File Explorer, so the hook can be
+    // checked end to end on a PC without that (live checks also set `GHO_NO_FOLDER_HANDLER`).
+    let forced = std::env::var_os("GHO_WIN_E_HOOK").is_some();
     if !forced && !folder_handler::shell_allowed() {
         return;
     }
@@ -767,7 +769,7 @@ fn follow_win_e_hook(
     let services = services.clone();
     cx.spawn(async move |cx| {
         while rx.recv_async().await.is_ok() {
-            // Like starting Arke: where Settings › "New windows open to" says, last tabs
+            // Like starting Gho: where Settings › "New windows open to" says, last tabs
             // included (#73); in single window mode, a tab there.
             cx.update(|cx| open_fresh(cx, &services, Instant::now()));
         }
@@ -826,7 +828,7 @@ fn follow_win_e_hook(
     .detach();
 }
 
-/// Opens a window showing what an Explorer window showed. Answers whether Arke has a window.
+/// Opens a window showing what an Explorer window showed. Answers whether Gho has a window.
 fn open_taken_over(cx: &mut App, services: &Services, request: &win_takeover::OpenRequest) -> bool {
     open_target(
         cx,
@@ -866,7 +868,7 @@ fn open_target_timed(
     {
         return true;
     }
-    // Win+E (File Explorer's Home) with no window open: Arke starting, as "New windows open to"
+    // Win+E (File Explorer's Home) with no window open: Gho starting, as "New windows open to"
     // says (the last session, say).
     let asked =
         (target != Target::Home || last_window(cx).is_some()).then_some(Asked { target, select });
@@ -883,7 +885,7 @@ fn open_target_timed(
     shown.is_ok()
 }
 
-/// The window a folder from another program, Win+E or Arke started again open in as a tab: the
+/// The window a folder from another program, Win+E or Gho started again open in as a tab: the
 /// one used last, else the newest. `None` (open a window) when no window is open or single window
 /// mode is off.
 fn tab_host(cx: &mut App) -> Option<gpui::WindowHandle<Workspace>> {
@@ -915,9 +917,9 @@ fn show_in_tab(
     shown.is_ok()
 }
 
-/// Arke asked to open with no folder (Win+E, Arke started again): in single window mode a tab in
+/// Gho asked to open with no folder (Win+E, Gho started again): in single window mode a tab in
 /// the window used last, on what "New windows open to" says ([`fresh_tab`]); otherwise a window
-/// started like Arke itself.
+/// started like Gho itself.
 fn open_fresh(cx: &mut App, services: &Services, received: Instant) -> bool {
     if let Some(host) = tab_host(cx) {
         let target = {
@@ -947,7 +949,7 @@ fn home_folder() -> PathBuf {
     std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("C:\\"), PathBuf::from)
 }
 
-/// A request from another `arke.exe` (or the shell through it) to open something.
+/// A request from another `gho.exe` (or the shell through it) to open something.
 fn handle_open(cx: &mut App, services: &Services, open: OpenRequest, received: Instant) -> bool {
     let started_at = instant_from_unix_ms(open.launched_unix_ms);
     let bench = open.bench.map(|mode| Bench::new(mode, open.bench_out));
@@ -978,7 +980,7 @@ const BEHIND_SETTLE: Duration = Duration::from_millis(250);
 
 /// Opens the other windows of the last session behind `front` (the window that took the one used
 /// last, or the window something was asked for in), each where it was, a turn apart: the request
-/// that started the session, a second `arke.exe` waiting for its answer (`instance.rs`), is
+/// that started the session, a second `gho.exe` waiting for its answer (`instance.rs`), is
 /// answered once `front` is up. Then `front` comes forward again, ahead of any of them that
 /// Windows activated on showing it.
 pub(crate) fn open_session_windows(
@@ -1044,7 +1046,7 @@ async fn next_turn() {
     .await;
 }
 
-/// The Arke window used last, else the newest; `None` when no window is open.
+/// The Gho window used last, else the newest; `None` when no window is open.
 fn last_window(cx: &App) -> Option<gpui::WindowHandle<Workspace>> {
     let windows: Vec<_> = cx
         .windows()
@@ -1064,7 +1066,7 @@ fn pick_tab_host<H: Copy + PartialEq>(windows: &[H], last: Option<H>) -> Option<
         .or_else(|| windows.last().copied())
 }
 
-/// Brings Arke's window to the front, even when another program owns the foreground (a window
+/// Brings Gho's window to the front, even when another program owns the foreground (a window
 /// opened for a File Explorer window that was just replaced, or by a folder the shell handed over).
 fn bring_to_front(window: &gpui::Window, explorer_thread: Option<u32>) {
     if let Some(hwnd) = explorer::Explorer::owner_from(window) {
@@ -1072,17 +1074,17 @@ fn bring_to_front(window: &gpui::Window, explorer_thread: Option<u32>) {
     }
 }
 
-/// "Show in folder" while Arke is the folder handler: a stand-in shell window for the folder that
-/// collects what the caller selects (`win_openinfolder.rs`) and forwards it to the running Arke.
+/// "Show in folder" while Gho is the folder handler: a stand-in shell window for the folder that
+/// collects what the caller selects (`win_openinfolder.rs`) and forwards it to the running Gho.
 fn shell_window(args: &Args) -> Option<win_openinfolder::Linger> {
     let folder = args.path.as_ref().filter(|p| p.is_absolute())?;
-    // `--new-window` is Arke's own "Open in new window": no caller selects anything.
+    // `--new-window` is Gho's own "Open in new window": no caller selects anything.
     if args.background
         || args.quit
         || args.new_window
         || args.page.is_some()
         || args.bench.is_some()
-        || std::env::var_os("ARKE_NO_SHELL_WINDOW").is_some()
+        || std::env::var_os("GHO_NO_SHELL_WINDOW").is_some()
     {
         return None;
     }
@@ -1242,14 +1244,6 @@ fn quit_with_last_window_unless_resident(cx: &mut App) {
     .detach();
 }
 
-/// Mica backdrop on Windows 11. Off when ARKE_THEME forces light or dark, since Mica follows the
-/// system theme and a mismatch looks washed out. `ARKE_NO_MICA` disables it.
-fn use_mica() -> bool {
-    win::supports_mica()
-        && std::env::var_os("ARKE_NO_MICA").is_none()
-        && std::env::var_os("ARKE_THEME").is_none()
-}
-
 /// New window size: 75% of the usable screen (so large screens don't get a tiny window), clamped to
 /// 1180×760 .. 2200×1400.
 fn default_window_size(cx: &App) -> gpui::Size<gpui::Pixels> {
@@ -1352,7 +1346,7 @@ pub(crate) fn move_to_place(window: &mut gpui::Window, place: settings::WindowPl
     }
 }
 
-/// `arke.exe --thumb-host`: the video thumbnail process (see `thumb_host.rs`). No window, no
+/// `gho.exe --thumb-host`: the video thumbnail process (see `thumb_host.rs`). No window, no
 /// residency or settings.
 fn run_thumb_host() -> bool {
     if std::env::args_os()
@@ -1365,8 +1359,8 @@ fn run_thumb_host() -> bool {
     true
 }
 
-/// `arke.exe --shell-host`: the menu process. No window, no residency or settings; only serves menu
-/// requests from Arke.
+/// `gho.exe --shell-host`: the menu process. No window, no residency or settings; only serves menu
+/// requests from Gho.
 fn run_shell_host() -> bool {
     if std::env::args_os()
         .nth(1)
@@ -1453,11 +1447,11 @@ fn start_resident_service(cx: &mut App, listener: instance::Listener, services: 
     .detach();
 }
 
-/// Resident mode: a notification area icon so Arke is reachable with all windows closed (left click
-/// opens a window, the menu can quit). `ARKE_NO_TRAY` skips it (temporary processes for automated
+/// Resident mode: a notification area icon so Gho is reachable with all windows closed (left click
+/// opens a window, the menu can quit). `GHO_NO_TRAY` skips it (temporary processes for automated
 /// tests and screenshots).
 fn install_tray(cx: &mut App, services: &Services, store: &gpui::Entity<settings::SettingsStore>) {
-    if std::env::var_os("ARKE_NO_TRAY").is_some() {
+    if std::env::var_os("GHO_NO_TRAY").is_some() {
         return;
     }
     let Some(commands) = tray::install() else {
@@ -1583,7 +1577,7 @@ fn open_in_front(
 }
 
 /// What a window is opened for: a folder (from the command line, another program or a second
-/// `arke.exe`), Home or the Recycle Bin, with the items to select in it.
+/// `gho.exe`), Home or the Recycle Bin, with the items to select in it.
 struct Asked {
     target: Target,
     select: Vec<Arc<str>>,
@@ -1773,20 +1767,14 @@ fn open_workspace_window(
             // The title bar is drawn by us (the frame's top bar); the system keeps only the border
             // and snap layouts.
             titlebar: Some(TitlebarOptions {
-                title: Some("Arke".into()),
+                title: Some("Gho".into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
             focus: start.focus,
             display_id: start.display,
             window_min_size: Some(size(theme::scaled_px(720.), theme::scaled_px(480.))),
-            // Windows 11: Mica shows through the frame (sidebar, top bar); the list is a layer on
-            // top.
-            window_background: if theme::mica() {
-                gpui::WindowBackgroundAppearance::MicaBackdrop
-            } else {
-                gpui::WindowBackgroundAppearance::Opaque
-            },
+            window_background: theme::window_background(),
             ..Default::default()
         },
         move |window, cx| {
@@ -1828,7 +1816,7 @@ mod arg_tests {
 
     #[test]
     fn the_shells_drive_root_argument_gets_its_backslash_back() {
-        // `"arke.exe" "C:\"` arrives as `C:"`.
+        // `"gho.exe" "C:\"` arrives as `C:"`.
         assert_eq!(parse(&["C:\""]).path, Some(PathBuf::from(r"C:\")));
         assert_eq!(
             parse(&[r#"D:\my docs""#]).path,
@@ -1866,7 +1854,7 @@ mod arg_tests {
         );
     }
 
-    /// Win+E or Arke started again with a window open: the tab goes where "New windows open to"
+    /// Win+E or Gho started again with a window open: the tab goes where "New windows open to"
     /// says, Home when that is the last tabs (they are open already).
     #[test]
     fn a_tab_with_no_folder_follows_the_startup_setting() {

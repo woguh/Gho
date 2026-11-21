@@ -280,7 +280,7 @@ impl Workspace {
         view.read(cx).current_path().map(Path::to_path_buf)
     }
 
-    /// Files dragged onto tab `ix` (from Arke or from Windows) drop into `dest`, its folder, as on
+    /// Files dragged onto tab `ix` (from Gho or from Windows) drop into `dest`, its folder, as on
     /// a folder: highlighted, with the move or copy shown on the drag card and the same keys. The
     /// tab comes forward after a short hover ([`Self::tab_drag_shell`]), so the list shows where
     /// they go.
@@ -395,7 +395,14 @@ impl Workspace {
     ) -> AnyElement {
         let id = self.tabs[ix].id;
         let dragged = self.dragging_tab == Some(ix);
-        let row = row.opacity(if dragged { 0.4 } else { 1. });
+        let opacity = if !dragged {
+            1.
+        } else if Self::horizontal_tabs(cx) {
+            0.
+        } else {
+            0.4
+        };
+        let row = row.opacity(opacity);
         let now = std::time::Instant::now();
         let inner = match self
             .tab_drag
@@ -433,7 +440,7 @@ impl Workspace {
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedTab>, _: &mut Window, cx| {
                 this.on_tab_drag_move(id, e, cx);
             }))
-            // Files dragged over this tab (from Arke or from Windows) switch to it after a short wait.
+            // Files dragged over this tab (from Gho or from Windows) switch to it after a short wait.
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<crate::explorer::DraggedFiles>, window, cx| {
                 this.spring_hover(id, e.bounds.contains(&e.event.position), window, cx);
             }))

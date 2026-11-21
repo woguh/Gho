@@ -5,10 +5,10 @@
 //! check, a sandbox, a cloud client) holds up everything. File Explorer and most file managers
 //! have that delay; Directory Opus queries extensions one by one instead.
 //!
-//! Arke still reads the whole Windows menu (`win_menu::query`), which stays the reference for
+//! Gho still reads the whole Windows menu (`win_menu::query`), which stays the reference for
 //! "Show more options". Next to it, the menu host can find the extensions that apply to an item
 //! ([`handlers`]) and load any of them on its own thread (`win_menu::query_handler`), all at the
-//! same time. Items the user pinned to the top of Arke's menu then show as soon as their own
+//! same time. Items the user pinned to the top of Gho's menu then show as soon as their own
 //! extension answers, instead of after the slowest one. How long each extension took is logged,
 //! so a slow one can be named.
 //!
@@ -92,7 +92,7 @@ fn is_clsid(s: &str) -> bool {
     s.len() == 38 && s.starts_with('{') && s.ends_with('}')
 }
 
-/// The extensions that apply to `paths` (Arke's selection is in one folder; the first item
+/// The extensions that apply to `paths` (Gho's selection is in one folder; the first item
 /// decides, as in File Explorer), or to the folder's empty space. Reads the registry only.
 pub(crate) fn handlers(paths: &[PathBuf], background: bool) -> Vec<MenuHandler> {
     let Some(first) = paths.first() else {
@@ -257,7 +257,7 @@ mod tests {
     /// file, each class once.
     #[test]
     fn real_handlers_for_a_file() {
-        let file = std::env::temp_dir().join(format!("arke-menu-parts-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("gho-menu-parts-{}.txt", std::process::id()));
         std::fs::write(&file, b"x").unwrap();
         let found = handlers(std::slice::from_ref(&file), false);
         let _ = std::fs::remove_file(&file);
@@ -291,7 +291,7 @@ mod timing {
     use super::*;
 
     fn time(paths: &[PathBuf], background: bool, label: &str) {
-        // One group per menu, as Arke asks: a newer group releases the older ones' menus, so a
+        // One group per menu, as Gho asks: a newer group releases the older ones' menus, so a
         // group per extension would expire all but the last.
         static GROUP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
         let started = Instant::now();
@@ -300,7 +300,7 @@ mod timing {
         if let Ok(menu) = &whole {
             crate::win_menu::release(menu.session);
         }
-        let only = std::env::var("ARKE_TIMING_ONLY").ok();
+        let only = std::env::var("GHO_TIMING_ONLY").ok();
         let found: Vec<MenuHandler> = handlers(paths, background)
             .into_iter()
             .filter(|h| only.as_deref().is_none_or(|o| h.name.contains(o)))
@@ -322,7 +322,7 @@ mod timing {
                     let ms = started.elapsed().as_millis();
                     let items = menu.as_ref().map_or(0, |m| m.entries.len());
                     if let Ok(m) = &menu
-                        && std::env::var_os("ARKE_TIMING_ONLY").is_some()
+                        && std::env::var_os("GHO_TIMING_ONLY").is_some()
                     {
                         println!(
                             "{:#?}",
@@ -394,7 +394,7 @@ mod timing {
     #[test]
     #[ignore = "loads this machine's shell extensions; run by hand"]
     fn menu_extension_timing() {
-        let dir = std::env::temp_dir().join("arke-menu-timing");
+        let dir = std::env::temp_dir().join("gho-menu-timing");
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["a.txt", "b.zip", "c.png", "d.pdf"] {
             std::fs::write(dir.join(name), b"x").unwrap();
@@ -527,7 +527,7 @@ mod leftovers {
     #[ignore = "loads this machine's shell extensions; run by hand"]
     fn menu_thread_leftovers() {
         const ROUNDS: usize = 10;
-        let dir = std::env::temp_dir().join("arke-menu-leftovers");
+        let dir = std::env::temp_dir().join("gho-menu-leftovers");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
         std::fs::write(&file, b"x").unwrap();

@@ -464,7 +464,7 @@ mod tests {
     }
 
     /// Peak memory while three threads (as many as the thumbnail loader runs) make 256 px grid
-    /// thumbnails of the JPEGs in `ARKE_PHOTOS` (default `%TEMP%\arke-test-d1-photos`). Run with
+    /// thumbnails of the JPEGs in `GHO_PHOTOS` (default `%TEMP%\gho-test-d1-photos`). Run with
     /// `cargo nextest run -p arke-core --run-ignored only --no-capture -E 'test(thumbnail_peak_memory)'`.
     #[cfg(windows)]
     #[test]
@@ -475,8 +475,8 @@ mod tests {
     )]
     fn thumbnail_peak_memory() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let dir = std::env::var_os("ARKE_PHOTOS").map_or_else(
-            || std::env::temp_dir().join("arke-test-d1-photos"),
+        let dir = std::env::var_os("GHO_PHOTOS").map_or_else(
+            || std::env::temp_dir().join("gho-test-d1-photos"),
             std::path::PathBuf::from,
         );
         let files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)

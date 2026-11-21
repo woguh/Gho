@@ -3,11 +3,11 @@
 //! An archive manager (7-Zip, NanaZip and others built on 7-Zip; WinRAR) can't know where a drop
 //! lands, so it extracts what was dragged to a temp folder and lists those files. 7-Zip deletes
 //! that folder as soon as the drop returns; it doesn't support a drop finishing later
-//! (`IDataObjectAsyncCapability`). Arke's transfers run in the background after the drop, so
+//! (`IDataObjectAsyncCapability`). Gho's transfers run in the background after the drop, so
 //! they found the files gone.
 //!
-//! So dropped files under the temp folder are hard-linked into a folder of Arke's own,
-//! `%TEMP%\Arke drops\<n>`, before the drop returns: the same drive, so nothing is copied and
+//! So dropped files under the temp folder are hard-linked into a folder of Gho's own,
+//! `%TEMP%\Gho drops\<n>`, before the drop returns: the same drive, so nothing is copied and
 //! it's instant whatever the size. The transfer then moves them from there, and the source can
 //! delete its own copies whenever it likes. Where links aren't possible (a drive without them),
 //! the file is copied instead. Files elsewhere are left as they are.
@@ -32,12 +32,12 @@ pub(crate) fn hold_temp_drop(paths: Vec<PathBuf>) -> (Vec<PathBuf>, bool) {
     hold_in(paths, &temp, &drops_root(&temp))
 }
 
-/// `%TEMP%\Arke drops`.
+/// `%TEMP%\Gho drops`.
 fn drops_root(temp: &Path) -> PathBuf {
-    temp.join("Arke drops")
+    temp.join("Gho drops")
 }
 
-/// A new, empty folder of Arke's own in the temp folder to hold a drop in. Clears the ones
+/// A new, empty folder of Gho's own in the temp folder to hold a drop in. Clears the ones
 /// finished transfers emptied.
 pub(crate) fn new_drop_folder() -> std::io::Result<PathBuf> {
     let root = drops_root(&std::env::temp_dir());
@@ -129,8 +129,13 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// How long another process's empty held-drop folder is left alone: it may be about to be
+/// filled (a drop in another Gho, or a test run beside this one).
+const OTHERS_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Removes held-drop folders that finished transfers left empty (with empty folders inside).
-/// Anything still holding files stays: its transfer may still run, or have failed.
+/// Anything still holding files stays: its transfer may still run, or have failed. Another
+/// process's folders go only once they are old, since an empty one may be a drop in progress.
 fn prune(root: &Path) {
     fn remove_if_empty(dir: &Path) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -149,8 +154,17 @@ fn prune(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
+    let own = format!("{}-", std::process::id());
     for entry in entries.flatten() {
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let ours = entry.file_name().to_string_lossy().starts_with(&own);
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > OTHERS_GRACE));
+        if ours || old {
             remove_if_empty(&entry.path());
         }
     }
@@ -162,7 +176,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("arke-hold-test-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("gho-hold-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -174,7 +188,7 @@ mod tests {
     fn temp_files_are_held_and_others_left() {
         let base = scratch("held");
         let temp = base.join("temp");
-        let root = temp.join("Arke drops");
+        let root = temp.join("Gho drops");
         let extracted = temp.join("7zE1234");
         std::fs::create_dir_all(extracted.join("folder").join("deep")).unwrap();
         std::fs::write(extracted.join("a.txt"), b"alpha").unwrap();
@@ -214,12 +228,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Nothing in the temp folder: nothing happens, not even the folder of Arke's own.
+    /// Nothing in the temp folder: nothing happens, not even the folder of Gho's own.
     #[test]
     fn drops_from_elsewhere_are_untouched() {
         let base = scratch("elsewhere");
         let temp = base.join("temp");
-        let root = temp.join("Arke drops");
+        let root = temp.join("Gho drops");
         let file = base.join("e.txt");
         std::fs::write(&file, b"x").unwrap();
         let (paths, any) = hold_in(vec![file.clone()], &temp, &root);

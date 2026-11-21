@@ -1,10 +1,10 @@
-//! "Open folders in Arke": shows folders opened from anywhere in Arke instead of File Explorer.
+//! "Open folders in Gho": shows folders opened from anywhere in Gho instead of File Explorer.
 //!
 //! This is the net for what the folder handler registration (`folder_handler.rs`) cannot reach:
 //! `explorer.exe /select,...` and any program that opens a File Explorer window directly. Folder
-//! opens through the shell (double click, Win+E, "Show in folder" of browsers and editors) go to Arke
-//! through the registration and never create an Explorer window. Windows that Arke itself sent to
-//! Explorer (`arke.exe` as the folder handler hands everything it can't show to `explorer.exe`) are
+//! opens through the shell (double click, Win+E, "Show in folder" of browsers and editors) go to Gho
+//! through the registration and never create an Explorer window. Windows that Gho itself sent to
+//! Explorer (`gho.exe` as the folder handler hands everything it can't show to `explorer.exe`) are
 //! never taken back: both sides decide with the same `core::takeover::classify`.
 //!
 //! Only documented shell automation is used, no registry, hooks or injection:
@@ -13,17 +13,17 @@
 //! - A new top-level `CabinetWClass` window (its `HWND` wasn't seen before; Windows 11 tabs share
 //!   their window's handle, so tabs in a window the user is already using are never touched) is
 //!   read through `IShellBrowser` -> `IFolderView2`: the folder's parsing name and its selection.
-//! - `core::takeover::classify` decides whether Arke can show that folder. If so the window is
-//!   hidden, Arke opens the folder (with the selection) and only then the Explorer window is closed
+//! - `core::takeover::classify` decides whether Gho can show that folder. If so the window is
+//!   hidden, Gho opens the folder (with the selection) and only then the Explorer window is closed
 //!   with `IWebBrowser2::Quit`. Anything else is never touched.
 //!
 //! Left alone: File Explorer opened on purpose (a window at Home or This PC: the taskbar, Start or a
-//! bare `explorer.exe`), windows opened while Shift is held, windows of elevated processes, windows Arke
-//! itself asked Explorer for ("Show in File Explorer", see [`note_reveal`]), and every folder Arke
+//! bare `explorer.exe`), windows opened while Shift is held, windows of elevated processes, windows Gho
+//! itself asked Explorer for ("Show in File Explorer", see [`note_reveal`]), and every folder Gho
 //! cannot show (Control Panel, Network, phones, archives, search results, ...).
 //!
 //! Everything runs on one dedicated STA thread with a message loop (COM events arrive as window
-//! messages). `ARKE_TAKEOVER_TEST_ROOT` restricts the takeover to folders inside that directory, so
+//! messages). `GHO_TAKEOVER_TEST_ROOT` restricts the takeover to folders inside that directory, so
 //! live checks never touch the tester's own Explorer windows.
 
 use std::collections::HashSet;
@@ -64,17 +64,17 @@ use windows::core::{GUID, Interface, PCWSTR, implement};
 const VIEW_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long to wait for a selection ("Show in folder" sets it right after navigating).
 const SELECTION_WAIT: Duration = Duration::from_millis(300);
-/// How long Arke has to open its window before Explorer's is shown again.
+/// How long Gho has to open its window before Explorer's is shown again.
 const OPEN_TIMEOUT: Duration = Duration::from_millis(2500);
 /// Poll interval while a new window is being examined.
 const FAST_TICK_MS: u32 = 10;
 /// Safety net in case an event is missed or the shell's window list went away.
 const SLOW_TICK_MS: u32 = 2000;
 
-/// Folders Arke itself handed to Explorer.
+/// Folders Gho itself handed to Explorer.
 static BYPASS: LazyLock<Mutex<Bypass>> = LazyLock::new(|| Mutex::new(Bypass::default()));
 
-/// Arke is about to open `path` in Explorer ("Show in File Explorer"); that window is not taken
+/// Gho is about to open `path` in Explorer ("Show in File Explorer"); that window is not taken
 /// over.
 pub(crate) fn note_reveal(path: &Path, select: bool) {
     // Servers never reach Explorer (the remote shell refuses them first); keep them out anyway.
@@ -84,14 +84,14 @@ pub(crate) fn note_reveal(path: &Path, select: bool) {
     BYPASS.lock().add(path, select, Instant::now());
 }
 
-/// A folder to show in Arke.
+/// A folder to show in Gho.
 pub(crate) struct OpenRequest {
     pub(crate) target: Target,
     /// File names to select (items directly in the folder).
     pub(crate) select: Vec<String>,
     /// Thread of the Explorer window being replaced; it owns the foreground until it goes.
     pub(crate) explorer_thread: u32,
-    /// Answered `true` once Arke has a window for it; Explorer's window is closed only then.
+    /// Answered `true` once Gho has a window for it; Explorer's window is closed only then.
     pub(crate) reply: flume::Sender<bool>,
 }
 
@@ -210,7 +210,7 @@ enum Stage {
         view_ready: Option<Instant>,
         hidden_after: Duration,
     },
-    /// Arke was asked to open it; waiting for the answer.
+    /// Gho was asked to open it; waiting for the answer.
     Opening {
         reply: flume::Receiver<bool>,
         since: Instant,
@@ -246,7 +246,7 @@ fn run(tx: &flume::Sender<OpenRequest>, thread_id: &AtomicU32, stopped: &AtomicB
         return;
     }
     let registered = Arc::new(AtomicBool::new(false));
-    let test_root = std::env::var_os("ARKE_TAKEOVER_TEST_ROOT").map(PathBuf::from);
+    let test_root = std::env::var_os("GHO_TAKEOVER_TEST_ROOT").map(PathBuf::from);
     let mut connection = connect(&registered);
     let Some((windows, _)) = connection.as_ref() else {
         log::warn!("takeover: cannot reach the shell's window list, not watching");
@@ -586,7 +586,7 @@ impl Watch {
                 let Some(target) = self.decide(c, hwnd, &parsing, attrs) else {
                     return true;
                 };
-                // Hide right away so the window doesn't linger while Arke opens.
+                // Hide right away so the window doesn't linger while Gho opens.
                 // SAFETY: asynchronous post to a window handle.
                 let _ = unsafe { ShowWindowAsync(hwnd, SW_HIDE) };
                 c.stage = Stage::Selecting {
@@ -646,7 +646,7 @@ impl Watch {
                     reply,
                 };
                 if self.tx.send(request).is_err() {
-                    // Arke is shutting down.
+                    // Gho is shutting down.
                     // SAFETY: asynchronous post to a window handle.
                     let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOWNA) };
                     return true;
@@ -669,7 +669,7 @@ impl Watch {
                     // SAFETY: valid interface pointer; closes the Explorer window.
                     let closed = unsafe { c.browser.Quit() };
                     log::info!(
-                        "takeover: Explorer window visible {} ms before hiding, Arke opened in {} ms, \
+                        "takeover: Explorer window visible {} ms before hiding, Gho opened in {} ms, \
                          {} ms from the window appearing to closing it, {} selected ({})",
                         shown.as_millis(),
                         now.duration_since(*since).as_millis(),
@@ -681,7 +681,7 @@ impl Watch {
                 }
                 Ok(false) | Err(flume::TryRecvError::Disconnected) => {
                     log::warn!(
-                        "takeover: Arke could not open the folder, leaving Explorer's window"
+                        "takeover: Gho could not open the folder, leaving Explorer's window"
                     );
                     // SAFETY: asynchronous post to a window handle.
                     let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOWNA) };
@@ -729,7 +729,7 @@ impl Watch {
         if let Target::Folder(folder) = &target
             && BYPASS.lock().take(folder, Instant::now())
         {
-            log::info!("takeover: Arke asked for this window, leaving {parsing} to Explorer");
+            log::info!("takeover: Gho asked for this window, leaving {parsing} to Explorer");
             return None;
         }
         Some(target)

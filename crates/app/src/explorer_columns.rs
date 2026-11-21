@@ -47,6 +47,7 @@ pub(crate) struct ParentColumn {
     /// `None` while listing
     pub(crate) entries: Option<Arc<Vec<Entry>>>,
     pub(crate) scroll: UniformListScrollHandle,
+    wheel: crate::wheel_scroll::WheelScroll,
 }
 
 impl Explorer {
@@ -72,6 +73,7 @@ impl Explorer {
             dir: parent.clone(),
             entries: None,
             scroll: UniformListScrollHandle::new(),
+            wheel: Default::default(),
         });
         let fs = Arc::clone(&self.services.fs);
         let probe = self.services.shell.net_probe();
@@ -242,19 +244,21 @@ impl Explorer {
                 .child(rust_i18n::t!("info.loading").to_string())
                 .into_any_element();
         };
+        let list = uniform_list(
+            "parent-column",
+            entries.len(),
+            cx.processor(|this, range: Range<usize>, window, cx| {
+                this.render_parent_rows(range, window, cx)
+            }),
+        )
+        .track_scroll(&parent.scroll)
+        .px(theme::s_8())
+        .flex_1();
         column
-            .child(
-                uniform_list(
-                    "parent-column",
-                    entries.len(),
-                    cx.processor(|this, range: Range<usize>, window, cx| {
-                        this.render_parent_rows(range, window, cx)
-                    }),
-                )
-                .track_scroll(&parent.scroll)
-                .px(theme::s_8())
-                .flex_1(),
-            )
+            .child(parent.wheel.attach(
+                list,
+                parent.scroll.0.borrow().base_handle.clone(),
+            ))
             .into_any_element()
     }
 

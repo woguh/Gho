@@ -1,7 +1,7 @@
 //! Settings page (Ctrl+,, the sidebar Settings entry, or the title bar context menu).
 //!
 //! Like Files and Windows 11 Settings it lives in the content area with the sidebar still visible.
-//! Categories on the left of the paper, the selected category on the right. Each setting is a card
+//! Section links on the left, with all settings in one scrollable page on the right. Each setting is a card
 //! (icon, name and description, control on the right). Controls are a switch, a dropdown, or an
 //! expander for choices that need a preview.
 //!
@@ -29,11 +29,12 @@ use crate::assets::Icon;
 use crate::explorer::ViewMode;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{
-    Accent, DarkShade, Density, FolderOrder, Language, Material, NavScope, NewTabAction, Settings,
+    Accent, DarkShade, Density, FolderOrder, Language, NavScope, NewTabAction, Settings,
     SettingsStore, SortBy, StartLocation, TabLayout, ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
+use crate::wheel_scroll::WheelScroll;
 
 actions!(
     workspace,
@@ -78,6 +79,7 @@ pub(super) struct SettingsPage {
     pub(super) owner: super::pages::Owner,
     scroll: ScrollHandle,
     scrollbar_drag: ScrollbarDrag,
+    wheel: WheelScroll,
     /// The report text box in About › Report a problem, which scrolls inside the page.
     pub(super) report_scroll: ScrollHandle,
     pub(super) report_scrollbar: ScrollbarDrag,
@@ -91,6 +93,12 @@ pub(super) struct SettingsPage {
     _image_input: Subscription,
     /// Installed fonts, listed in the background when the page opens.
     fonts: std::rc::Rc<Vec<SharedString>>,
+    font_search: Entity<TextInput>,
+    _font_search: Subscription,
+    font_scroll: UniformListScrollHandle,
+    font_scrollbar: ScrollbarDrag,
+    font_picker_open: bool,
+    browsing_fonts: bool,
     /// Selected category index.
     pub(super) category: usize,
     /// Settings import path input; the last export/import result is in `backup`.
@@ -117,8 +125,86 @@ pub(super) struct SettingsPage {
     backdrop: Option<BackdropThumb>,
     /// Whether the opacity slider is being dragged.
     slider_drag: std::rc::Rc<std::cell::Cell<bool>>,
-    /// "Remove Arke from this PC" confirmation, when open.
+    transparency_drag: Rc<std::cell::Cell<bool>>,
+    /// "Remove Gho from this PC" confirmation, when open.
     pub(super) uninstall: Option<super::uninstall_page::UninstallAsk>,
+}
+
+impl SettingsPage {
+    pub(super) fn scroll_to_category(&mut self, category: usize) {
+        self.wheel.cancel();
+        self.category = category;
+        self.dropdown = None;
+        self.font_picker_open = false;
+        LAST_TOGGLE.set(None);
+        self.scroll.scroll_to_top_of_item(category);
+    }
+}
+
+/// Keep offscreen rows in the layout so scroll positions stay stable, while skipping
+/// their hitboxes, text painting and accessibility nodes until they enter the viewport.
+pub(super) struct VisibleSetting(pub(super) AnyElement);
+
+impl IntoElement for VisibleSetting {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for VisibleSetting {
+    type RequestLayoutState = ();
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let visible = bounds.intersects(&window.content_mask().bounds);
+        if visible {
+            self.0.prepaint(window, cx);
+        }
+        visible
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        visible: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *visible {
+            self.0.paint(window, cx);
+        }
+    }
 }
 
 /// The background image card's thumbnail.
@@ -191,6 +277,10 @@ type OptionFont = std::rc::Rc<dyn Fn(usize) -> Option<SharedString>>;
 struct Dropdown {
     id: &'static str,
     cursor: usize,
+    /// Whether the cursor is shown: only once an arrow key moved it. Opened with the mouse, the
+    /// row under the pointer is the only one lit, as in a Windows combo box; the current row lit
+    /// next to the hovered one read as two selections.
+    keyboard: bool,
     options: Vec<Applier>,
     /// The window its list is drawn in (`popup.rs`).
     popup: crate::popup::Single,
@@ -240,8 +330,8 @@ fn font_list_w() -> gpui::Pixels {
 /// Context for drawing controls: the open dropdown, who to update, and the viewport size
 /// (the outside layer has to cover it).
 pub(super) struct Ui {
-    /// Open dropdown and the keyboard cursor in it.
-    open: Option<(&'static str, usize)>,
+    /// Open dropdown and the keyboard cursor in it, while shown.
+    open: Option<(&'static str, Option<usize>)>,
     workspace: WeakEntity<Workspace>,
     viewport: gpui::Size<gpui::Pixels>,
     list_scroll: UniformListScrollHandle,
@@ -266,12 +356,12 @@ fn set_dropdown(workspace: &WeakEntity<Workspace>, dropdown: Option<Dropdown>, c
 const HUE_STEP: f32 = 10.;
 const HUE_STEPS: usize = 36;
 
-/// Accent color for the hex input; defaults to Arke orange.
+/// Accent color for the hex input; defaults to Gho orange.
 fn accent_color(accent: Accent) -> u32 {
-    chosen_accent(accent).unwrap_or(theme::ARKE_ACCENT)
+    chosen_accent(accent).unwrap_or(theme::GHO_ACCENT)
 }
 
-/// Index of the About category; the "Import Arke settings" context menu opens it directly.
+/// Index of the About category; the "Import Gho settings" context menu opens it directly.
 pub(super) const ABOUT: usize = 7;
 
 /// Changes a setting: applies now, saves in the background shortly after.
@@ -322,6 +412,17 @@ impl Workspace {
         let import_sub = cx.subscribe_in(&import_input, window, Self::on_import_input);
         let app_input = cx.new(|cx| TextInput::new(t!("openwith.placeholder").to_string(), cx));
         let app_sub = cx.subscribe_in(&app_input, window, Self::on_app_input);
+        let font_search = cx.new(|cx| {
+            TextInput::new(t!("settings.font_search").into_owned(), cx).with_blinking_caret()
+        });
+        let font_scroll = UniformListScrollHandle::new();
+        let search_scroll = font_scroll.clone();
+        let font_search_sub = cx.subscribe(&font_search, move |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Changed) {
+                search_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+                cx.notify();
+            }
+        });
         let shortcuts = super::shortcuts::Page::new(window, cx);
         // List fonts in the background; there can be hundreds.
         let text_system = Arc::clone(cx.text_system());
@@ -330,12 +431,14 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move { text_system.all_font_names() })
                 .await;
-            let fonts: Vec<SharedString> = names
+            let mut fonts: Vec<_> = names
                 .into_iter()
                 // Names starting with @ are vertical-writing variants of the same font.
                 .filter(|name| !name.starts_with('@'))
-                .map(SharedString::from)
                 .collect();
+            fonts.sort_by_cached_key(|name| name.to_lowercase());
+            fonts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            let fonts: Vec<SharedString> = fonts.into_iter().map(SharedString::from).collect();
             let _ = this.update(cx, |this, cx| {
                 if let Some(page) = &mut this.settings_panel {
                     page.fonts = std::rc::Rc::new(fonts);
@@ -349,6 +452,7 @@ impl Workspace {
             owner,
             scroll: ScrollHandle::new(),
             scrollbar_drag: ScrollbarDrag::default(),
+            wheel: WheelScroll::default(),
             report_scroll: ScrollHandle::new(),
             report_scrollbar: ScrollbarDrag::default(),
             accent_input,
@@ -356,9 +460,14 @@ impl Workspace {
             image_input,
             _image_input: image_sub,
             fonts: std::rc::Rc::default(),
-            // Theme and accent show their previews right away; the rest stay collapsed to keep
-            // the page short.
-            expanded: HashSet::from(["theme", "accent"]),
+            font_search,
+            _font_search: font_search_sub,
+            font_scroll,
+            font_scrollbar: ScrollbarDrag::default(),
+            font_picker_open: false,
+            browsing_fonts: false,
+            // Keep the common controls visible when Settings opens.
+            expanded: HashSet::new(),
             category: 0,
             import_input,
             _import_input: import_sub,
@@ -373,6 +482,7 @@ impl Workspace {
             dropdown_buttons: Rc::default(),
             backdrop: None,
             slider_drag: std::rc::Rc::default(),
+            transparency_drag: Rc::default(),
             uninstall: None,
         });
         self.sync_backdrop_thumb(cx);
@@ -543,7 +653,7 @@ impl Workspace {
             .position(|t| t == title)
             .expect("no such settings category");
         if let Some(page) = &mut self.settings_panel {
-            page.category = ix;
+            page.scroll_to_category(ix);
         }
         cx.notify();
     }
@@ -567,6 +677,35 @@ impl Workspace {
         self.settings_panel
             .as_ref()
             .map(|p| (p.scroll.offset().y, p.report_scroll.offset().y))
+    }
+
+    /// The open dropdown's list as placed on the screen (physical pixels), once placed.
+    #[cfg(test)]
+    pub(crate) fn settings_dropdown_placed_for_test(&self) -> Option<crate::popup::ScreenRect> {
+        self.settings_panel
+            .as_ref()?
+            .dropdown
+            .as_ref()?
+            .popup
+            .placed()
+    }
+
+    /// The open dropdown's list as last drawn on the screen (physical pixels).
+    #[cfg(test)]
+    pub(crate) fn settings_dropdown_drawn_for_test(&self) -> Option<crate::popup::ScreenRect> {
+        self.settings_panel
+            .as_ref()?
+            .dropdown
+            .as_ref()?
+            .popup
+            .drawn_on_screen()
+    }
+
+    /// The open dropdown's keyboard cursor and whether it is shown.
+    #[cfg(test)]
+    pub(crate) fn settings_dropdown_cursor_for_test(&self) -> Option<(usize, bool)> {
+        let dropdown = self.settings_panel.as_ref()?.dropdown.as_ref()?;
+        Some((dropdown.cursor, dropdown.keyboard))
     }
 
     /// Presses Browse on the background image card (`image`) or the Open-with card.
@@ -651,6 +790,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(page) = &mut self.settings_panel
+            && std::mem::take(&mut page.font_picker_open)
+        {
+            window.focus(&page.focus, cx);
+            cx.notify();
+            return;
+        }
         // Esc closes the dropdown first; a second Esc leaves the page.
         if let Some(page) = &mut self.settings_panel
             && page.dropdown.take().is_some()
@@ -732,6 +878,7 @@ impl Workspace {
             return;
         };
         let last = dropdown.options.len().saturating_sub(1);
+        dropdown.keyboard = true;
         dropdown.cursor = if down {
             (dropdown.cursor + 1).min(last)
         } else {
@@ -850,7 +997,7 @@ impl Workspace {
         let s = SettingsStore::global(cx).read(cx).settings.clone();
         let top_bar = Self::render_settings_top_bar(window, cx);
         let compact = self.last_viewport_width < nav_compact_below();
-        let mut categories = Self::settings_sections(&s, page, window, cx);
+        let categories = Self::settings_sections(&s, page, window, cx);
         let selected = page.category.min(categories.len().saturating_sub(1));
         let nav = div()
             .id("settings-nav")
@@ -862,8 +1009,6 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(theme::s_2())
-            .border_r_1()
-            .border_color(theme::line())
             .children(
                 categories
                     .iter()
@@ -875,7 +1020,7 @@ impl Workspace {
                             .a11y_lazy(gpui::Role::Tab, || title.to_string())
                             .aria_selected(on)
                             .relative()
-                            .h(theme::h_row() + theme::s_4())
+                            .h(theme::h_row())
                             .px(theme::s_12())
                             .flex()
                             .items_center()
@@ -906,26 +1051,23 @@ impl Workspace {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
-                                        .when(on, |d| d.font_weight(theme::FW_STRONG))
+                                        .text_size(theme::fs_14())
+                                        .font_weight(theme::FW_STRONG)
                                         .child(title.to_string()),
                                 )
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(page) = &mut this.settings_panel
-                                    && page.category != ix
-                                {
-                                    page.category = ix;
-                                    page.dropdown = None;
-                                    LAST_TOGGLE.set(None);
-                                    // Start at the top when switching category.
-                                    page.scroll.set_offset(point(px(0.), px(0.)));
+                                if let Some(page) = &mut this.settings_panel {
+                                    page.scroll_to_category(ix);
                                 }
                                 cx.notify();
                             }))
                     })
                     .collect::<Vec<_>>(),
             );
-        let (title, _, cards) = categories.swap_remove(selected);
+        let last = categories.len().saturating_sub(1);
+        let scroll = page.scroll.clone();
+        let workspace = cx.entity().downgrade();
         let body = div()
             .id("settings-scroll")
             .size_full()
@@ -933,13 +1075,15 @@ impl Workspace {
             .track_scroll(&page.scroll)
             .flex()
             .flex_col()
-            .child(
-                // Centered column with symmetric padding.
-                div()
+            .children(categories.into_iter().enumerate().map(|(index, (title, _, cards))| {
+                VisibleSetting(div()
+                    .id(("settings-section", index))
+                    .flex_none()
                     .w_full()
-                    .px(theme::s_32())
-                    .pt(theme::s_24())
-                    .pb(theme::s_32())
+                    .when(index == last, |d| d.min_h_full())
+                    .px(theme::s_24())
+                    .pt(theme::s_16())
+                    .pb(theme::s_24())
                     .flex()
                     .justify_center()
                     .child(
@@ -951,7 +1095,7 @@ impl Workspace {
                             .gap(theme::s_4())
                             .child(
                                 div()
-                                    .pb(theme::s_4())
+                                    .pb(theme::s_8())
                                     .text_size(theme::fs_24())
                                     .font_weight(theme::FW_STRONG)
                                     .child(title.into_owned()),
@@ -961,15 +1105,32 @@ impl Workspace {
                                     .flex()
                                     .flex_col()
                                     .gap(theme::s_8())
-                                    .children(cards)
-                                    .with_animation(
-                                        ("settings-category-body", selected),
-                                        anim(),
-                                        |el, t| crate::motion::slide_in(el, t, 0., ANIM_SLIDE),
-                                    ),
+                                    .children(cards.into_iter().map(VisibleSetting)),
                             ),
-                    ),
-            );
+                    )
+                    .into_any_element())
+            }));
+        let body = page.wheel.attach(body, page.scroll.clone());
+        let follow_scroll = gpui::canvas(
+            move |_, _, cx| {
+                let section = scroll.top_item().min(last);
+                if section != selected {
+                    let workspace = workspace.clone();
+                    cx.defer(move |cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            if let Some(page) = &mut this.settings_panel
+                                && page.scroll.top_item().min(last) == section
+                                && page.category != section
+                            {
+                                page.category = section;
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        ).absolute().size_0();
         Some(
             div()
                 .id("settings-page")
@@ -986,6 +1147,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .child(top_bar)
+                .children(self.tab_strip_under_bar(window, cx))
                 .child(
                     // Same paper surface as the file list.
                     div()
@@ -1011,18 +1173,18 @@ impl Workspace {
                             page.scroll.clone(),
                             Rc::clone(&page.scrollbar_drag),
                         ))
+                        .child(follow_scroll)
                         .children(self.render_uninstall_dialog(cx)),
                 )
                 .into_any_element(),
         )
     }
 
-    /// Settings top bar: back button (horizontal tabs only), title, drag area, caption buttons.
+    /// Settings top bar: title, drag area, caption buttons.
     fn render_settings_top_bar(
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let horizontal = Self::horizontal_tabs(cx);
         div()
             .h(theme::h_bar())
             .flex_none()
@@ -1030,18 +1192,6 @@ impl Workspace {
             .items_center()
             .gap(theme::s_2())
             .pr(theme::s_8())
-            // With horizontal tabs the sidebar has no back button, so add one here.
-            .when(horizontal, |d| {
-                d.child(crate::explorer::ghost_button(
-                    "settings-back",
-                    Icon::ArrowLeft,
-                    true,
-                    t!("nav.back"),
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.close_settings(&CloseSettings, window, cx);
-                    }),
-                ))
-            })
             .child(
                 div()
                     .flex()
@@ -1062,9 +1212,7 @@ impl Workspace {
                     ),
             )
             .child(super::drag_area("settings-drag", cx).flex_1().h_full())
-            .when(!horizontal, |d| {
-                d.child(crate::explorer::caption_buttons(window))
-            })
+            .child(crate::explorer::caption_buttons(window))
     }
 
     /// Each category (name, icon) and its cards.
@@ -1079,7 +1227,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<(Cow<'static, str>, Icon, Vec<AnyElement>)> {
         let ui = Ui {
-            open: page.dropdown.as_ref().map(|d| (d.id, d.cursor)),
+            open: page
+                .dropdown
+                .as_ref()
+                .map(|d| (d.id, d.keyboard.then_some(d.cursor))),
             workspace: cx.entity().downgrade(),
             viewport: window.viewport_size(),
             list_scroll: page.list_scroll.clone(),
@@ -1087,24 +1238,6 @@ impl Workspace {
             buttons: Rc::clone(&page.dropdown_buttons),
         };
         let ui = &ui;
-        let material = theme::mica_available().then(|| {
-            card(
-                Icon::Window,
-                t!("settings.material"),
-                Some(t!("settings.material_desc")),
-                choice(
-                    "material",
-                    &[
-                        (Material::Mica, t!("material.mica")),
-                        (Material::MicaAlt, t!("material.mica_alt")),
-                        (Material::Solid, t!("material.solid")),
-                    ],
-                    s.material,
-                    |st, v| st.material = v,
-                    ui,
-                ),
-            )
-        });
         let mut appearance = vec![expander(
             "theme",
             Icon::Theme,
@@ -1115,7 +1248,7 @@ impl Workspace {
             theme_body(s),
             cx,
         )];
-        appearance.extend(material);
+        appearance.push(transparency_card(s, page));
         appearance.extend([
             expander(
                 "accent",
@@ -1147,23 +1280,26 @@ impl Workspace {
                 background_body(s, page, window, cx),
                 cx,
             ),
-            font_card(s, &page.fonts, ui),
-            card(
-                Icon::Density,
-                t!("settings.density"),
-                None,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme::s_8())
-                    .child(choice(
+            font_card(s, page, ui, cx),
+            // One card, each choice on a row of its own with its name (#230).
+            div()
+                .flex()
+                .flex_col()
+                .child(card(
+                    Icon::Density,
+                    t!("settings.ui_scale"),
+                    None,
+                    choice(
                         "ui-scale",
                         &theme::SCALES.map(|pct| (pct, Cow::Owned(format!("{pct}%")))),
                         s.ui_scale,
                         |st, v: u32| st.ui_scale = v,
                         ui,
-                    ))
-                    .child(choice(
+                    ),
+                ))
+                .child(sub_row(
+                    t!("settings.list_density"),
+                    choice(
                         "density",
                         &[
                             (Density::Compact, t!("density.compact")),
@@ -1173,10 +1309,18 @@ impl Workspace {
                         s.density,
                         |st, v| st.density = v,
                         ui,
-                    ))
-                    .into_any_element(),
-            ),
+                    ),
+                ))
+                .into_any_element(),
             tabs_card(s, ui),
+            card(
+                Icon::Globe,
+                t!("settings.show_network_sidebar"),
+                None,
+                switch("show-network-sidebar", s.show_network_sidebar, |s| {
+                    s.show_network_sidebar = !s.show_network_sidebar;
+                }),
+            ),
             card(
                 Icon::Globe,
                 t!("settings.language"),
@@ -1249,7 +1393,9 @@ impl Workspace {
                 Icon::Image,
                 t!("settings.show_thumbnails"),
                 Some(t!("settings.show_thumbnails_desc")),
-                thumbnail_controls(s, cx),
+                switch("show-thumbnails", s.show_thumbnails, |st| {
+                    st.show_thumbnails = !st.show_thumbnails;
+                }),
             ),
             card(
                 Icon::NetDrive,
@@ -1330,6 +1476,21 @@ impl Workspace {
             ),
         ];
         let sorting = vec![
+            card(
+                Icon::Info,
+                t!("settings.selection_summary"),
+                None,
+                choice(
+                    "selection-summary-location",
+                    &[
+                        (false, t!("settings.selection_top")),
+                        (true, t!("settings.selection_bottom")),
+                    ],
+                    s.selection_bottom_right,
+                    |st, value| st.selection_bottom_right = value,
+                    ui,
+                ),
+            ),
             card(
                 Icon::ViewColumns,
                 t!("settings.columns"),
@@ -1502,7 +1663,7 @@ impl Workspace {
                 Some(t!("settings.keep_running_desc")),
                 switch("keep-running", s.keep_running, |st| {
                     st.keep_running = !st.keep_running;
-                    // Taking over Explorer only works while Arke stays in the background.
+                    // Taking over Explorer only works while Gho stays in the background.
                     if !st.keep_running {
                         st.open_folders_in_arke = false;
                     }
@@ -1525,7 +1686,7 @@ impl Workspace {
                 Some(t!("settings.win_e_desc")),
                 switch("win-e", s.win_e_opens_arke, |st| {
                     st.win_e_opens_arke = !st.win_e_opens_arke;
-                    // Only means something while Arke opens folders.
+                    // Only means something while Gho opens folders.
                     if st.win_e_opens_arke {
                         st.open_folders_in_arke = true;
                         st.keep_running = true;
@@ -1541,7 +1702,7 @@ impl Workspace {
                 }),
             ),
         ];
-        // The installer made its own Start menu shortcut; Arke's would only duplicate it.
+        // The installer made its own Start menu shortcut; Gho's would only duplicate it.
         if crate::update::installed_by_setup() {
             startup.remove(0);
         }
@@ -1564,7 +1725,9 @@ impl Workspace {
                 text_button(
                     "reveal-settings",
                     t!("settings.open_folder"),
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.reveal_settings_file(cx)),
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.reveal_settings_file(window, cx);
+                    }),
                 ),
             ),
             update,
@@ -1601,8 +1764,8 @@ impl Workspace {
             ),
             super::uninstall_page::uninstall_card(cx),
         ];
-        // Theme and colors first (material is Windows 11 only); the last five are layout.
-        let layout = appearance.split_off(appearance.len() - 5);
+        // Theme and colors first; the last six are layout.
+        let layout = appearance.split_off(appearance.len() - 6);
         let appearance = vec![
             group(Some(t!("settings.group_colors")), appearance),
             group(Some(t!("settings.group_layout")), layout),
@@ -1622,9 +1785,9 @@ impl Workspace {
         let sorting = regroup(
             sorting,
             &[
-                (Some(t!("settings.group_new_tabs")), &[3, 4, 5, 8]),
-                (Some(t!("settings.group_folder_views")), &[9]),
-                (Some(t!("settings.group_details")), &[0, 1, 2, 6, 7]),
+                (Some(t!("settings.group_new_tabs")), &[4, 5, 6, 9]),
+                (Some(t!("settings.group_folder_views")), &[10]),
+                (Some(t!("settings.group_details")), &[0, 1, 2, 3, 7, 8]),
             ],
         );
         let startup = regroup(startup, &[(None, &[3, 4, 5, 6, 7, 0, 1, 2])]);
@@ -1666,77 +1829,45 @@ impl Workspace {
         .detach();
     }
 
-    /// "Open folder": selects the settings file in Windows Explorer, on a background thread.
-    /// Deletes the thumbnail cache in the background, then redraws (the button goes away).
-    fn clear_thumbnail_cache(cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let cleared = cx
-                .background_spawn(async { crate::media::thumb_cache().clear() })
-                .await;
-            if let Err(err) = cleared {
-                log::warn!("clearing the thumbnail cache: {err}");
-            }
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
-    }
-
-    fn reveal_settings_file(&self, cx: &mut Context<Self>) {
+    /// Closes Settings and shows the settings file, selected, in the active tab (not in File
+    /// Explorer: someone who opens folders in Gho expects Gho here too).
+    fn reveal_settings_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = crate::settings::default_path() else {
             return;
         };
-        let shell = Arc::clone(&self.active_view().read(cx).services.shell);
-        crate::explorer::spawn_thread("reveal-settings", move || {
-            let _ = shell.reveal_in_explorer(&path, true);
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return;
+        };
+        self.close_settings(&super::settings_panel::CloseSettings, window, cx);
+        let name = Arc::from(name.to_string_lossy().as_ref());
+        let dir = dir.to_path_buf();
+        self.active_view().clone().update(cx, |v, cx| {
+            v.navigate_selecting(dir, arke_core::NavKind::New, Some(name), cx);
         });
     }
 }
 
-/// "Show thumbnails": the switch, with "Clear cache (size)" beside it while the cache holds
-/// anything (the size is counted at startup, off the UI thread).
-fn thumbnail_controls(s: &crate::settings::Settings, cx: &mut Context<Workspace>) -> AnyElement {
-    let toggle = switch("show-thumbnails", s.show_thumbnails, |st| {
-        st.show_thumbnails = !st.show_thumbnails;
-    });
-    let Some(bytes) = crate::media::thumb_cache()
-        .counted_disk_bytes()
-        .filter(|&b| b > 0)
-    else {
-        return toggle;
-    };
-    let size = arke_core::format::format_size_base(bytes, s.decimal_sizes);
+/// A line under a card's title row for one more of its choices: lined up with the title, without
+/// an icon of its own.
+fn sub_row(title: Cow<'static, str>, control: AnyElement) -> gpui::Div {
+    let a11y = crate::a11y::active();
+    let title = SharedString::from(title.into_owned());
     div()
+        .pl(theme::s_16() + icon_col() + theme::s_16())
+        .pr(theme::s_16())
+        .pb(theme::s_12())
         .flex()
         .items_center()
-        .gap(theme::s_12())
-        .child(text_button(
-            "clear-thumbnail-cache",
-            t!("settings.clear_thumbnail_cache", size = size),
-            cx.listener(|_, _: &ClickEvent, _, cx| Workspace::clear_thumbnail_cache(cx)),
-        ))
-        .child(toggle)
-        .into_any_element()
+        .gap(theme::s_16())
+        .when(a11y, |d| d.child(crate::a11y::label_scope(title.clone())))
+        .child(row_text(title, None))
+        .child(div().flex_none().child(control))
+        .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
 }
 
 /// Tabs: where they go, then two lines under it for one tab per folder and what Ctrl+T does
 /// (#90), all in one card.
 fn tabs_card(s: &Settings, ui: &Ui) -> AnyElement {
-    // Lined up with the card's title, without an icon of their own.
-    let a11y = crate::a11y::active();
-    let sub_row = |title: Cow<'static, str>, control: AnyElement| {
-        let title = SharedString::from(title.into_owned());
-        div()
-            .pl(theme::s_16() + icon_col() + theme::s_16())
-            .pr(theme::s_16())
-            .pb(theme::s_12())
-            .flex()
-            .items_center()
-            .gap(theme::s_16())
-            .when(a11y, |d| d.child(crate::a11y::label_scope(title.clone())))
-            .child(row_text(title, None))
-            .child(div().flex_none().child(control))
-            .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
-    };
     div()
         .flex()
         .flex_col()
@@ -1844,7 +1975,7 @@ fn about_header() -> AnyElement {
                     div()
                         .text_size(theme::fs_20())
                         .font_weight(theme::FW_STRONG)
-                        .child("Arke"),
+                        .child("Gho"),
                 )
                 .child(
                     div()
@@ -1879,11 +2010,26 @@ fn about_legal() -> AnyElement {
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
         .child(t!("settings.about_legal").into_owned())
-        .child(about_link(
-            "about-source",
-            t!("settings.source_code"),
-            |cx| super::update_page::open_url(crate::build_info::SOURCE_URL, cx),
-        ))
+        .child(
+            div()
+                .id("about-github")
+                .a11y_button(t!("settings.github"))
+                .tooltip(super::tooltip(t!("settings.github").into_owned()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(theme::h_ctl_sm())
+                .rounded(theme::r_8())
+                .hover(|d| d.bg(theme::wash()))
+                .cursor_pointer()
+                .child(
+                    svg()
+                        .path(Icon::GitHub.path())
+                        .size(theme::icon())
+                        .text_color(theme::signal()),
+                )
+                .on_click(|_, _, cx| super::update_page::open_url("https://github.com/woguh/Gho", cx)),
+        )
         .child(about_link(
             "about-licenses",
             t!("settings.licenses"),
@@ -1910,11 +2056,11 @@ fn about_link(
         .into_any_element()
 }
 
-/// "Licenses": writes the embedded license texts to `%LOCALAPPDATA%\Arke` as a `.txt`, which every
+/// "Licenses": writes the embedded license texts to `%LOCALAPPDATA%\Gho` as a `.txt`, which every
 /// PC can open (Notepad by default), and opens it. On a background thread.
 fn open_licenses() {
     crate::explorer::spawn_thread("open-licenses", || {
-        let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Arke"))
+        let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Gho"))
         else {
             return;
         };
@@ -2004,9 +2150,10 @@ pub(super) fn group_with(
     rows: Vec<AnyElement>,
 ) -> AnyElement {
     let rows = rows.into_iter().enumerate().map(|(ix, row)| {
-        div()
+        VisibleSetting(div()
             .when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
             .child(row)
+            .into_any_element())
     });
     let heading = (title.is_some() || note.is_some()).then(|| {
         div()
@@ -2156,11 +2303,10 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
     fonts: Option<OptionFont>,
     ui: &Ui,
 ) -> AnyElement {
-    let cursor = ui
-        .open
-        .filter(|(open, _)| *open == id)
-        .map(|(_, cursor)| cursor);
-    let open = cursor.is_some();
+    let (open, cursor) = match ui.open {
+        Some((open, cursor)) if open == id => (true, cursor),
+        _ => (false, None),
+    };
     let at = options
         .iter()
         .position(|(value, _)| *value == current)
@@ -2229,6 +2375,7 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
                     Some(Dropdown {
                         id,
                         cursor: at,
+                        keyboard: false,
                         options: appliers.clone(),
                         popup: crate::popup::Single::new(),
                     }),
@@ -2245,7 +2392,11 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
             },
             |_, (), _, _| {},
         )
+        // Pinned to the corner: without insets an absolute child sits where it would flow, here
+        // below the button, and the list opened a button's height too low.
         .absolute()
+        .top_0()
+        .left_0()
         .size_full(),
     );
     if !open {
@@ -2320,6 +2471,13 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
     let count = options.len();
     let row = std::rc::Rc::new(row);
     let list_scroll = ui.list_scroll.clone();
+    // At least as wide as its button, like a Windows combo box, so the edges it is lined up with
+    // match.
+    let min_w = ui
+        .buttons
+        .borrow()
+        .get(id)
+        .map_or_else(dropdown_min_w, |b| b.size.width.max(dropdown_min_w()));
     // The list is drawn in a window of its own (`popup.rs`), under the button and past the
     // window's edge when it has to be; `Workspace::sync_dropdown_popup` opens it.
     *ui.panel.borrow_mut() = Some(std::rc::Rc::new(move |_: &mut Window, _: &mut App| {
@@ -2352,7 +2510,7 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
             .occlude()
             .max_h(dropdown_max_h())
             .when(!long, gpui::StatefulInteractiveElement::overflow_y_scroll)
-            .min_w(dropdown_min_w())
+            .min_w(min_w)
             .p(theme::s_4())
             .rounded(theme::r_8())
             .bg(theme::overlay())
@@ -2698,7 +2856,7 @@ fn theme_body(s: &Settings) -> AnyElement {
                 ),
         )
         .into_any_element();
-    // Dark gray is the dark theme with Arke 0.4's gray; System uses whichever dark was picked last.
+    // Dark gray is the dark theme with Gho 0.4's gray; System uses whichever dark was picked last.
     let options = [
         (
             ThemeMode::Light,
@@ -2763,7 +2921,7 @@ fn theme_label(mode: ThemeMode, shade: DarkShade) -> String {
 /// Name of the current accent: the swatch name, or the hex value for a custom color.
 fn accent_label(accent: Accent) -> String {
     match accent {
-        Accent::Arke => t!("accent.arke").into_owned(),
+        Accent::Gho => t!("accent.arke").into_owned(),
         Accent::Windows => t!("settings.accent_windows").into_owned(),
         Accent::Color(color) => color_label(color),
     }
@@ -2806,10 +2964,10 @@ fn accent_body(s: &Settings, input: &Entity<TextInput>, window: &Window, cx: &Ap
     let mut tiles = vec![look_tile(
         ("accent", 0),
         t!("accent.arke").into_owned(),
-        current == Accent::Arke,
+        current == Accent::Gho,
         frame,
         theme::accent_default(),
-        |st| st.accent = Accent::Arke,
+        |st| st.accent = Accent::Gho,
     )];
     tiles.extend(
         theme::ACCENT_PRESETS
@@ -2927,72 +3085,190 @@ fn tint_body(s: &Settings) -> AnyElement {
         .into_any_element()
 }
 
-/// Font: every installed font, with the default first.
-fn font_card(s: &Settings, fonts: &std::rc::Rc<Vec<SharedString>>, ui: &Ui) -> AnyElement {
-    let mut options: Vec<(usize, Cow<'static, str>)> = vec![(0, t!("settings.font_default"))];
-    options.extend(
-        fonts
-            .iter()
-            .enumerate()
-            .map(|(ix, name)| (ix + 1, Cow::Owned(name.to_string()))),
-    );
-    // Fonts still loading, or the font was removed: show the configured name anyway.
-    let mut current = fonts
-        .iter()
-        .position(|name| name.as_ref() == s.font)
-        .map_or(0, |ix| ix + 1);
-    if current == 0 && !s.font.is_empty() {
-        current = options.len();
-        options.push((current, Cow::Owned(s.font.clone())));
-    }
-    // Each option is drawn in its own font; "Default" in the default UI font.
-    let names: std::rc::Rc<Vec<SharedString>> = std::rc::Rc::new(
-        options
-            .iter()
-            .enumerate()
-            .map(|(ix, (_, name))| {
-                if ix == 0 {
-                    SharedString::from(theme::DEFAULT_UI_FONT)
-                } else {
-                    SharedString::from(name.to_string())
-                }
-            })
-            .collect(),
-    );
-    let font_of: OptionFont = {
-        let names = Rc::clone(&names);
-        std::rc::Rc::new(move |ix: usize| names.get(ix).cloned())
-    };
-    // Live sample under the name, in the chosen font.
+/// The short font list contains the built-ins and fonts the user has saved.
+fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement {
+    let family = if s.font.is_empty() { theme::default_ui_font() } else { &s.font };
     let sample = div()
         .text_size(theme::fs_13())
         .text_color(theme::text_muted())
-        .when_some(names.get(current).cloned(), gpui::Styled::font_family)
+        .font_family(family.to_owned())
         .child(t!("settings.font_sample").into_owned())
         .into_any_element();
-    let fonts = Rc::clone(fonts);
-    row(
+    let workspace = ui.workspace.clone();
+    let toggle = div()
+        .id("font")
+        .a11y_combo(family.to_owned(), page.font_picker_open)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(theme::s_12())
+        .min_w(dropdown_min_w())
+        .px(theme::s_12())
+        .h(theme::h_ctl())
+        .rounded(theme::r_8())
+        .bg(theme::wash())
+        .hover(|d| d.bg(theme::wash_strong()))
+        .cursor_pointer()
+        .child(family.to_owned())
+        .child(svg().path(Icon::ChevronRight.path()).size(theme::icon_sm())
+            .text_color(theme::text_muted()))
+        .on_click(move |_, window, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                let Some(page) = &mut this.settings_panel else { return };
+                page.font_picker_open = !page.font_picker_open;
+                page.browsing_fonts = false;
+                page.font_search.update(cx, |input, cx| input.set_text("", cx));
+                if page.font_picker_open {
+                    window.focus(&page.font_search.focus_handle(cx), cx);
+                }
+                cx.notify();
+            });
+        });
+    let header = row(
         Icon::Font,
         t!("settings.font").into_owned().into(),
         Some(sample),
-        choice_with(
-            "font",
-            &options,
-            current,
-            move |ix: usize, cx| {
-                let fonts = Rc::clone(&fonts);
-                set(cx, move |st| {
-                    if ix == 0 {
-                        st.font.clear();
-                    } else if let Some(name) = fonts.get(ix - 1) {
-                        st.font = name.to_string();
-                    }
-                });
-            },
-            Some(font_of),
-            ui,
-        ),
-    )
+        toggle.into_any_element(),
+    );
+    if !page.font_picker_open {
+        return header;
+    }
+
+    let mut saved = vec!["Allo".to_owned(), "Arial".to_owned()];
+    for name in &s.added_fonts {
+        if !saved.iter().any(|item| item.eq_ignore_ascii_case(name)) {
+            saved.push(name.clone());
+        }
+    }
+    let query = page.font_search.read(cx).text().trim().to_lowercase();
+    let options: Rc<Vec<String>> = Rc::new(if page.browsing_fonts {
+        page.fonts.iter()
+            .filter(|name| name.to_lowercase().contains(&query))
+            .map(ToString::to_string)
+            .collect()
+    } else {
+        saved.into_iter().filter(|name| name.to_lowercase().contains(&query)).collect()
+    });
+    let count = options.len();
+    let browsing = page.browsing_fonts;
+    let workspace = ui.workspace.clone();
+    let current = if s.font.is_empty() { "Allo".to_owned() } else { s.font.clone() };
+    let rows = uniform_list("font-choices", count, move |range, _, _| {
+        range.map(|ix| {
+            let name = options[ix].clone();
+            let on = name == current;
+            let workspace = workspace.clone();
+            div()
+                .id(("font-choice", ix))
+                .a11y(gpui::Role::ListBoxOption, name.clone())
+                .aria_selected(on)
+                .w_full()
+                .h(theme::h_ctl())
+                .px(theme::s_8())
+                .flex()
+                .items_center()
+                .justify_between()
+                .rounded(theme::r_8())
+                .cursor_pointer()
+                .when(on, |d| d.bg(theme::wash_strong()))
+                .hover(|d| d.bg(theme::wash_strong()))
+                .child(div().truncate().child(name.clone()))
+                .children(on.then(|| svg().path(Icon::Check.path()).size(theme::icon_sm())
+                    .text_color(theme::signal())))
+                .on_click(move |_, window, cx| {
+                    set(cx, |settings| {
+                        if browsing
+                            && !["Allo", "Arial"].iter().any(|old| old.eq_ignore_ascii_case(&name))
+                            && !settings.added_fonts.iter().any(|old| old.eq_ignore_ascii_case(&name))
+                        {
+                            settings.added_fonts.push(name.clone());
+                        }
+                        settings.font = if name == "Allo" { String::new() } else { name.clone() };
+                    });
+                    let _ = workspace.update(cx, |this, cx| {
+                        if let Some(page) = &mut this.settings_panel {
+                            page.font_picker_open = false;
+                            window.focus(&page.focus, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+        }).collect::<Vec<_>>()
+    })
+    .track_scroll(&page.font_scroll)
+    .h(theme::h_ctl() * count.clamp(1, 8) as f32)
+    .flex_none();
+    let workspace = ui.workspace.clone();
+    let add = div()
+        .id("font-add")
+        .a11y_button(t!("settings.font_add"))
+        .h(theme::h_ctl())
+        .px(theme::s_8())
+        .flex()
+        .items_center()
+        .rounded(theme::r_8())
+        .text_color(theme::signal())
+        .hover(|d| d.bg(theme::wash()))
+        .cursor_pointer()
+        .child(if browsing { t!("settings.font_saved").into_owned() } else { t!("settings.font_add").into_owned() })
+        .on_click(move |_, window, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                if let Some(page) = &mut this.settings_panel {
+                    page.browsing_fonts = !page.browsing_fonts;
+                    page.font_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+                    page.font_search.update(cx, |input, cx| input.set_text("", cx));
+                    window.focus(&page.font_search.focus_handle(cx), cx);
+                }
+                cx.notify();
+            });
+        });
+    div()
+        .child(header)
+        .child(div()
+            .flex()
+            .justify_end()
+            .px(theme::s_16())
+            .pb(theme::s_12())
+            .child(div()
+                .w(font_list_w())
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .gap(theme::s_4())
+                .p(theme::s_8())
+                .bg(theme::overlay())
+                .border_1()
+                .border_color(theme::line())
+                .rounded(theme::r_12())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::s_8())
+                        .px(theme::s_8())
+                        .h(theme::h_ctl())
+                        .border_b_1()
+                        .border_color(theme::line())
+                        .child(
+                            svg()
+                                .path(Icon::Search.path())
+                                .size(theme::icon_sm())
+                                .flex_none()
+                                .text_color(theme::text_muted()),
+                        )
+                        .child(div().flex_1().min_w_0().child(page.font_search.clone())),
+                )
+                .when(count != 0, |d| {
+                    d.child(crate::scrollbar::nested(
+                        rows,
+                        &page.font_scroll.0.borrow().base_handle,
+                        Rc::clone(&page.font_scrollbar),
+                    ))
+                })
+                .when(count == 0, |d| d.child(div().px(theme::s_8()).text_color(theme::text_muted())
+                    .child(t!("settings.font_no_results").into_owned())))
+                .child(add)))
+        .into_any_element()
 }
 
 /// Right side of the background image header: a small thumbnail and the file name.
@@ -3295,6 +3571,40 @@ fn set_backdrop_opacity(value: u8, cx: &mut App) {
     {
         set(cx, |st| st.background_opacity = value);
     }
+}
+
+fn transparency_card(s: &Settings, page: &SettingsPage) -> AnyElement {
+    let value = s.window_transparency.min(100);
+    let slider = crate::slider::slider(
+        f32::from(value) / 100.,
+        Rc::clone(&page.transparency_drag),
+        Rc::new(|fraction, _, cx| {
+            let percent = (fraction * 100.).round() as u8;
+            if SettingsStore::global(cx).read(cx).settings.window_transparency != percent {
+                set(cx, |settings| settings.window_transparency = percent);
+            }
+        }),
+    )
+    .w(slider_w());
+    card(
+        Icon::Window,
+        t!("settings.window_transparency"),
+        Some(t!("settings.window_transparency_desc")),
+        div()
+            .id("window-transparency")
+            .flex()
+            .items_center()
+            .gap(theme::s_8())
+            .a11y(gpui::Role::Slider, t!("settings.window_transparency"))
+            .child(slider)
+            .child(
+                div()
+                    .w(theme::s_32())
+                    .text_right()
+                    .child(format!("{value}%")),
+            )
+            .into_any_element(),
+    )
 }
 
 /// Visible columns: independently toggled chips (accent colored when on). The header's right-click
@@ -3608,7 +3918,7 @@ fn service_control(cx: &App) -> AnyElement {
     if !(installed && outdated) {
         return toggle;
     }
-    // Installing again copies this Arke's program over the service's and keeps its settings.
+    // Installing again copies this Gho's program over the service's and keeps its settings.
     let update = text_button(
         "search-service-update",
         t!("settings.service_update"),
@@ -3627,7 +3937,7 @@ fn service_control(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The service row's description: what it does, or that it's from another version of Arke.
+/// The service row's description: what it does, or that it's from another version of Gho.
 fn service_desc(cx: &App) -> Cow<'static, str> {
     let outdated = crate::global_search::GlobalSearch::global(cx).and_then(|g| {
         let g = g.read(cx);

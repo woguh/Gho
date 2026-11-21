@@ -394,7 +394,7 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
-                "arke-content-{tag}-{}-{:?}",
+                "gho-content-{tag}-{}-{:?}",
                 std::process::id(),
                 std::thread::current().id()
             ));

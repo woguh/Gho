@@ -270,6 +270,12 @@ impl Explorer {
         let this = cx.entity().downgrade();
         let on_slide: crate::slider::OnSlide = Rc::new(move |fraction, _, cx: &mut App| {
             let size = IconSize::from_fraction(fraction);
+            let store = crate::settings::SettingsStore::global(cx);
+            if store.read(cx).settings.icon_grid_size != Some(size) {
+                store.update(cx, |store, cx| {
+                    store.update(|settings| settings.icon_grid_size = Some(size), cx);
+                });
+            }
             let _ = this.update(cx, |this, cx| this.pick_icon_size(size, cx));
         });
         let glyph = |size: Pixels| {

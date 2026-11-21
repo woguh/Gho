@@ -1,23 +1,23 @@
-//! "Open folders in Arke": which File Explorer windows Arke takes over, and the bookkeeping for the
+//! "Open folders in Gho": which File Explorer windows Gho takes over, and the bookkeeping for the
 //! ones it must leave alone.
 //!
 //! The shell side (watching new Explorer windows, reading where they are, closing them) lives in the
 //! app's `win_takeover.rs`; this module only decides from strings, so it can be tested anywhere.
 //!
-//! Only plain file-system folders Arke can list are taken over (local, mapped, UNC shares,
-//! `\\wsl$`), plus Home / This PC / Quick access (Arke's Home page) and the Recycle Bin. Everything
+//! Only plain file-system folders Gho can list are taken over (local, mapped, UNC shares,
+//! `\\wsl$`), plus Home / This PC / Quick access (Gho's Home page) and the Recycle Bin. Everything
 //! else stays in Explorer: Control Panel, network neighbourhood, phones, inside archives, search
 //! results, libraries and any other shell namespace.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Where a taken-over Explorer window should open in Arke.
+/// Where a taken-over Explorer window should open in Gho.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     /// A file-system folder.
     Folder(PathBuf),
-    /// Home, This PC or Quick access: Arke's Home page.
+    /// Home, This PC or Quick access: Gho's Home page.
     Home,
     /// The Recycle Bin page.
     RecycleBin,
@@ -41,7 +41,7 @@ const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 /// Recycle Bin.
 const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
-/// Folders Explorer shows from inside a file; Arke leaves these to Explorer.
+/// Folders Explorer shows from inside a file; Gho leaves these to Explorer.
 const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "cab"];
 
 /// Decides what to do with an Explorer window showing `parsing_name` (the folder's
@@ -68,12 +68,12 @@ pub fn classify(parsing_name: &str, attrs: ShellAttrs) -> Option<Target> {
     Some(Target::Folder(PathBuf::from(name)))
 }
 
-/// What `arke.exe <argument>` does when the shell starts it as the folder handler.
+/// What `gho.exe <argument>` does when the shell starts it as the folder handler.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// Arke shows it.
-    Arke(Target),
-    /// Arke can't: `explorer.exe` is started with this argument (which bypasses the folder verb,
+    /// Gho shows it.
+    Gho(Target),
+    /// Gho can't: `explorer.exe` is started with this argument (which bypasses the folder verb,
     /// so nothing loops).
     Explorer(String),
 }
@@ -82,15 +82,15 @@ pub enum Route {
 /// every folder it opens, virtual ones included (`::{CLSID}` for Control Panel, This PC, ...).
 /// Home, This PC, Quick access, the Recycle Bin and listable paths stay; Control Panel, search
 /// folders, URLs, device paths, archives and every other namespace go to Explorer. Plain relative
-/// paths (typed on a command line) are left to Arke. Uses [`classify`], so the Explorer window the
+/// paths (typed on a command line) are left to Gho. Uses [`classify`], so the Explorer window the
 /// watcher sees for such a target is one it leaves alone, too.
 pub fn route_argument(arg: &str) -> Route {
     let arg = arg.trim().trim_matches('"');
     let lower = arg.to_ascii_lowercase();
     let parsing = if let Some(rest) = lower.strip_prefix("shell:") {
         match rest {
-            "recyclebinfolder" => return Route::Arke(Target::RecycleBin),
-            "mycomputerfolder" | "homefolder" => return Route::Arke(Target::Home),
+            "recyclebinfolder" => return Route::Gho(Target::RecycleBin),
+            "mycomputerfolder" | "homefolder" => return Route::Gho(Target::Home),
             // `shell:::{CLSID}`
             _ if rest.starts_with("::{") => &arg["shell:".len()..],
             _ => return Route::Explorer(arg.to_owned()),
@@ -100,7 +100,7 @@ pub fn route_argument(arg: &str) -> Route {
     };
     if parsing.starts_with("::") {
         return classify(parsing, ShellAttrs::default())
-            .map_or_else(|| Route::Explorer(format!("shell:{parsing}")), Route::Arke);
+            .map_or_else(|| Route::Explorer(format!("shell:{parsing}")), Route::Gho);
     }
     let bytes = parsing.as_bytes();
     let absolute = (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
@@ -111,7 +111,7 @@ pub fn route_argument(arg: &str) -> Route {
             stream: false,
         };
         return classify(parsing, attrs)
-            .map_or_else(|| Route::Explorer(parsing.to_owned()), Route::Arke);
+            .map_or_else(|| Route::Explorer(parsing.to_owned()), Route::Gho);
     }
     // `search-ms:...`, `ftp://...`, `ms-settings:`: a scheme, not a relative path.
     let scheme = parsing.split_once(':').is_some_and(|(s, _)| {
@@ -120,7 +120,7 @@ pub fn route_argument(arg: &str) -> Route {
     if scheme {
         return Route::Explorer(parsing.to_owned());
     }
-    Route::Arke(Target::Folder(PathBuf::from(parsing)))
+    Route::Gho(Target::Folder(PathBuf::from(parsing)))
 }
 
 /// `X:\...` or `\\server\share\...`; not device paths (`\\?\`, `\\.\`) or a bare `\\server`.
@@ -162,15 +162,15 @@ pub fn within(path: &Path, root: &Path) -> bool {
     head.eq_ignore_ascii_case(root) && (tail.is_empty() || tail.starts_with('\\'))
 }
 
-/// Whether the window watcher moves an Explorer window showing `target` to Arke. A window that opens
+/// Whether the window watcher moves an Explorer window showing `target` to Gho. A window that opens
 /// at Home or This PC is File Explorer started on purpose (taskbar, Start, `explorer.exe`), so it
-/// stays; Win+E reaches Arke through the folder handler instead. Folders and the Recycle Bin, which
+/// stays; Win+E reaches Gho through the folder handler instead. Folders and the Recycle Bin, which
 /// some program asked Explorer to show, are moved.
 pub const fn watcher_takes(target: &Target) -> bool {
     !matches!(target, Target::Home)
 }
 
-/// Test-only restriction (`ARKE_TAKEOVER_TEST_ROOT`): with a root set, only folders inside it are
+/// Test-only restriction (`GHO_TAKEOVER_TEST_ROOT`): with a root set, only folders inside it are
 /// taken over, so live checks never touch the tester's own Explorer windows.
 pub fn allowed_by_test_root(target: &Target, root: Option<&Path>) -> bool {
     match (root, target) {
@@ -180,7 +180,7 @@ pub fn allowed_by_test_root(target: &Target, root: Option<&Path>) -> bool {
     }
 }
 
-/// Names of the selected items that sit directly in `folder` (what Arke can select there).
+/// Names of the selected items that sit directly in `folder` (what Gho can select there).
 /// `items` are full parsing names; anything elsewhere is dropped, duplicates once.
 pub fn selected_names(folder: &Path, items: &[String]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -219,7 +219,7 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 /// How long a "leave this one to Explorer" mark stays valid.
 pub const BYPASS_TTL: Duration = Duration::from_secs(10);
 
-/// Folders Arke itself just handed to Explorer ("Show in File Explorer"): the next Explorer window
+/// Folders Gho itself just handed to Explorer ("Show in File Explorer"): the next Explorer window
 /// on each is left alone once, within [`BYPASS_TTL`].
 #[derive(Debug, Default)]
 pub struct Bypass {
@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn routes_what_the_shell_passes_as_the_folder_handler() {
-        let arke = Route::Arke;
+        let arke = Route::Gho;
         assert_eq!(route_argument(r"C:\Users\me"), arke(folder(r"C:\Users\me")));
         assert_eq!(route_argument(r#""D:\a b""#), arke(folder(r"D:\a b")));
         assert_eq!(route_argument(r"C:\"), arke(folder(r"C:\")));
@@ -460,13 +460,13 @@ mod tests {
 
     #[test]
     fn within_matches_whole_components() {
-        let root = Path::new(r"C:\Temp\arke-test");
-        assert!(within(Path::new(r"C:\Temp\arke-test"), root));
+        let root = Path::new(r"C:\Temp\gho-test");
+        assert!(within(Path::new(r"C:\Temp\gho-test"), root));
         assert!(within(Path::new(r"c:\temp\ARKE-TEST\sub\x"), root));
-        assert!(within(Path::new(r"C:\Temp\arke-test\"), root));
-        assert!(!within(Path::new(r"C:\Temp\arke-test2"), root));
+        assert!(within(Path::new(r"C:\Temp\gho-test\"), root));
+        assert!(!within(Path::new(r"C:\Temp\gho-test2"), root));
         assert!(!within(Path::new(r"C:\Temp"), root));
-        assert!(!within(Path::new(r"D:\Temp\arke-test"), root));
+        assert!(!within(Path::new(r"D:\Temp\gho-test"), root));
         assert!(within(Path::new(r"C:\x"), Path::new(r"C:\")));
         assert!(!within(Path::new(r"C:\x"), Path::new("")));
     }
@@ -480,9 +480,9 @@ mod tests {
 
     #[test]
     fn test_root_filter_limits_what_is_taken() {
-        let root = Path::new(r"C:\Temp\arke-test");
-        let inside = Target::Folder(PathBuf::from(r"C:\Temp\arke-test\sub"));
-        let outside = Target::Folder(PathBuf::from(r"C:\Temp\arke-test2"));
+        let root = Path::new(r"C:\Temp\gho-test");
+        let inside = Target::Folder(PathBuf::from(r"C:\Temp\gho-test\sub"));
+        let outside = Target::Folder(PathBuf::from(r"C:\Temp\gho-test2"));
         assert!(allowed_by_test_root(&inside, None));
         assert!(allowed_by_test_root(&outside, None));
         assert!(allowed_by_test_root(&Target::Home, None));

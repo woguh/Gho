@@ -3,7 +3,7 @@
 //!
 //! NTFS records are version 2 (64-bit file IDs), ReFS records version 3 (128-bit). Reads accept
 //! both and IDs are always stored as `u128`. A journal that offers neither version (a future file
-//! system) is treated as no journal, so Arke falls back to a regular folder watcher instead of
+//! system) is treated as no journal, so Gho falls back to a regular folder watcher instead of
 //! silently receiving nothing.
 //!
 //! Parsing ([`parse_records`]) is pure and tested with fake data; only [`Volume`] opens the
@@ -224,7 +224,7 @@ impl Volume {
     }
 
     /// Current journal state. Fails without a journal (not NTFS/ReFS, or disabled) or with an
-    /// unreadable record version; Arke then uses a regular folder watcher.
+    /// unreadable record version; Gho then uses a regular folder watcher.
     pub(crate) fn query(&self) -> windows::core::Result<JournalData> {
         let mut data = USN_JOURNAL_DATA_V2::default();
         let mut returned = 0u32;
@@ -835,7 +835,7 @@ pub(crate) mod tests {
         let stop = stop_event();
 
         // A file created a little later wakes the wait long before its timeout.
-        let file = std::env::temp_dir().join(format!("arke-usn-wait-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("gho-usn-wait-{}.txt", std::process::id()));
         let writer = {
             let file = file.clone();
             std::thread::spawn(move || {

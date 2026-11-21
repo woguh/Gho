@@ -1,5 +1,5 @@
 //! Release notes in English, Traditional and Simplified Chinese: the changeset format and the
-//! `CHANGELOG*.md` files. Shared by xtask (which writes them) and Arke's What's new page
+//! `CHANGELOG*.md` files. Shared by xtask (which writes them) and Gho's What's new page
 //! (`crates/app/src/whats_new.rs`, which reads them), so both agree on the format.
 //!
 //! A changeset is English first, then a block per translation:
@@ -391,8 +391,8 @@ mod tests {
             "Never freezes. Run arke --uninstall"
         );
         assert_eq!(
-            plain("[arke.exe](https://example.com/x) · [b](u)"),
-            "arke.exe · b"
+            plain("[gho.exe](https://example.com/x) · [b](u)"),
+            "gho.exe · b"
         );
         assert_eq!(plain("a [bracket] stays"), "a [bracket] stays");
     }

@@ -1,11 +1,11 @@
 //! Office Open XML previews (`.docx`, `.xlsx`, `.pptx`) for the preview pane and Quick Look.
 //!
-//! Parsing is Arke's own (`arke_core::office`, zip + XML) and runs on the preview thread; Office,
-//! COM and shell preview handlers are never involved, so no third-party code runs in Arke's
+//! Parsing is Gho's own (`arke_core::office`, zip + XML) and runs on the preview thread; Office,
+//! COM and shell preview handlers are never involved, so no third-party code runs in Gho's
 //! process. Documents show their text with basic structure, workbooks one sheet as a grid (Quick
 //! Look has sheet tabs; other sheets load on demand), presentations their slides as text cards:
 //! scrolled through in the pane (the embedded thumbnail standing in for the first), turned with
-//! the PDF page keys in Quick Look. Arke has no slide renderer; the thumbnail is the only picture.
+//! the PDF page keys in Quick Look. Gho has no slide renderer; the thumbnail is the only picture.
 //!
 //! The old binary formats (`.doc`, `.xls`, `.ppt`) are deliberately not parsed: OLE binary
 //! formats are large to support for little gain, so they keep the kind icon like other files.
@@ -250,10 +250,14 @@ impl Explorer {
 
     /// Quick Look on a workbook: the grid, with sheet tabs below when there are several.
     pub(super) fn workbook_look(&self, view: &WorkbookView, cx: &mut Context<Self>) -> AnyElement {
-        let grid = Self::with_preview_scrollbar(
-            sheet_grid_at(view, Some(self.doc_zoom()), &self.look_scroll),
+        let grid = sheet_grid_at(
+            view,
+            Some(self.doc_zoom()),
             &self.look_scroll,
-            &self.look_scrollbar,
+            Some((
+                std::rc::Rc::clone(&self.look_scrollbar),
+                std::rc::Rc::clone(&self.look_hscrollbar),
+            )),
         );
         if view.book.names.len() < 2 {
             return grid;
@@ -266,6 +270,7 @@ impl Explorer {
             .items_center()
             .gap(theme::s_4())
             .overflow_x_scroll()
+            .track_scroll(&self.look_sheet_tabs_scroll)
             .children(view.book.names.iter().enumerate().map(|(ix, name)| {
                 div()
                     .id(("sheet-tab", ix))
@@ -291,13 +296,21 @@ impl Explorer {
                         this.select_sheet(ix, cx);
                     }))
             }));
+        let (tabs, capture) = self.look_sheet_tabs_wheel.bind_axis(
+            tabs,
+            self.look_sheet_tabs_scroll.clone(),
+            gpui::Axis::Horizontal,
+            false,
+        );
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .gap(theme::s_8())
             .child(div().flex_1().min_h_0().child(grid))
             .child(tabs)
+            .child(capture)
             .into_any_element()
     }
 
@@ -315,12 +328,18 @@ impl Explorer {
             &self.look_scroll,
         );
         // Zoomed text can outgrow the card, which then scrolls.
+        let (card, capture) = self.look_scrollbar.wheel.bind(
+            div().size_full().child(card),
+            self.look_scroll.clone(),
+            false,
+        );
         let card = div()
             .relative()
             .flex_none()
             .w(fit.size.width)
             .h(fit.size.height)
             .child(card)
+            .child(capture)
             .child(crate::scrollbar::scrollbar(
                 self.look_scroll.clone(),
                 std::rc::Rc::clone(&self.look_scrollbar),
@@ -530,14 +549,21 @@ fn truncated_note() -> AnyElement {
 
 // ───────────────────────── Sheets ─────────────────────────
 
+/// The vertical and sideways scrollbar states of a sheet.
+pub(super) type SheetBars = (
+    crate::scrollbar::ScrollbarDrag,
+    crate::scrollbar::ScrollbarDrag,
+);
+
 /// A sheet as a grid: column letters and row numbers stay in place while the cells scroll both
 /// ways. Only the rows in view are built.
 pub(super) fn sheet_grid(
     view: &WorkbookView,
     large: bool,
     scroll: &gpui::ScrollHandle,
+    bars: Option<SheetBars>,
 ) -> AnyElement {
-    sheet_grid_at(view, large.then_some(1.), scroll)
+    sheet_grid_at(view, large.then_some(1.), scroll, bars)
 }
 
 /// [`sheet_grid`]; `zoom` is Quick Look's text scale (`None` in the pane). Rows and columns grow
@@ -550,6 +576,7 @@ fn sheet_grid_at(
     view: &WorkbookView,
     zoom: Option<f32>,
     scroll: &gpui::ScrollHandle,
+    bars: Option<SheetBars>,
 ) -> AnyElement {
     let large = zoom.is_some();
     let sheet = &view.book.sheet;
@@ -692,14 +719,35 @@ fn sheet_grid_at(
                     )
                 }))
         }));
+    // Both axes scroll, so the plain wheel goes up and down and Shift+wheel (or a sideways swipe)
+    // goes along the columns. The bars sit over the cells, not over the header or the note.
     let body = div()
-        .id("preview-sheet")
         .flex_1()
         .min_w_0()
         .h_full()
-        .overflow_scroll()
-        .track_scroll(scroll)
-        .child(div().w(total_w).h(row_y(rows)).relative().child(cells));
+        .relative()
+        .child(
+            div()
+                .id("preview-sheet")
+                .debug_selector(|| "preview-sheet".into())
+                .size_full()
+                .overflow_scroll()
+                .track_scroll(scroll)
+                .child(div().w(total_w).h(row_y(rows)).relative().child(cells)),
+        )
+        .when_some(bars, |d, (bar, hbar)| {
+            let (d, vertical) = bar.wheel.bind(d, scroll.clone(), false);
+            let (d, horizontal) = hbar.wheel.bind_axis(
+                d,
+                scroll.clone(),
+                gpui::Axis::Horizontal,
+                false,
+            );
+            d.child(vertical)
+                .child(horizontal)
+                .child(crate::scrollbar::scrollbar(scroll.clone(), bar))
+                .child(crate::scrollbar::hscrollbar(scroll.clone(), hbar))
+        });
     let (rows_shown, cols_shown) = (
         arke_core::format::format_count(office::SHEET_ROWS as usize),
         arke_core::format::format_count(office::SHEET_COLS as usize),

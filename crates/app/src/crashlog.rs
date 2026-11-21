@@ -1,4 +1,4 @@
-//! Log file and crash records at `%LOCALAPPDATA%\Arke\arke.log`.
+//! Log file and crash records at `%LOCALAPPDATA%\Gho\gho.log`.
 //!
 //! Release builds have no console, so logs go to a file written by a background
 //! thread; the file restarts once it exceeds 512 KB. Panics are logged with the
@@ -6,7 +6,7 @@
 //! log the exception code, address and faulting module, then go on to Windows
 //! as usual; no recovery is attempted.
 //!
-//! Debug builds log to stderr. `ARKE_LOG_STDERR` forces stderr in release too.
+//! Debug builds log to stderr. `GHO_LOG_STDERR` forces stderr in release too.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -20,13 +20,29 @@ struct Lines(flume::Sender<Vec<u8>>);
 
 impl Write for Lines {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let _ = self.0.send(buf.to_vec());
+        if !is_noise(buf) {
+            let _ = self.0.send(buf.to_vec());
+        }
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// GPUI errors that only mean a window closed a moment before GPUI got to it: every menu (a
+/// window of its own) that closes logs one. They aren't problems, but as ERROR lines they fill
+/// the log and every problem report with what reads like a fault.
+fn is_noise(line: &[u8]) -> bool {
+    const NOISE: [&str; 2] = [
+        "] scheduling follow-up frame for window ",
+        "] handling active status change for window ",
+    ];
+    let Ok(line) = std::str::from_utf8(line) else {
+        return false;
+    };
+    line.trim_end().ends_with(": window not found") && NOISE.iter().any(|n| line.contains(n))
 }
 
 /// Path of the log file, or `None` when logging to the console.
@@ -42,10 +58,10 @@ pub(crate) fn init() {
     if std::env::var_os("RUST_LOG").is_none() {
         builder.filter_module("lopdf", log::LevelFilter::Off);
     }
-    let to_file = !cfg!(debug_assertions) && std::env::var_os("ARKE_LOG_STDERR").is_none();
-    let dir = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Arke"));
+    let to_file = !cfg!(debug_assertions) && std::env::var_os("GHO_LOG_STDERR").is_none();
+    let dir = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Gho"));
     if to_file && let Some(dir) = dir {
-        let path = dir.join("arke.log");
+        let path = dir.join("gho.log");
         let (tx, rx) = flume::unbounded::<Vec<u8>>();
         let target = path.clone();
         let spawned = std::thread::Builder::new()
@@ -156,4 +172,30 @@ fn module_at(address: usize) -> String {
     // SAFETY: `buf` is a correctly sized output buffer.
     let len = unsafe { GetModuleFileNameW(Some(module), &mut buf) } as usize;
     String::from_utf16_lossy(&buf[..len.min(buf.len())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_noise;
+
+    #[test]
+    fn closed_window_races_are_left_out_of_the_log() {
+        assert!(is_noise(
+            b"[2026-11-20T01:41:56.835Z ERROR] scheduling follow-up frame for window WindowId(2v1): window not found
+"
+        ));
+        assert!(is_noise(
+            b"[2026-11-20T01:41:56.835Z ERROR] handling active status change for window WindowId(2v3): window not found
+"
+        ));
+        // Anything else about a window stays, and so do other errors.
+        assert!(!is_noise(
+            b"[2026-11-20T01:41:56.835Z ERROR] drawing and presenting frame for window WindowId(1v1): device lost
+"
+        ));
+        assert!(!is_noise(
+            b"[2026-11-20T02:05:01.969Z ERROR] scheduling follow-up frame for window WindowId(1v1): out of memory
+"
+        ));
+    }
 }

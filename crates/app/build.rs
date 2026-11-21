@@ -2,12 +2,12 @@
 //!
 //! - Version, channel, commit and update source come from env vars set by `cargo xtask build`;
 //!   unset means a dev build. `build_info.rs` reads them with `env!`.
-//!   - `ARKE_VERSION`: full version (`0.2.0`, `0.2.0-rc.1`, `0.2.0-nightly.20261110`), defaults to
+//!   - `GHO_VERSION`: full version (`0.2.0`, `0.2.0-rc.1`, `0.2.0-nightly.20261110`), defaults to
 //!     the Cargo version
-//!   - `ARKE_CHANNEL`: `stable`, `rc`, `nightly`; defaults to `dev`
-//!   - `ARKE_COMMIT`: short commit hash; defaults to asking git
-//!   - `ARKE_RELEASES_REPO`: GitHub repo with releases (`owner/name`); empty disables update checks
-//! - Icon and file version info (`arke.rc` template). The icon is generated from SVG by
+//!   - `GHO_CHANNEL`: `stable`, `rc`, `nightly`; defaults to `dev`
+//!   - `GHO_COMMIT`: short commit hash; defaults to asking git
+//!   - `GHO_RELEASES_REPO`: GitHub repo with releases (`owner/name`); empty disables update checks
+//! - Icon and file version info (`gho.rc` template). The icon is generated from SVG by
 //!   `cargo run -p genicon`.
 
 #![allow(
@@ -64,25 +64,22 @@ fn pending_changesets(manifest: &std::path::Path, channel: &str) {
 }
 
 fn main() {
-    // Arke uses Windows APIs throughout: say so up front instead of failing deep in the build.
+    // Gho uses Windows APIs throughout: say so up front instead of failing deep in the build.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        println!(
-            "cargo::error=Arke builds for Windows only for now. See \"Will there be a Linux or \
-             macOS version?\" in the README: https://github.com/Koimsurai/Arke#faq"
-        );
+        println!("cargo::error=Gho builds for Windows only.");
         return;
     }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let version = env_or("ARKE_VERSION", || {
+    let version = env_or("GHO_VERSION", || {
         std::env::var("CARGO_PKG_VERSION").unwrap_or_default()
     });
-    let channel = env_or("ARKE_CHANNEL", || "dev".into());
-    let commit = env_or("ARKE_COMMIT", git_commit);
-    let repo = env_or("ARKE_RELEASES_REPO", String::new);
-    println!("cargo:rustc-env=ARKE_VERSION={version}");
-    println!("cargo:rustc-env=ARKE_CHANNEL={channel}");
-    println!("cargo:rustc-env=ARKE_COMMIT={commit}");
-    println!("cargo:rustc-env=ARKE_RELEASES_REPO={repo}");
+    let channel = env_or("GHO_CHANNEL", || "dev".into());
+    let commit = env_or("GHO_COMMIT", git_commit);
+    let repo = env_or("GHO_RELEASES_REPO", String::new);
+    println!("cargo:rustc-env=GHO_VERSION={version}");
+    println!("cargo:rustc-env=GHO_CHANNEL={channel}");
+    println!("cargo:rustc-env=GHO_COMMIT={commit}");
+    println!("cargo:rustc-env=GHO_RELEASES_REPO={repo}");
     // Rerun on a new commit so dev builds don't show a stale hash.
     let git = manifest.join("../../.git");
     println!("cargo:rerun-if-changed={}", git.join("HEAD").display());
@@ -93,8 +90,8 @@ fn main() {
 
     pending_changesets(&manifest, &channel);
 
-    println!("cargo:rerun-if-changed=arke.rc");
-    println!("cargo:rerun-if-changed=assets/brand/arke.ico");
+    println!("cargo:rerun-if-changed=gho.rc");
+    println!("cargo:rerun-if-changed=assets/brand/gho.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -113,16 +110,16 @@ fn main() {
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let icon = manifest.join("assets/brand/arke.ico");
-    let template = std::fs::read_to_string(manifest.join("arke.rc"))
-        .unwrap_or_else(|err| panic!("cannot read arke.rc: {err}"));
+    let icon = manifest.join("assets/brand/gho.ico");
+    let template = std::fs::read_to_string(manifest.join("gho.rc"))
+        .unwrap_or_else(|err| panic!("cannot read gho.rc: {err}"));
     let rc = template
         .replace("@ICON@", &icon.display().to_string().replace('\\', "/"))
         .replace("@FILEVERSION@", &file_version)
         .replace("@VERSION@", &version);
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default()).join("arke.rc");
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default()).join("gho.rc");
     std::fs::write(&out, rc).unwrap_or_else(|err| panic!("cannot write {}: {err}", out.display()));
     embed_resource::compile(&out, embed_resource::NONE)
         .manifest_optional()
-        .unwrap_or_else(|err| panic!("cannot compile Windows resource arke.rc: {err}"));
+        .unwrap_or_else(|err| panic!("cannot compile Windows resource gho.rc: {err}"));
 }

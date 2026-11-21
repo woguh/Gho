@@ -1,5 +1,5 @@
 //! What's new page, like Home and the Recycle Bin a page owned by one tab. It opens by itself
-//! the first time Arke runs after an update (`whats_new.rs` decides when), from Settings › About,
+//! the first time Gho runs after an update (`whats_new.rs` decides when), from Settings › About,
 //! and for an update that isn't installed yet (from its notice, the Updates card or the tray).
 
 use std::collections::BTreeSet;
@@ -22,7 +22,7 @@ use crate::whats_new::{self, Block, Release, Startup};
 /// Why the page is open, which decides its heading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// Arke was just updated from `seen` (`None`: an older version that didn't record it).
+    /// Gho was just updated from `seen` (`None`: an older version that didn't record it).
     Updated { seen: Option<String> },
     /// Opened by hand: this version and the ones before.
     Browse,
@@ -46,6 +46,7 @@ pub(crate) struct WhatsNewPage {
     expanded: BTreeSet<usize>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    wheel: crate::wheel_scroll::WheelScroll,
 }
 
 pub(crate) enum WhatsNewEvent {
@@ -96,6 +97,11 @@ impl WhatsNewPage {
         }
         // An update's own notes, or the newest version: open; the rest folded.
         let expanded = (!sections.is_empty()).then_some(0).into_iter().collect();
+        if let Mode::Available(release) = &mode
+            && lang != "en"
+        {
+            Self::fetch_localized_notes(release.version.clone(), lang, cx);
+        }
         Self {
             mode,
             version,
@@ -103,7 +109,43 @@ impl WhatsNewPage {
             expanded,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            wheel: Default::default(),
         }
+    }
+
+    /// The GitHub release body is English only. Fetches the new version's section of the
+    /// changelog in the UI language (what What's new shows after the update) and swaps it in when
+    /// it arrives; on any failure the English notes stay.
+    fn fetch_localized_notes(version: String, lang: &'static str, cx: &mut Context<Self>) {
+        let (tx, rx) = flume::bounded(1);
+        let asked = version.clone();
+        crate::explorer::spawn_thread("update-notes", move || {
+            let _ = tx.send(whats_new::fetch_localized_changelog(lang, &asked));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(text) = rx.recv_async().await else {
+                return;
+            };
+            let Some(localized) = whats_new::available_in(&version, text.as_deref()) else {
+                return;
+            };
+            let _ = this.update(cx, |page, cx| {
+                if let Some(first) = page.sections.first_mut()
+                    && first.release.version == version
+                {
+                    first.release = localized;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_notes_for_test(&self) -> Vec<Block> {
+        self.sections
+            .first()
+            .map_or_default(|s| s.release.blocks.clone())
     }
 
     #[cfg(test)]
@@ -287,12 +329,13 @@ impl Render for WhatsNewPage {
             .enumerate()
             .map(|(ix, s)| self.section(ix, s, cx))
             .collect();
-        let changelog = format!(
-            "{}/blob/main/{}",
-            build_info::SOURCE_URL,
-            whats_new::changelog_file(whats_new::notes_lang())
-        );
-        div()
+        let changelog = build_info::source_url().map(|source| {
+            format!(
+                "{source}/blob/main/{}",
+                whats_new::changelog_file(whats_new::notes_lang())
+            )
+        });
+        let list = div()
             .id("whats-new-scroll")
             .key_context("WhatsNewPage")
             .track_focus(&self.focus)
@@ -358,14 +401,17 @@ impl Render for WhatsNewPage {
                                     .when(matches!(self.mode, Mode::Updated { .. }), |d| {
                                         d.child(t!("whats_new.reopen").into_owned())
                                     })
-                                    .child(link(
-                                        "whats-new-changelog",
-                                        t!("whats_new.changelog"),
-                                        changelog,
-                                    )),
+                                    .when_some(changelog, |row, url| {
+                                        row.child(link(
+                                            "whats-new-changelog",
+                                            t!("whats_new.changelog"),
+                                            url,
+                                        ))
+                                    }),
                             ),
                     ),
-            )
+            );
+        self.wheel.attach(list, self.scroll.clone())
     }
 }
 
@@ -535,7 +581,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let page = self.whats_new.as_ref().filter(|p| self.shows(&p.owner))?;
-        let horizontal = Self::horizontal_tabs(cx);
         let top_bar = div()
             .h(theme::h_bar())
             .flex_none()
@@ -543,17 +588,6 @@ impl Workspace {
             .items_center()
             .gap(theme::s_2())
             .pr(theme::s_8())
-            .when(horizontal, |d| {
-                d.child(crate::explorer::ghost_button(
-                    "whats-new-back",
-                    Icon::ArrowLeft,
-                    true,
-                    t!("nav.back"),
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.close_whats_new(window, cx);
-                    }),
-                ))
-            })
             .child(
                 div()
                     .flex()
@@ -574,9 +608,7 @@ impl Workspace {
                     ),
             )
             .child(super::drag_area("whats-new-drag", cx).flex_1().h_full())
-            .when(!horizontal, |d| {
-                d.child(crate::explorer::caption_buttons(window))
-            });
+            .child(crate::explorer::caption_buttons(window));
         Some(
             div()
                 .id("whats-new-page")
@@ -586,6 +618,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .child(top_bar)
+                .children(self.tab_strip_under_bar(window, cx))
                 .child(
                     div()
                         .relative()

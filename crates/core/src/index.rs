@@ -1610,7 +1610,7 @@ impl Index {
     /// overlay). `None` if cancelled.
     ///
     /// The result keeps the walk time plus one second: it stays as stale as the walk for volumes
-    /// that miss changes while Arke is closed, yet sorts after the index it came from, so the
+    /// that miss changes while Gho is closed, yet sorts after the index it came from, so the
     /// newer file is loaded and old checkpoints don't apply to it.
     #[allow(
         clippy::too_many_lines,
@@ -2129,7 +2129,7 @@ impl Index {
     /// file is validated on open (ranges, encoding), so later reads stay in checked bounds.
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = std::fs::File::open(path)?;
-        // SAFETY: Read-only mapping. Only Arke writes this file, and a new index is always written
+        // SAFETY: Read-only mapping. Only Gho writes this file, and a new index is always written
         // to the other file (see index_service), so the mapped one never changes underneath us.
         let map = Arc::new(unsafe { memmap2::Mmap::map(&file)? });
         let layout = Layout::parse(&map)?;
@@ -3299,7 +3299,7 @@ mod tests {
             listed(7, "cloud.txt", 0x20, 1),       // 13
             listed(8, "main.rs", 0x20, 30),        // 14
             listed(9, "debug", DIR, 0),            // 15
-            listed(15, "arke.exe", 0x20, 1),       // 16
+            listed(15, "gho.exe", 0x20, 1),       // 16
         ];
         let journal = crate::journal::FakeJournal::new(1);
         journal.set_listing(r"C:\", listing);
@@ -3968,7 +3968,7 @@ mod tests {
     /// fails to open.
     #[test]
     fn opens_the_saved_file_without_copying_it() {
-        let dir = std::env::temp_dir().join(format!("arke-index-map-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gho-index-map-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("index.bin");
         let cursor = Cursor {
@@ -4718,7 +4718,7 @@ mod tests {
         reason = "a benchmark run by hand prints its timings"
     )]
     fn folder_size_speed() {
-        let root = std::env::temp_dir().join(format!("arke-dirsize-bench-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gho-dirsize-bench-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for top in 0..20 {
             for sub in 0..50 {
@@ -5216,7 +5216,7 @@ mod tests {
         reason = "a benchmark run by hand prints its timings"
     )]
     fn real_drive_index() {
-        let roots: Vec<PathBuf> = std::env::var("ARKE_INDEX_ROOTS")
+        let roots: Vec<PathBuf> = std::env::var("GHO_INDEX_ROOTS")
             .unwrap_or_else(|_| r"C:\".into())
             .split(';')
             .map(PathBuf::from)

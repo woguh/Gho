@@ -122,9 +122,9 @@ pub(crate) enum MenuCommand {
     CopyToPeer,
     /// Split view: move the selection to the other pane's folder (Alt+M).
     MoveToPeer,
-    /// Use this image as the Arke background.
+    /// Use this image as the Gho background.
     SetBackground,
-    /// Import this `.json` as an Arke settings backup.
+    /// Import this `.json` as an Gho settings backup.
     ImportSettings,
     /// Path bar: copy the address as plain text, without quotes.
     CopyAddress,
@@ -145,7 +145,7 @@ pub(crate) enum MenuCommand {
     /// Open this folder in a new window.
     OpenInNewWindow,
     /// Windows Properties dialog, opened in the menu process so third-party property sheets stay
-    /// out of Arke.
+    /// out of Gho.
     Properties,
     /// Open with the nth app found on this PC (VS Code, Zed, ...; see [`set_open_with`]).
     OpenWith(usize),
@@ -262,7 +262,7 @@ pub(crate) fn app_name(exe: &std::path::Path) -> String {
     )
 }
 
-/// Icons for Arke's own commands (every item has one, like the Windows 11 menu).
+/// Icons for Gho's own commands (every item has one, like the Windows 11 menu).
 const fn glyph_for(command: MenuCommand) -> Option<Icon> {
     use MenuCommand as C;
     Some(match command {
@@ -300,7 +300,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
     })
 }
 
-/// Adds icons to Arke's own items; items read from Windows bring their own.
+/// Adds icons to Gho's own items; items read from Windows bring their own.
 fn decorate(entries: &mut [MenuEntry]) {
     for entry in entries {
         match entry {
@@ -326,7 +326,7 @@ pub(crate) struct MenuItem {
     pub(crate) command: MenuCommand,
     pub(crate) enabled: bool,
     icon: Option<Arc<RenderImage>>,
-    /// Arke's own icon (`icon` is the one carried by Windows menu items).
+    /// Gho's own icon (`icon` is the one carried by Windows menu items).
     glyph: Option<Icon>,
     checked: bool,
     /// Default command, drawn bold.
@@ -344,7 +344,7 @@ pub(crate) enum MenuEntry {
         enabled: bool,
         icon: Option<Arc<RenderImage>>,
         children: Vec<Self>,
-        /// "Show more options" and the submenus read from Windows inside it; `false` for Arke's
+        /// "Show more options" and the submenus read from Windows inside it; `false` for Gho's
         /// own View submenu.
         shell: bool,
         /// A Windows submenu filled only when it is opened (`explorer_menu_lazy.rs`).
@@ -581,6 +581,7 @@ pub(crate) struct ContextMenu {
     geometry: Rc<RefCell<MenuGeometry>>,
     /// Scroll position of each level: a level taller than the window scrolls (#114).
     scrolls: RefCell<Vec<gpui::ScrollHandle>>,
+    wheels: RefCell<Vec<crate::wheel_scroll::WheelScroll>>,
     hover_task: Option<Task<()>>,
 }
 
@@ -617,6 +618,7 @@ impl ContextMenu {
             keyboard: false,
             geometry: Rc::default(),
             scrolls: RefCell::default(),
+            wheels: RefCell::default(),
             hover_task: None,
         }
     }
@@ -628,6 +630,14 @@ impl ContextMenu {
             scrolls.resize_with(level + 1, gpui::ScrollHandle::new);
         }
         scrolls[level].clone()
+    }
+
+    fn wheel(&self, level: usize) -> crate::wheel_scroll::WheelScroll {
+        let mut wheels = self.wheels.borrow_mut();
+        if wheels.len() <= level {
+            wheels.resize_with(level + 1, Default::default);
+        }
+        wheels[level].clone()
     }
 
     /// Entries at `level` (0 is the top level).
@@ -1144,7 +1154,7 @@ impl Explorer {
             entries.push(MenuEntry::Separator);
             entries.push(item(t!("menu.set_background"), None, C::SetBackground));
         }
-        // Settings backup. Whether it's really an Arke backup is checked in the background on
+        // Settings backup. Whether it's really an Gho backup is checked in the background on
         // import.
         if single && !*is_dir && name.to_lowercase().ends_with(".json") {
             entries.push(MenuEntry::Separator);
@@ -1215,11 +1225,13 @@ impl Explorer {
             }
             entries.push(item(t!("menu.choose_app"), None, C::ChooseApp));
         }
-        entries.push(item(
-            t!("menu.add_to_shelf"),
-            Some("Ctrl+Shift+A"),
-            C::AddToShelf,
-        ));
+        if crate::shelf::SHOW_IN_UI {
+            entries.push(item(
+                t!("menu.add_to_shelf"),
+                Some("Ctrl+Shift+A"),
+                C::AddToShelf,
+            ));
+        }
         entries.push(item(t!("menu.copy_path"), None, C::CopyPath));
         // The tree names nested rows by their path below the folder shown.
         if self.tree_active() {
@@ -2093,7 +2105,7 @@ impl Explorer {
         self.fill_lazy_for_pins(cx);
     }
 
-    /// Arke's own Properties window for `targets` (full path, whether it is a folder).
+    /// Gho's own Properties window for `targets` (full path, whether it is a folder).
     pub(crate) fn open_properties(&self, targets: Vec<(PathBuf, bool)>, cx: &mut Context<Self>) {
         let services = self.services.clone();
         // Opened once the menu or key press that asked for it is done with this window.
@@ -2605,7 +2617,8 @@ impl Explorer {
             })
             .collect();
         let geometry = Rc::clone(&menu.geometry);
-        div()
+        let scroll = menu.scroll(level);
+        let list = div()
             .id(("context-menu", level))
             .role(gpui::Role::Menu)
             .occlude()
@@ -2613,7 +2626,7 @@ impl Explorer {
             .max_w(crate::theme::scaled_px(420.))
             .max_h(max_h)
             .overflow_y_scroll()
-            .track_scroll(&menu.scroll(level))
+            .track_scroll(&scroll)
             .py(theme::s_4())
             .rounded(theme::r_12())
             .bg(theme::overlay())
@@ -2632,7 +2645,9 @@ impl Explorer {
                 .absolute()
                 .size_full(),
             )
-            .children(rows)
+            .children(rows);
+        let (list, capture) = menu.wheel(level).bind(list, scroll, false);
+        list.child(capture)
     }
 
     /// Bottom row of icon buttons: icon above label, equal widths.
@@ -2950,14 +2965,14 @@ fn row_mark(icon: Option<Arc<RenderImage>>, glyph: Option<Icon>, checked: bool) 
         })
 }
 
-/// Drops items from "Show more options" that Arke's menu already has (open, cut, copy, delete,
+/// Drops items from "Show more options" that Gho's menu already has (open, cut, copy, delete,
 /// ...),
 /// matched by standard Windows verbs like Files does. Only the top level is filtered.
 fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<ShellMenuEntry> {
     use MenuCommand as C;
     let verbs: Vec<&str> = ours
         .iter()
-        // The icon button row holds Arke commands too.
+        // The icon button row holds Gho commands too.
         .flat_map(|e| match e {
             MenuEntry::Item(i) => vec![i.command],
             MenuEntry::Actions(items) => items.iter().map(|i| i.command).collect(),
@@ -3221,7 +3236,7 @@ fn is_backdrop_image(name: &str) -> bool {
         })
 }
 
-/// Opens the folder in a new window by launching Arke again, on a background thread. In
+/// Opens the folder in a new window by launching Gho again, on a background thread. In
 /// background mode the running process takes it over, so it's fast. Marked as a new window, so
 /// single window mode doesn't turn it into a tab.
 fn open_in_new_window(path: PathBuf) {

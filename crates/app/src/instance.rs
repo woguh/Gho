@@ -1,7 +1,7 @@
 //! Single instance and background residency.
 //!
-//! The first Arke creates a named pipe and stays resident after its last window closes. Later
-//! launches of `arke.exe` just pass the path to open to the resident process and exit, skipping GPU
+//! The first Gho creates a named pipe and stays resident after its last window closes. Later
+//! launches of `gho.exe` just pass the path to open to the resident process and exit, skipping GPU
 //! init (about 260 ms).
 //!
 //! Guards against hangs:
@@ -9,7 +9,7 @@
 //!   time, the sender opens one itself.
 //! - The pipe accepts local clients only (`PIPE_REJECT_REMOTE_CLIENTS`), and its name includes the
 //!   user and session plus debug/release, so instances never cross.
-//! - No autostart of its own; residency only exists after the user launched Arke.
+//! - No autostart of its own; residency only exists after the user launched Gho.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -44,7 +44,7 @@ pub(crate) const SERVER_ACK_TIMEOUT: Duration = Duration::from_millis(2000);
 /// Timeout for the sender's whole exchange (connect plus waiting for the ack).
 pub(crate) const CLIENT_TIMEOUT: Duration = Duration::from_millis(3000);
 
-/// `arke.exe --new-window [path]`: a window of its own even in single window mode.
+/// `gho.exe --new-window [path]`: a window of its own even in single window mode.
 pub(crate) const NEW_WINDOW_ARG: &str = "--new-window";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub(crate) struct OpenRequest {
     pub(crate) new_window: bool,
 }
 
-/// A page Arke shows instead of a folder.
+/// A page Gho shows instead of a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
     Home,
@@ -171,7 +171,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Request> {
             };
             let bench_out = as_path(fields.next()?);
             let launched_unix_ms = as_string(fields.next()?)?.parse().ok()?;
-            // Absent when an older Arke sent it.
+            // Absent when an older Gho sent it.
             let page = match fields.next().and_then(as_string).as_deref() {
                 Some("home") => Some(Page::Home),
                 Some("recycle") => Some(Page::RecycleBin),
@@ -206,7 +206,7 @@ fn pipe_name() -> Vec<u16> {
     let _ = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &raw mut session) };
     let user = std::env::var("USERNAME").unwrap_or_default();
     let profile = if cfg!(debug_assertions) { "-dbg" } else { "" };
-    let name = format!(r"\\.\pipe\arke{profile}.{session}.{user}");
+    let name = format!(r"\\.\pipe\gho{profile}.{session}.{user}");
     name.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -265,7 +265,7 @@ fn listen_at(name: Vec<u16>) -> Option<Listener> {
 /// opened).
 pub(crate) fn serve(listener: Listener, handler: impl Fn(Request) -> bool + Send + 'static) {
     let spawned = std::thread::Builder::new()
-        .name("arke-instance".into())
+        .name("gho-instance".into())
         .spawn(move || {
             let Listener { first, name } = listener;
             let mut current = first;
@@ -280,7 +280,7 @@ pub(crate) fn serve(listener: Listener, handler: impl Fn(Request) -> bool + Send
                     continue;
                 }
                 // Create the next instance before handling this connection so the pipe name always
-                // exists; otherwise an Arke launched in the gap would see no server and become a
+                // exists; otherwise an Gho launched in the gap would see no server and become a
                 // second resident.
                 let Some(next) = create_instance(&name, false) else {
                     log::error!("cannot create next pipe instance, stopping resident service");
@@ -341,7 +341,7 @@ fn send_to(name: Vec<u16>, req: &Request, timeout: Duration) -> SendOutcome {
     let message = encode(req);
     let (tx, rx) = flume::bounded(1);
     let spawned = std::thread::Builder::new()
-        .name("arke-instance-client".into())
+        .name("gho-instance-client".into())
         .spawn(move || {
             let _ = tx.send(exchange(&name, &message));
         });
@@ -443,17 +443,17 @@ fn pipe_exists(name: &[u16]) -> bool {
 /// What [`quit_resident_of`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Quit {
-    /// No resident Arke, or it quit.
+    /// No resident Gho, or it quit.
     Gone,
     /// It was asked but is still there after the timeout.
     StillRunning,
-    /// The resident Arke runs another exe, so it was left alone.
+    /// The resident Gho runs another exe, so it was left alone.
     OtherCopy(PathBuf),
 }
 
-/// Asks the resident Arke to quit and waits up to `timeout` for it to be gone (`--quit`, the
+/// Asks the resident Gho to quit and waits up to `timeout` for it to be gone (`--quit`, the
 /// installer, uninstall), but only when it runs `exe`. The pipe is per user, not per copy: with a
-/// second copy of Arke installed, the resident one may be the other copy, which must keep running.
+/// second copy of Gho installed, the resident one may be the other copy, which must keep running.
 pub(crate) fn quit_resident_of(exe: &Path, timeout: Duration) -> Quit {
     quit_at(&pipe_name(), exe, timeout)
 }
@@ -465,7 +465,7 @@ fn quit_at(name: &[u16], exe: &Path, timeout: Duration) -> Quit {
     let (tx, rx) = flume::bounded(1);
     let (pipe_name, exe) = (name.to_vec(), exe.to_path_buf());
     let spawned = std::thread::Builder::new()
-        .name("arke-instance-quit".into())
+        .name("gho-instance-quit".into())
         .spawn(move || {
             let Ok(pipe) = connect(&pipe_name) else {
                 let _ = tx.send(None);
@@ -539,9 +539,9 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Each test uses its own pipe name so it never touches a running Arke.
+    /// Each test uses its own pipe name so it never touches a running Gho.
     fn test_pipe(tag: &str) -> Vec<u16> {
-        format!(r"\\.\pipe\arke-test.{tag}.{}", std::process::id())
+        format!(r"\\.\pipe\gho-test.{tag}.{}", std::process::id())
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect()
@@ -589,7 +589,7 @@ mod tests {
         assert!(listen_at(name).is_none());
     }
 
-    /// `--quit` from one copy of Arke leaves another copy's resident process running.
+    /// `--quit` from one copy of Gho leaves another copy's resident process running.
     #[test]
     fn quit_only_asks_the_same_exe() {
         let name = test_pipe("quit");
@@ -600,7 +600,7 @@ mod tests {
         });
         // The resident process is this test binary.
         let me = std::env::current_exe().unwrap();
-        let other = Path::new(r"C:\Program Files\Arke\arke.exe");
+        let other = Path::new(r"C:\Program Files\Gho\gho.exe");
         match quit_at(&name, other, Duration::from_millis(100)) {
             Quit::OtherCopy(exe) => assert!(same_file(&exe, &me), "{}", exe.display()),
             outcome => panic!("expected another copy, got {outcome:?}"),
@@ -680,7 +680,7 @@ mod tests {
         }
     }
 
-    /// A request from an Arke before "Open in new window" was marked is no new window request.
+    /// A request from an Gho before "Open in new window" was marked is no new window request.
     #[test]
     fn older_open_requests_ask_for_no_new_window() {
         // Path, no benchmark, no output file, launch time 5, no page.
@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(
             quit_at(
                 &name,
-                Path::new(r"C:\x\arke.exe"),
+                Path::new(r"C:\x\gho.exe"),
                 Duration::from_millis(10)
             ),
             Quit::Gone,

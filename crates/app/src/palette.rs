@@ -125,7 +125,9 @@ impl LocationPalette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| TextInput::new(t!("palette.placeholder").to_string(), cx));
+        let input = cx.new(|cx| {
+            TextInput::new(t!("palette.placeholder").to_string(), cx).with_blinking_caret()
+        });
         let subscription =
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::Changed => this.refresh(cx),

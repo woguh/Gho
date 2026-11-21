@@ -1,5 +1,5 @@
 //! Permanent delete (Shift+Delete, and deleting from the Recycle Bin; already confirmed by
-//! Arke), done with a custom walk instead of the Windows copy engine.
+//! Gho), done with a custom walk instead of the Windows copy engine.
 //!
 //! `IFileOperation` fails on trees full of links, such as pnpm's `node_modules` junctions:
 //! it shows "Could not find this item" for dangling links, and after Skip the parent folder
@@ -306,7 +306,7 @@ mod tests {
     impl Sandbox {
         fn new(name: &str) -> Self {
             let dir = crate::win::long_temp_dir()
-                .join(format!("arke-purge-{name}-{}", std::process::id()));
+                .join(format!("gho-purge-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)

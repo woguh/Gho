@@ -2,9 +2,9 @@
 //!
 //! TeraCopy is found by looking in the usual Program Files folders (no registry). Its documented
 //! command line is `TeraCopy.exe Copy <source> <target>` (or `Move`), where the source is one item
-//! or `*"<list file>"`, a text file listing one path per line. Arke uses the plain form for one item
+//! or `*"<list file>"`, a text file listing one path per line. Gho uses the plain form for one item
 //! and a list file for more. If TeraCopy can't be started, the built-in engine does the job.
-//! TeraCopy then owns the job: its own window shows progress, and Arke has nothing to undo.
+//! TeraCopy then owns the job: its own window shows progress, and Gho has nothing to undo.
 
 use std::ffi::OsString;
 use std::io::{self, Write as _};
@@ -16,7 +16,7 @@ use crate::shell::FileOp;
 
 /// List files older than this are left over from earlier hand-offs and removed.
 const LIST_MAX_AGE: std::time::Duration = std::time::Duration::from_hours(24);
-const LIST_PREFIX: &str = "arke-teracopy-";
+const LIST_PREFIX: &str = "gho-teracopy-";
 
 static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
 
@@ -109,7 +109,7 @@ fn write_list(sources: &[PathBuf]) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Removes Arke's own list files from earlier hand-offs (only `arke-teracopy-*.txt`, a day old).
+/// Removes Gho's own list files from earlier hand-offs (only `gho-teracopy-*.txt`, a day old).
 fn remove_old_lists(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;

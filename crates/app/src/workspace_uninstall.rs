@@ -1,4 +1,4 @@
-//! Settings > About > "Remove Arke from this PC": a danger button and a confirmation dialog that
+//! Settings > About > "Remove Gho from this PC": a danger button and a confirmation dialog that
 //! lists what goes (from `uninstall::plan`, so it matches what runs), with "Keep my settings".
 //!
 //! Confirming starts `arke --uninstall --wait-pid <this process>` and quits; that process removes
@@ -171,7 +171,7 @@ impl Workspace {
         }
     }
 
-    /// "Remove Arke": hands over to `arke --uninstall` and quits.
+    /// "Remove Gho": hands over to `arke --uninstall` and quits.
     fn confirm_uninstall(&mut self, cx: &mut Context<Self>) {
         let Some(ask) = self
             .settings_panel

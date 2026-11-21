@@ -131,6 +131,9 @@ pub(crate) struct TextInput {
     menu: Option<EditMenu>,
     /// Closes the edit menu when the window goes to the background.
     activation: Option<gpui::Subscription>,
+    blink_caret: bool,
+    caret_visible: bool,
+    caret_timer: Option<gpui::Task<()>>,
 }
 
 /// Steps kept for Undo.
@@ -199,7 +202,15 @@ impl TextInput {
             erasing: None,
             menu: None,
             activation: None,
+            blink_caret: false,
+            caret_visible: true,
+            caret_timer: None,
         }
+    }
+
+    pub(crate) fn with_blinking_caret(mut self) -> Self {
+        self.blink_caret = true;
+        self
     }
 
     /// Make this a password field: content drawn as dots, copy and cut do nothing (passwords stay
@@ -1045,7 +1056,7 @@ impl EntityInputHandler for TextInput {
 }
 
 fn caret_width() -> gpui::Pixels {
-    crate::theme::scaled_px(1.5)
+    crate::theme::scaled_px(2.5)
 }
 
 /// Scroll offset after a change: unchanged while the caret is visible, otherwise just enough to
@@ -1187,15 +1198,20 @@ impl Element for TextElement {
         };
         let left = bounds.left() - scroll_x;
         let (selection, cursor) = if selected_range.is_empty() {
+            let (width, inset) = if input.blink_caret {
+                (caret_width(), crate::theme::scaled_px(1.5))
+            } else {
+                (crate::theme::scaled_px(1.5), Pixels::ZERO)
+            };
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(left + cursor_pos, bounds.top()),
-                        size(caret_width(), bounds.bottom() - bounds.top()),
+                        point(left + cursor_pos, bounds.top() + inset),
+                        size(width, (bounds.size.height - inset * 2.).max(Pixels::ZERO)),
                     ),
                     theme::signal(),
-                )),
+                ).corner_radii(if input.blink_caret { width / 2. } else { Pixels::ZERO })),
             )
         } else {
             (
@@ -1257,6 +1273,7 @@ impl Element for TextElement {
                 log::warn!("text paint failed: {err}");
             }
             if focus_handle.is_focused(window)
+                && self.input.read(cx).caret_visible
                 && let Some(cursor) = prepaint.cursor.take()
             {
                 window.paint_quad(cursor);
@@ -1542,6 +1559,33 @@ impl TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.blink_caret {
+            if !self.focus_handle.is_focused(window) || !window.is_window_active() {
+                self.caret_timer = None;
+                self.caret_visible = true;
+            } else if self.caret_timer.is_none() {
+                self.caret_timer = Some(cx.spawn_in(window, async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(530))
+                            .await;
+                        if !this.update_in(cx, |input, window, cx| {
+                            let focused = input.focus_handle.is_focused(window) && window.is_window_active();
+                            if focused {
+                                input.caret_visible = !input.caret_visible;
+                                cx.notify();
+                            } else {
+                                input.caret_visible = true;
+                                input.caret_timer = None;
+                            }
+                            focused
+                        }).unwrap_or(false) {
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
         // Focus moved elsewhere (Tab, another window): the menu goes with it.
         if self.menu.is_some() && !self.focus_handle.is_focused(window) {
             self.menu = None;

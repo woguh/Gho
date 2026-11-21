@@ -35,6 +35,16 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
     recovery doesn't wait for the next frame.
 
   Worth offering upstream (Zed has the same loop).
+- Touchpad gestures over an idle window (`src/events.rs` `handle_dm_pointer_hit_test` and
+  `draw_window`, `src/direct_manipulation.rs` `interacting`): Direct Manipulation's updates are
+  only read in `draw_window`, and an idle window doesn't draw (see Idle vsync above). A touchpad
+  contact now wakes the window, and the window keeps drawing while the gesture runs or glides
+  on (`RUNNING`, `INERTIA`). Before, a two-finger scroll over a window that hadn't been clicked
+  read one update and stopped until a click woke the window. (#258)
+- `src/window.rs` `impl Drop for WindowsWindow`: a window closed from its title bar has already
+  been destroyed by Windows when GPUI drops it, so hiding it, revoking its drop target and
+  destroying it again each failed and logged an "invalid window handle" error (four per closed
+  Properties window). They are skipped when `IsWindow` says the window is gone.
 - `src/window.rs` `WindowsDragDropHandler::Drop`: the dropped files are asked for again when the
   drop happens, not only when the drag enters. 7-Zip and NanaZip list placeholder paths during the
   drag and only extract to a temp folder when asked after the button is released (and delete it
@@ -71,3 +81,13 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   focus and the keyboard stay in the parent. It is all client area to hit testing, or
   `HTTRANSPARENT` after `set_popup_mouse_passthrough` (a closed menu fading out lets presses
   through to the window below). It takes no drops.
+- `src/events.rs` `handle_capture_changed_msg`, `button_bit`, `handle_mouse_down_msg`,
+  `handle_mouse_up_msg`, `handle_mouse_move_msg` and `src/window.rs` `pressed_buttons`: when
+  another program takes the mouse capture in the middle of a press, each button still down gets a
+  `MouseUp` at a point far outside the window with `click_count` 0. GPUI keeps a press armed (a
+  click, or a drag once the mouse moves) until it hears a mouse up, and upstream never sent one
+  when the release went to another window: after a double-click opened a file in a program that
+  came up under the cursor, the next move with no button down dragged the file and the next
+  click dropped it. Capture moving to a window of the same thread (menus, OLE drag and drop, the
+  move loop) is left alone. Arke's `crates/app/src/press_guard.rs` sends the same release when a
+  move or press shows a button is up, and treats `click_count` 0 as "cancelled".

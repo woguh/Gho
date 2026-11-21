@@ -38,7 +38,7 @@ use windows::core::{PCWSTR, PWSTR};
 use crate::changes::{Cached, Privacy, to_changes};
 use crate::usn::{ReadError, Volume, Wait, Waiter};
 
-/// Max concurrent connections (one per drive from Arke, plus short cursor queries).
+/// Max concurrent connections (one per drive from Gho, plus short cursor queries).
 const MAX_CLIENTS: usize = 16;
 /// Journal poll interval when there are no new changes and waiting reads aren't available.
 const POLL: Duration = Duration::from_millis(300);
@@ -556,7 +556,7 @@ mod tests {
     use arke_core::journal::{Journal, JournalEvent};
 
     fn test_pipe(tag: &str) -> String {
-        format!(r"\\.\pipe\arke-indexd-test.{tag}.{}", std::process::id())
+        format!(r"\\.\pipe\gho-indexd-test.{tag}.{}", std::process::id())
     }
 
     fn start(tag: &str, allowed: Vec<String>, owner_access: bool) -> (Arc<Server>, String) {
@@ -621,7 +621,7 @@ mod tests {
         };
         assert!(privacy.allows(&home.join(r"Desktop\a.txt")));
 
-        // MFT listing: without admin it's unsupported (Arke walks instead); with admin the
+        // MFT listing: without admin it's unsupported (Gho walks instead); with admin the
         // user's own profile shows up.
         let mut found_home = false;
         let listed = journal.list(Path::new(r"C:\"), &mut |batch| {

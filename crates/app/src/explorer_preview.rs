@@ -15,7 +15,7 @@
 //!   and selects).
 //! - Office Open XML (`explorer_office.rs`): Word text with basic structure, Excel sheets as a grid
 //!   (Quick Look switches sheets), PowerPoint's embedded thumbnail and every slide's text in the
-//!   pane, slide text cards in Quick Look (page keys turn slides). Parsed by Arke itself; no
+//!   pane, slide text cards in Quick Look (page keys turn slides). Parsed by Gho itself; no
 //!   Office or preview handlers.
 //! - Anything else: large icon and details.
 //!
@@ -802,6 +802,15 @@ impl Explorer {
         cx.notify();
     }
 
+    /// Tests: the preview pane's scroll position and how far it can scroll each way.
+    #[cfg(test)]
+    pub(crate) fn preview_scroll_for_test(&self) -> (Point<Pixels>, Point<Pixels>) {
+        (
+            self.preview_scroll.offset(),
+            self.preview_scroll.max_offset(),
+        )
+    }
+
     /// Tests: the Info list's rows (label, value) for the item on screen.
     #[cfg(test)]
     pub(crate) fn preview_info_for_test(&self) -> Vec<(String, String)> {
@@ -826,14 +835,14 @@ impl Explorer {
     }
 
     /// Space: the user's own QuickLook app when that setting is on and it's running or installed
-    /// (it toggles its preview itself, so Space again closes it), otherwise Arke's Quick Look.
+    /// (it toggles its preview itself, so Space again closes it), otherwise Gho's Quick Look.
     pub(super) fn space_preview(&mut self, cx: &mut Context<Self>) {
         let on = crate::settings::SettingsStore::global(cx)
             .read(cx)
             .settings
             .space_quicklook
             && crate::quicklook::available();
-        // Servers (SFTP, WebDAV) are Arke's own; QuickLook can't read them.
+        // Servers (SFTP, WebDAV) are Gho's own; QuickLook can't read them.
         let item = (on && !self.quick_look)
             .then(|| self.item_target(true))
             .flatten()
@@ -1205,10 +1214,7 @@ impl Explorer {
     /// them. `raised`: drawn on Quick Look's card, which needs the stronger subtle text.
     fn pane_info(&self, preview: &Preview, raised: bool, cx: &mut Context<Self>) -> AnyElement {
         let location = t!("col.location").into_owned();
-        let dates = [
-            (t!("col.created").into_owned(), preview.entry.created),
-            (t!("col.modified").into_owned(), preview.entry.modified),
-        ];
+        let created = t!("col.created").into_owned();
         let subtle = if raised {
             theme::text_subtle_raised()
         } else {
@@ -1231,21 +1237,21 @@ impl Explorer {
             .children(rows.into_iter().enumerate().map(|(ix, (key, value))| {
                 let icon = detail_icon(&key);
                 let link = reveal && key == location;
-                let date = dates
-                    .iter()
-                    .find(|(label, _)| *label == key)
-                    .and_then(|(_, time)| *time);
+                let date = if key == created {
+                    preview.entry.created.map(|time| self.date_parts(time))
+                } else {
+                    None
+                };
                 let value = div()
                     .debug_selector(move || format!("pane-info-value-{ix}"))
                     .min_w_0()
                     .text_color(theme::text_muted())
-                    .map(|d| match date.map(|t| self.date_parts(t)) {
+                    .map(|d| match date {
                         // A path wraps at its separators, so all of it shows.
                         None if key == location => d.child(wrappable_path(&value)),
                         None => d.child(value),
                         Some((short, None)) => d.child(short),
-                        // "Today 06:06" first, the full date and time dimmed after it (on the next
-                        // line when there's no room).
+                        // The creation time can wrap to a second line.
                         Some((short, Some(full))) => d
                             .flex()
                             .flex_wrap()
@@ -1302,21 +1308,17 @@ impl Explorer {
             .into_any_element()
     }
 
-    /// A date as the Info list shows it: the list's short form ("Today 06:06") and, when that
-    /// leaves something out, the full date and time to dim after it. Only the full form with the
-    /// "full dates" setting on.
+    /// Creation date and time in the Info list.
     fn date_parts(&self, time: std::time::SystemTime) -> (String, Option<String>) {
         let shell = &self.services.shell;
         let full = shell.format_time(time);
         if crate::prefs::full_dates() {
             return (full, None);
         }
-        let short = shell.format_time_short(time);
-        if short == full {
-            (full, None)
-        } else {
-            (short, Some(full))
-        }
+        full.split_once(' ').map_or_else(
+            || (full.clone(), None),
+            |(date, time)| (date.to_owned(), Some(time.to_owned())),
+        )
     }
 
     fn preview_details(&self, preview: &Preview) -> Vec<(String, String)> {
@@ -1391,8 +1393,16 @@ impl Explorer {
                 | PreviewBody::Archive(_)
                 | PreviewBody::Folder { .. }
                 | PreviewBody::Document(_)
-                | PreviewBody::Workbook(_)
         )
+    }
+
+    /// Text that is a table (CSV, TSV): lines stay whole and the preview scrolls sideways instead
+    /// of wrapping, so the columns stay lined up.
+    fn is_table_text(preview: &Preview) -> bool {
+        matches!(preview.body, PreviewBody::Text { .. })
+            && std::path::Path::new(preview.entry.name.as_ref())
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("tsv"))
     }
 
     /// Stack scrollable content with its scrollbar on the right.
@@ -1401,15 +1411,43 @@ impl Explorer {
         scroll: &gpui::ScrollHandle,
         drag: &crate::scrollbar::ScrollbarDrag,
     ) -> AnyElement {
-        div()
+        Self::with_preview_scrollbars(body, scroll, drag, None)
+    }
+
+    /// [`Self::with_preview_scrollbar`], plus a sideways bar along the bottom for content that can
+    /// be wider than its frame.
+    fn with_preview_scrollbars(
+        body: AnyElement,
+        scroll: &gpui::ScrollHandle,
+        drag: &crate::scrollbar::ScrollbarDrag,
+        hdrag: Option<&crate::scrollbar::ScrollbarDrag>,
+    ) -> AnyElement {
+        let pane = div()
             .relative()
             .size_full()
             .child(body)
             .child(crate::scrollbar::scrollbar(scroll.clone(), Rc::clone(drag)))
+            .when_some(hdrag, |d, hdrag| {
+                d.child(crate::scrollbar::hscrollbar(
+                    scroll.clone(),
+                    Rc::clone(hdrag),
+                ))
+            });
+        let (pane, capture) = drag.wheel.bind(pane, scroll.clone(), false);
+        pane.child(capture)
+            .when_some(hdrag, |pane, hdrag| {
+                let (pane, capture) =
+                    hdrag.wheel.bind_axis(pane, scroll.clone(), gpui::Axis::Horizontal, false);
+                pane.child(capture)
+            })
             .into_any_element()
     }
 
-    fn preview_body(preview: &Preview, scroll: &gpui::ScrollHandle) -> AnyElement {
+    fn preview_body(
+        preview: &Preview,
+        scroll: &gpui::ScrollHandle,
+        bars: office::SheetBars,
+    ) -> AnyElement {
         match &preview.body {
             // Give the element the frame's aspect ratio; otherwise GPUI sizes by the image's own
             // ratio and portrait photos overflow.
@@ -1423,7 +1461,9 @@ impl Explorer {
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
-            PreviewBody::Text { lines, .. } => code_view(lines, false, scroll),
+            PreviewBody::Text { lines, .. } => {
+                code_view(lines, false, !Self::is_table_text(preview), scroll)
+            }
             PreviewBody::Archive(listing) => Self::archive_list(listing, scroll),
             PreviewBody::Markdown(text) => div()
                 .id("preview-markdown")
@@ -1438,7 +1478,7 @@ impl Explorer {
                 Self::folder_list(&preview.path, entries, *total, scroll, None)
             }
             PreviewBody::Document(doc) => office::document_body(doc, false, scroll),
-            PreviewBody::Workbook(view) => office::sheet_grid(view, false, scroll),
+            PreviewBody::Workbook(view) => office::sheet_grid(view, false, scroll, Some(bars)),
             PreviewBody::Slides(view) => office::slides_pane(view),
             PreviewBody::Loading(since) if media_loading(&preview.entry) => {
                 media_placeholder(*since, &preview.entry)
@@ -2035,12 +2075,21 @@ impl Explorer {
                             &self.preview_scrollbar,
                         )
                     } else {
-                        let body = Self::preview_body(preview, &self.preview_scroll);
+                        let body = Self::preview_body(
+                            preview,
+                            &self.preview_scroll,
+                            (
+                                Rc::clone(&self.preview_scrollbar),
+                                Rc::clone(&self.preview_hscrollbar),
+                            ),
+                        );
                         if Self::scrolls(&preview.body) {
-                            Self::with_preview_scrollbar(
+                            // A table reaches past the frame sideways: its own bar.
+                            Self::with_preview_scrollbars(
                                 body,
                                 &self.preview_scroll,
                                 &self.preview_scrollbar,
+                                Self::is_table_text(preview).then_some(&self.preview_hscrollbar),
                             )
                         } else {
                             body
@@ -2051,25 +2100,21 @@ impl Explorer {
         .child(div().flex_none().child(Self::pane_title(preview, cx)))
         .child(
             // Only in a window too short for even the smallest frame: the details scroll.
-            div()
-                .relative()
+            crate::scrollbar::nested(
+                div()
+                    .id("pane-info-scroll")
+                    .flex_initial()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.pane_info_scroll.0)
+                    .child(self.pane_info(preview, false, cx)),
+                &self.pane_info_scroll.0,
+                Rc::clone(&self.pane_info_scroll.1),
+            )
                 .flex()
                 .flex_col()
                 .flex_shrink(1.)
-                .min_h_0()
-                .child(
-                    div()
-                        .id("pane-info-scroll")
-                        .flex_initial()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.pane_info_scroll.0)
-                        .child(self.pane_info(preview, false, cx)),
-                )
-                .child(crate::scrollbar::scrollbar(
-                    self.pane_info_scroll.0.clone(),
-                    Rc::clone(&self.pane_info_scroll.1),
-                )),
+                .min_h_0(),
         )
         .into_any_element()
     }
@@ -3436,10 +3481,12 @@ impl Explorer {
             } => (*width, *height, image),
             PreviewBody::Pdf(view) => return self.pdf_look(view, cx),
             PreviewBody::Text { lines, .. } => {
-                return Self::with_preview_scrollbar(
-                    code_view_at(lines, Some(zoom), &self.look_scroll),
+                let wrap = !Self::is_table_text(preview);
+                return Self::with_preview_scrollbars(
+                    code_view_at(lines, Some(zoom), wrap, &self.look_scroll),
                     &self.look_scroll,
                     &self.look_scrollbar,
+                    (!wrap).then_some(&self.look_hscrollbar),
                 );
             }
             PreviewBody::Markdown(text) => {
@@ -3532,7 +3579,14 @@ impl Explorer {
                         &self.look_scroll,
                         None,
                     ),
-                    _ => Self::preview_body(preview, &self.look_scroll),
+                    _ => Self::preview_body(
+                        preview,
+                        &self.look_scroll,
+                        (
+                            Rc::clone(&self.look_scrollbar),
+                            Rc::clone(&self.look_hscrollbar),
+                        ),
+                    ),
                 };
                 let body = if Self::scrolls(&preview.body) {
                     Self::with_preview_scrollbar(body, &self.look_scroll, &self.look_scrollbar)
@@ -3917,14 +3971,21 @@ mod zoom_tests {
 
 /// Text and code: line numbers on the left; long lines wrap and the number stays aligned to the
 /// first row. `large` (Quick Look) fills the stage like an editor: a ruled gutter, roomier lines.
-fn code_view(lines: &Arc<Vec<CodeLine>>, large: bool, scroll: &gpui::ScrollHandle) -> AnyElement {
-    code_view_at(lines, large.then_some(1.), scroll)
+/// Without `wrap` (tables) lines stay whole and the view scrolls sideways.
+fn code_view(
+    lines: &Arc<Vec<CodeLine>>,
+    large: bool,
+    wrap: bool,
+    scroll: &gpui::ScrollHandle,
+) -> AnyElement {
+    code_view_at(lines, large.then_some(1.), wrap, scroll)
 }
 
 /// [`code_view`]; `zoom` is Quick Look's text scale (`None` in the pane).
 fn code_view_at(
     lines: &Arc<Vec<CodeLine>>,
     zoom: Option<f32>,
+    wrap: bool,
     scroll: &gpui::ScrollHandle,
 ) -> AnyElement {
     let large = zoom.is_some();
@@ -3952,8 +4013,8 @@ fn code_view_at(
                 .text_color(theme::text_disabled())
                 .child((ix + 1).to_string());
             let text = div()
-                .flex_1()
-                .min_w_0()
+                .when(wrap, |d| d.flex_1().min_w_0())
+                .when(!wrap, |d| d.flex_none().whitespace_nowrap())
                 .child(gpui::StyledText::new(line.text.clone()).with_highlights(marks));
             if large {
                 div()
@@ -3982,11 +4043,18 @@ fn code_view_at(
             }
         })
         .collect();
-    div()
+    // Both axes scroll for a table, and the plain wheel still goes up and down: GPUI only turns
+    // the wheel sideways when x alone scrolls.
+    let area = div()
         .id("preview-text")
-        .size_full()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
+        .debug_selector(|| "preview-text".into())
+        .size_full();
+    let area = if wrap {
+        area.overflow_y_scroll()
+    } else {
+        area.overflow_scroll().flex().items_start()
+    };
+    area.track_scroll(scroll)
         .font_family("Cascadia Mono")
         .when(large, |d| {
             d.py(theme::s_12())
@@ -3998,7 +4066,14 @@ fn code_view_at(
                 .map(theme::preview_sheet)
                 .text_size(theme::fs_12())
         })
-        .children(rows)
+        .child(
+            // Without wrapping the lines set the width, which may pass the frame's.
+            div()
+                .flex()
+                .flex_col()
+                .when(!wrap, |d| d.flex_none().min_w_full())
+                .children(rows),
+        )
         .into_any_element()
 }
 
