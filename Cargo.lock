@@ -2429,13 +2429,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "genfiles"
-version = "0.8.12"
-dependencies = [
- "image",
-]
-
-[[package]]
 name = "genicon"
 version = "0.8.12"
 dependencies = [

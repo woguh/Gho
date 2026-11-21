@@ -15,4 +15,4 @@ Use this `Gho` directory as the GitHub repository root. Keep the source, license
 
 `release.toml` points to `woguh/Gho`. Build the tagged version with `cargo xtask build stable --arch x64`, then upload the matching files under a tag such as `v0.8.12`. See the [publishing and update walkthrough](RELEASING.md).
 
-For the next icon update, edit `crates/app/assets/brand/gho.svg` and `crates/app/assets/brand/gho-small.svg`, then run `cargo run -p genicon` to regenerate the Windows icon, in-app marks, and installer images before packaging.
+For the next icon update, edit `crates/app/assets/brand/gho.svg` and `crates/app/assets/brand/gho-small.svg`, then run `cargo run -p genicon` to regenerate the Windows and in-app icons before packaging.
