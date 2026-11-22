@@ -3674,6 +3674,54 @@ fn background_menu_new_text_file_and_more_options(cx: &mut TestAppContext) {
     );
 }
 
+/// The middle of a device row is a valid drop target.
+#[gpui::test]
+fn this_pc_devices_drop_on_the_full_row(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let home = r"C:\Users\fixture";
+    let drive = r"C:\";
+    let fs = FakeFs::new();
+    fs.insert_dir(home, vec![file("example.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    shell.extra_places.lock().extend([
+        Place {
+            label: "Fixture home".into(),
+            path: PathBuf::from(home),
+            kind: PlaceKind::Folder(KnownFolder::Profile),
+        },
+        Place {
+            label: "Fixture drive".into(),
+            path: PathBuf::from(drive),
+            kind: PlaceKind::Drive { remote: false, space: None },
+        },
+    ]);
+    let (ws, cx) = setup_workspace_with(cx, fs, shell, home);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "sidebar places", |view| {
+        view.places.iter().any(|place| place.path == Path::new(drive))
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let from = cx.debug_bounds("sidebar Fixture home").expect("home row").center();
+    let to = cx.debug_bounds("sidebar Fixture drive").expect("drive row").center();
+    assert!(from.y < to.y);
+    let none = Modifiers::none();
+    cx.simulate_mouse_move(from, None, none);
+    cx.simulate_mouse_down(from, MouseButton::Left, none);
+    cx.simulate_mouse_move(from + point(px(8.), px(0.)), Some(MouseButton::Left), none);
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(cx.has_active_drag()));
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), none);
+    cx.run_until_parked();
+    cx.simulate_mouse_up(to, MouseButton::Left, none);
+    cx.run_until_parked();
+    let order = cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).read(cx).settings.this_pc_order.clone()
+    });
+    assert_eq!(order, [PathBuf::from(drive), PathBuf::from(home)]);
+}
+
 /// Sidebar disk capacity is refreshed after file operations. Network drives are skipped.
 #[gpui::test]
 fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {

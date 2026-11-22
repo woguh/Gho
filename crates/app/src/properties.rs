@@ -417,6 +417,9 @@ impl Properties {
     /// The window moved or changed size: remember where it is, and whether the user sized it
     /// (a change the window did not make itself).
     fn bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(handle) = crate::explorer::Explorer::owner_from(window) {
+            crate::win_blur::resize(handle);
+        }
         if self.fit_at.elapsed() < OWN_RESIZE {
             return;
         }

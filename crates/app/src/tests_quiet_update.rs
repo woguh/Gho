@@ -103,10 +103,17 @@ fn downloaded(version: &str) -> PathBuf {
     PathBuf::from(format!(r"C:\fake\updates\gho-{version}.exe"))
 }
 
+fn install_quiet_host(host: Arc<dyn Host>, cx: &mut gpui::App) {
+    SettingsStore::global(cx).update(cx, |store, cx| {
+        store.update(|settings| settings.update_auto = true, cx);
+    });
+    update_quiet::set_host_for_test(host, cx);
+}
+
 fn fake_host(cx: &mut VisualTestContext) -> Arc<FakeHost> {
     let host = Arc::new(FakeHost::default());
     let dyn_host: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
-    cx.update(|_, cx| update_quiet::set_host_for_test(dyn_host, cx));
+    cx.update(|_, cx| install_quiet_host(dyn_host, cx));
     host
 }
 
@@ -140,10 +147,12 @@ fn drawn(cx: &mut VisualTestContext, id: &'static str) -> bool {
 }
 
 fn quit_as(cx: &mut VisualTestContext, reason: Option<QuitReason>) {
-    if let Some(reason) = reason {
-        update_quiet::note_quit(reason);
-    }
-    cx.update(|_, cx| update_quiet::on_quit(cx));
+    cx.update(|_, cx| {
+        if let Some(reason) = reason {
+            update_quiet::note_quit(reason, cx);
+        }
+        update_quiet::on_quit(cx);
+    });
 }
 
 /// Found by the check, the update downloads right away with no notice and no badge; once it is
@@ -369,44 +378,6 @@ fn failed_downloads_try_again_then_fall_back(cx: &mut TestAppContext) {
     );
 }
 
-/// Switching to a channel that doesn't offer the downloaded version (an RC, then Stable) drops
-/// it; one the new channel offers stays.
-#[gpui::test]
-fn switching_the_channel_drops_a_download_it_doesnt_offer(cx: &mut TestAppContext) {
-    let fs = FakeFs::new();
-    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
-    let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
-    let host = fake_host(cx);
-    cx.update(|_, cx| {
-        SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.update_channel_choice = Some(Channel::Rc), cx);
-        });
-    });
-    let rc = download_ready(&host, cx, "99.0.0-rc.1");
-
-    cx.update(|_, cx| {
-        SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.update_channel_choice = Some(Channel::Nightly), cx);
-        });
-        crate::update::channel_changed(Channel::Nightly, cx);
-    });
-    cx.run_until_parked();
-    assert!(host.discarded.lock().is_empty(), "nightly offers RCs too");
-    assert!(matches!(state(cx), UpdateState::Ready(..)));
-
-    cx.update(|_, cx| {
-        SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.update_channel_choice = Some(Channel::Stable), cx);
-        });
-        crate::update::channel_changed(Channel::Stable, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(*host.discarded.lock(), [rc]);
-    assert!(!matches!(state(cx), UpdateState::Ready(..)));
-    quit_as(cx, Some(QuitReason::User));
-    assert!(host.applied().is_empty());
-}
-
 /// A download left from before a restart waits again, unless the channel no longer offers it or
 /// automatic updates were turned off.
 #[gpui::test]
@@ -438,31 +409,6 @@ fn a_download_from_before_a_restart_waits_again(cx: &mut TestAppContext) {
     assert_eq!(host.applied(), [(file, Launch::Nothing)]);
 }
 
-/// Switching to a channel that doesn't offer the version being downloaded stops the download.
-#[gpui::test]
-fn switching_the_channel_stops_a_download_it_doesnt_offer(cx: &mut TestAppContext) {
-    let fs = FakeFs::new();
-    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
-    let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
-    let host = fake_host(cx);
-    cx.update(|_, cx| {
-        SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.update_channel_choice = Some(Channel::Rc), cx);
-        });
-    });
-    check_finds(cx, "99.0.0-rc.1");
-    host.report(Report::Progress(10, 100));
-    cx.run_until_parked();
-    cx.update(|_, cx| crate::update::channel_changed(Channel::Stable, cx));
-    cx.run_until_parked();
-    assert!(host.downloads.lock()[0].stop.load(Ordering::Relaxed));
-    assert!(matches!(state(cx), UpdateState::Idle));
-    // What the stopped download still reports doesn't count.
-    host.report(Report::Done(Ok(downloaded("99.0.0-rc.1"))));
-    cx.run_until_parked();
-    assert!(matches!(state(cx), UpdateState::Idle));
-}
-
 /// With automatic updates off nothing downloads by itself: the notice offers it, as before.
 #[gpui::test]
 fn with_automatic_updates_off_it_is_offered_by_hand(cx: &mut TestAppContext) {
@@ -481,7 +427,7 @@ fn with_automatic_updates_off_it_is_offered_by_hand(cx: &mut TestAppContext) {
 fn fake_host_app(cx: &mut TestAppContext) -> Arc<FakeHost> {
     let host = Arc::new(FakeHost::default());
     let dyn_host: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
-    cx.update(|cx| update_quiet::set_host_for_test(dyn_host, cx));
+    cx.update(|cx| install_quiet_host(dyn_host, cx));
     host
 }
 

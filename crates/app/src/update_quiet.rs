@@ -21,12 +21,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{App, Global};
 
-use crate::build_info::{self, Channel};
+use crate::build_info;
 use crate::update::{self, Release, UpdateError, UpdateState, Version};
 
 /// Tries at downloading one release before falling back to the manual flow.
@@ -125,6 +125,7 @@ struct Quiet {
     idle_minutes: u32,
     /// "Restart now" was chosen while file operations ran: it waits for them.
     restart_waiting: bool,
+    quit_reason: Option<QuitReason>,
 }
 
 impl Global for Quiet {}
@@ -197,10 +198,6 @@ fn ops_running(cx: &App) -> bool {
     crate::op_center::OpCenter::jobs(cx)
         .iter()
         .any(crate::op_center::Job::running)
-}
-
-fn visible_on(release: &Release, channel: Channel) -> bool {
-    Version::parse(&release.version).is_some_and(|v| v.channel() <= channel)
 }
 
 // ───────────────────────── Downloading ─────────────────────────
@@ -398,33 +395,6 @@ pub(crate) fn forget(cx: &mut App) {
     }
 }
 
-/// The channel changed to `channel`. A background download it doesn't offer (an RC after
-/// switching to stable) is dropped; one it does stays. Returns whether there was one.
-pub(crate) fn channel_changed(channel: Channel, cx: &mut App) -> bool {
-    let Some(q) = cx.try_global::<Quiet>() else {
-        return false;
-    };
-    if q.wanted.is_none() && q.ready.is_none() {
-        return false;
-    }
-    if q.wanted.as_ref().is_some_and(|r| !visible_on(r, channel)) {
-        stop(cx);
-    }
-    let host = host(cx);
-    let q = state(cx);
-    if q.ready
-        .as_ref()
-        .is_some_and(|(r, _)| !visible_on(r, channel))
-        && let Some((_, file)) = q.ready.take()
-    {
-        host.discard(&file);
-    }
-    if !show_ready(cx) && !downloading(cx) {
-        UpdateState::set(cx, UpdateState::Idle);
-    }
-    true
-}
-
 /// At startup: `file` was downloaded before Gho last quit and hasn't gone in yet (Windows shut
 /// down, or the installer needed a start of its own). It waits for the next restart again, unless
 /// automatic updates were turned off or the channel no longer offers it.
@@ -478,17 +448,15 @@ pub(crate) enum QuitReason {
     Other = 3,
 }
 
-static QUIT_REASON: AtomicU8 = AtomicU8::new(0);
-
 /// Quits, noting why for [`on_quit`].
 pub(crate) fn quit(reason: QuitReason, cx: &mut App) {
-    note_quit(reason);
+    note_quit(reason, cx);
     cx.quit();
 }
 
 /// Notes why Gho is about to quit (for a quit that happens by itself).
-pub(crate) fn note_quit(reason: QuitReason) {
-    QUIT_REASON.store(reason as u8, Ordering::Relaxed);
+pub(crate) fn note_quit(reason: QuitReason, cx: &mut App) {
+    state(cx).quit_reason = Some(reason);
 }
 
 /// The download to put in place when Gho quits.
@@ -509,9 +477,9 @@ fn to_apply(cx: &App) -> Option<PathBuf> {
 /// place so the next start is the new version.
 pub(crate) fn on_quit(cx: &mut App) {
     let host = host(cx);
-    let session_end = match QUIT_REASON.swap(0, Ordering::Relaxed) {
-        1 => false,
-        0 if host.shutting_down() => true,
+    let session_end = match state(cx).quit_reason.take() {
+        Some(QuitReason::User) => false,
+        None if host.shutting_down() => true,
         _ => return,
     };
     let Some(file) = to_apply(cx) else {

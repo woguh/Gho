@@ -126,6 +126,7 @@ pub(super) struct SettingsPage {
     /// Whether the opacity slider is being dragged.
     slider_drag: std::rc::Rc<std::cell::Cell<bool>>,
     transparency_drag: Rc<std::cell::Cell<bool>>,
+    blur_drag: Rc<std::cell::Cell<bool>>,
     /// "Remove Gho from this PC" confirmation, when open.
     pub(super) uninstall: Option<super::uninstall_page::UninstallAsk>,
 }
@@ -483,6 +484,7 @@ impl Workspace {
             backdrop: None,
             slider_drag: std::rc::Rc::default(),
             transparency_drag: Rc::default(),
+            blur_drag: Rc::default(),
             uninstall: None,
         });
         self.sync_backdrop_thumb(cx);
@@ -1249,6 +1251,7 @@ impl Workspace {
             cx,
         )];
         appearance.push(transparency_card(s, page));
+        appearance.push(blur_card(s, page));
         appearance.extend([
             expander(
                 "accent",
@@ -1689,7 +1692,7 @@ impl Workspace {
             startup.remove(0);
         }
         let search = search_page(s, cx);
-        let update = super::update_page::update_card(s, page.expanded.contains("update"), ui, cx);
+        let update = super::update_page::update_card(s, page.expanded.contains("update"), cx);
         let report = super::report_page::report_card(
             page.expanded.contains("report"),
             &page.report_scroll,
@@ -3585,6 +3588,36 @@ fn transparency_card(s: &Settings, page: &SettingsPage) -> AnyElement {
                     .text_right()
                     .child(format!("{value}%")),
             )
+            .into_any_element(),
+    )
+}
+
+fn blur_card(s: &Settings, page: &SettingsPage) -> AnyElement {
+    let percent = s.window_blur.min(100);
+    let slider = crate::slider::slider(
+        f32::from(percent) / 100.,
+        Rc::clone(&page.blur_drag),
+        Rc::new(|fraction, _, cx| {
+            let percent = (fraction * 100.).round() as u8;
+            if SettingsStore::global(cx).read(cx).settings.window_blur != percent {
+                set(cx, |settings| settings.window_blur = percent);
+            }
+        }),
+    )
+    .w(slider_w());
+    let label = format!("{percent}%");
+    card(
+        Icon::Window,
+        t!("settings.window_blur"),
+        Some(t!("settings.window_blur_desc")),
+        div()
+            .id("window-blur")
+            .a11y(gpui::Role::Slider, t!("settings.window_blur"))
+            .flex()
+            .items_center()
+            .gap(theme::s_8())
+            .child(slider)
+            .child(div().w(theme::s_32()).text_right().child(label))
             .into_any_element(),
     )
 }

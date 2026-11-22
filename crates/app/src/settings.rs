@@ -456,6 +456,7 @@ pub(crate) struct Settings {
     /// Names the user gave mapped drives, network places and saved remote locations, shown
     /// instead of the default ones (`place_names.rs`). Windows' own labels are never changed.
     pub(crate) place_names: crate::place_names::Names,
+    pub(crate) this_pc_order: Vec<PathBuf>,
     pub(crate) theme: ThemeMode,
     /// Background of the dark theme.
     pub(crate) dark_shade: DarkShade,
@@ -466,6 +467,8 @@ pub(crate) struct Settings {
     pub(crate) accent: Accent,
     pub(crate) tint: Tint,
     pub(crate) window_transparency: u8,
+    #[serde(deserialize_with = "deserialize_window_blur")]
+    pub(crate) window_blur: u8,
     /// UI font name; empty means default.
     pub(crate) font: String,
     /// Fonts explicitly added to the short font picker.
@@ -585,6 +588,7 @@ pub(crate) struct Settings {
     /// and the last check time (Unix seconds).
     pub(crate) update_channel_choice: Option<crate::build_info::Channel>,
     pub(crate) update_auto: bool,
+    pub(crate) update_check_schedule: Option<UpdateCheckSchedule>,
     pub(crate) update_checked: Option<u64>,
     /// The update whose notice bar was closed (`Some("0.4.0")`): it doesn't come back for that
     /// version, only for a newer one.
@@ -642,10 +646,12 @@ impl Default for Settings {
             net_places: Vec::new(),
             remote_places: Vec::new(),
             place_names: crate::place_names::Names::new(),
+            this_pc_order: Vec::new(),
             theme: ThemeMode::Dark,
             accent: Accent::Color(0x0e_8a_8a),
             tint: Tint::default(),
             window_transparency: 20,
+            window_blur: DEFAULT_WINDOW_BLUR,
             dark_shade: DarkShade::Gray,
             sidebar_collapsed: false,
             sidebar_peek: true,
@@ -714,6 +720,7 @@ impl Default for Settings {
             recent_commands: Vec::new(),
             update_channel_choice: None,
             update_auto: false,
+            update_check_schedule: None,
             update_checked: None,
             update_dismissed: None,
             whats_new_auto: true,
@@ -1333,11 +1340,27 @@ impl Settings {
         out
     }
 
+    pub(crate) fn update_schedule(&self) -> UpdateCheckSchedule {
+        self.update_check_schedule.unwrap_or(if self.update_auto {
+            UpdateCheckSchedule::Daily
+        } else {
+            UpdateCheckSchedule::Off
+        })
+    }
+
     pub(crate) fn update_channel(&self) -> crate::build_info::Channel {
         self.update_channel_choice
             .or_else(crate::build_info::built_channel)
             .unwrap_or_default()
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UpdateCheckSchedule {
+    Off,
+    Daily,
+    Weekly,
 }
 
 // --- Export and import ---
@@ -1948,4 +1971,21 @@ mod tests {
         assert!(kept.show_hidden, "other settings stay");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+const DEFAULT_WINDOW_BLUR: u8 = 35;
+
+fn deserialize_window_blur<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Blur {
+        Percent(u8),
+        Enabled(bool),
+    }
+    use serde::Deserialize as _;
+    Ok(match Blur::deserialize(d)? {
+        Blur::Percent(percent) => percent.min(100),
+        Blur::Enabled(true) => DEFAULT_WINDOW_BLUR,
+        Blur::Enabled(false) => 0,
+    })
 }

@@ -620,7 +620,19 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
         )
     }));
     theme::set_transparency(look.window_transparency);
-    window.set_background_appearance(theme::window_background());
+    let blur = if look.window_transparency == 0 {
+        0
+    } else {
+        look.window_blur.min(100)
+    };
+    theme::set_window_blur(blur > 0);
+    let adjustable = Explorer::owner_from(window)
+        .is_some_and(|handle| crate::win_blur::apply(handle, blur));
+    window.set_background_appearance(if adjustable && blur > 0 {
+        gpui::WindowBackgroundAppearance::Transparent
+    } else {
+        theme::window_background()
+    });
     let chosen = match SettingsStore::global(cx).read(cx).settings.theme {
         crate::settings::ThemeMode::Light => Some(false),
         crate::settings::ThemeMode::Dark => Some(true),
@@ -737,6 +749,9 @@ impl Workspace {
         // Remember window position and size once moving or resizing settles.
         let bounds = cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
             this.remember_bounds(window, cx);
+            if let Some(handle) = Explorer::owner_from(window) {
+                crate::win_blur::resize(handle);
+            }
         });
         let mut this = Self {
             closed: Vec::new(),
@@ -2663,6 +2678,7 @@ impl Render for Workspace {
         // Left column: title row (window drag area) and sidebar, or the column of icons it
         // collapses to.
         let left = div()
+            .when(!theme::is_dark(), |d| d.bg(theme::sidebar_legibility()))
             .id("sidebar-column")
             .debug_selector(|| "sidebar-column".to_owned())
             .w(theme::sidebar_width())

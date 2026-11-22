@@ -36,6 +36,8 @@ thiserror.workspace = true
 arke-indexd.workspace = true
 gpui_windows.workspace = true
 windows-core.workspace = true
+windows-collections = "0.3.2"
+windows-numerics = "0.3.1"
 
 [target.'cfg(windows)'.dependencies.windows]
 workspace = true
@@ -44,6 +46,12 @@ features = [
     "Data_Pdf",
     # Cloud sync roots (StorageProviderSyncRootManager)
     "Foundation_Collections",
+    "Graphics_Effects",
+    "System",
+    "UI_Composition_Desktop",
+    "Win32_Graphics_Direct2D",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
     # Skip background update downloads on a metered connection (ConnectionCost)
     "Networking_Connectivity",
     "Storage",

@@ -688,11 +688,19 @@ pub(crate) fn set_transparency(percent: u8) {
     }
 }
 
+static WINDOW_BLUR: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn set_window_blur(enabled: bool) {
+    WINDOW_BLUR.store(enabled, Ordering::Relaxed);
+}
+
 pub(crate) fn window_background() -> gpui::WindowBackgroundAppearance {
     if TRANSPARENCY.load(Ordering::Relaxed) == 0 {
         gpui::WindowBackgroundAppearance::Opaque
-    } else {
+    } else if WINDOW_BLUR.load(Ordering::Relaxed) {
         gpui::WindowBackgroundAppearance::Blurred
+    } else {
+        gpui::WindowBackgroundAppearance::Transparent
     }
 }
 
@@ -896,6 +904,11 @@ fn mix(base: Rgba, other: Rgba, t: f32) -> Rgba {
 /// Frame behind the sidebar and top bar.
 pub(crate) fn frame() -> Rgba {
     alpha(frame_solid(), background_opacity())
+}
+
+/// A light backing under sidebar text when the desktop would otherwise show through.
+pub(crate) fn sidebar_legibility() -> Rgba {
+    alpha(frame_solid(), (1. - background_opacity()) * 0.88)
 }
 
 /// Full-strength frame color for overlays.

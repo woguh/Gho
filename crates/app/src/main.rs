@@ -90,6 +90,7 @@ mod update;
 mod update_quiet;
 mod whats_new;
 mod win;
+mod win_blur;
 mod win_cloud;
 mod win_devnotify;
 mod win_dragimage;
@@ -550,7 +551,7 @@ fn app_main(mut args: Args) {
         }
         // Auto-update: delete the old binary left from last time; check a bit after startup so it
         // doesn't compete, then every hour while Gho keeps running (it can stay in the
-        // notification area for days). `auto_check` only checks when 20 hours have passed.
+        // notification area for days). `auto_check` respects the saved daily or weekly interval.
         // A download that is waiting (from before Windows restarted) waits again; with
         // automatic updates on it goes in when Gho quits (`update_quiet.rs`).
         if bench.is_none() {
@@ -568,7 +569,7 @@ fn app_main(mut args: Args) {
                 // gpui quits by itself when the last window closes here.
                 cx.on_window_closed(|cx, _| {
                     if cx.windows().is_empty() {
-                        update_quiet::note_quit(update_quiet::QuitReason::User);
+                        update_quiet::note_quit(update_quiet::QuitReason::User, cx);
                     }
                 })
                 .detach();

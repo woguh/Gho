@@ -192,9 +192,9 @@ begin
     else if HasParam('/REMOVESETTINGS') then
       KeepSettings := False
     else if UninstallSilent then
-      KeepSettings := True
+      KeepSettings := False
     else
-      KeepSettings := MsgBox(CustomMessage('KeepSettings'), mbConfirmation, MB_YESNO) = IDYES;
+      KeepSettings := MsgBox(CustomMessage('KeepSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
     Params := '--uninstall --quiet';
     if KeepSettings then
       Params := Params + ' --keep-settings';

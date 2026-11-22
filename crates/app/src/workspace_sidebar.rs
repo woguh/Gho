@@ -4,6 +4,7 @@
 //! The context menu is the sidebar's own small menu (open in new tab, pin, favorites, ...).
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use arke_core::filetype::FileKind;
@@ -143,6 +144,39 @@ impl Render for DraggedPin {
             ))
             .child(self.label.clone())
     }
+}
+
+struct DraggedDevice {
+    path: PathBuf,
+    label: String,
+}
+
+impl Render for DraggedDevice {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(theme::s_12())
+            .py(theme::s_8())
+            .rounded(theme::r_8())
+            .bg(theme::overlay())
+            .text_color(theme::text())
+            .child(self.label.clone())
+    }
+}
+
+fn this_pc_place(place: &Place) -> bool {
+    matches!(
+        place.kind,
+        PlaceKind::Folder(KnownFolder::Profile)
+            | PlaceKind::Cloud
+            | PlaceKind::Drive { remote: false, .. }
+            | PlaceKind::Wsl
+    )
+}
+
+fn ordered_devices<'a>(places: &'a [Place], order: &[PathBuf]) -> Vec<&'a Place> {
+    let mut devices: Vec<_> = places.iter().filter(|place| this_pc_place(place)).collect();
+    devices.sort_by_key(|place| order.iter().position(|path| *path == place.path).unwrap_or(usize::MAX));
+    devices
 }
 
 /// Starts a pin drag: records it (an empty list needs a drop target) and returns the drag preview.
@@ -837,20 +871,24 @@ impl Workspace {
         let current = self.sidebar_here(cx);
         let places = self.active_view().read(cx).places.clone();
         let pins = self.render_pins(current.as_deref(), cx);
-        // This PC: user folders and all drives, all expandable.
-        let mut devices = Vec::new();
-        // Network drives go under Network instead.
-        for place in places.iter().filter(|p| {
-            matches!(
-                p.kind,
-                PlaceKind::Folder(KnownFolder::Profile)
-                    | PlaceKind::Cloud
-                    | PlaceKind::Drive { remote: false, .. }
-                    | PlaceKind::Wsl
-            )
-        }) {
-            self.render_device(place, current.as_deref(), &mut devices, cx);
-        }
+        let order = &SettingsStore::global(cx).read(cx).settings.this_pc_order;
+        let ordered = ordered_devices(&places, order);
+        let device_paths: Rc<[PathBuf]> = ordered.iter().map(|place| place.path.clone()).collect();
+        let devices = ordered
+            .into_iter()
+            .enumerate()
+            .map(|(index, place)| {
+                let mut rows = Vec::new();
+                self.render_device(place, current.as_deref(), &mut rows, cx);
+                Self::device_drop_target(
+                    index,
+                    Rc::clone(&device_paths),
+                    place.path.clone(),
+                    rows,
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|ix| self.render_tab(ix, cx))
             .collect();
@@ -1308,6 +1346,66 @@ impl Workspace {
         self.render_tree(&place.path, label, space, Some(icon), 0, current, out, cx);
     }
 
+    /// An entire device group accepts the drop. Its insertion line follows the move direction,
+    /// so a group with expanded folders shows the line outside the group.
+    fn device_drop_target(
+        index: usize,
+        order: Rc<[PathBuf]>,
+        target: PathBuf,
+        rows: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(("this-pc-drop-target", index))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(theme::s_2())
+            .children(rows)
+            .drag_over::<DraggedDevice>(move |style, drag, _, _| {
+                match order.iter().position(|path| path == &drag.path) {
+                    Some(source) if source < index => {
+                        style.border_b_2().border_color(theme::signal())
+                    }
+                    Some(source) if source > index => {
+                        style.border_t_2().border_color(theme::signal())
+                    }
+                    _ => style,
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &DraggedDevice, _, cx| {
+                this.move_this_pc_device(&drag.path, &target, cx);
+                cx.stop_propagation();
+            }))
+            .into_any_element()
+    }
+
+    fn move_this_pc_device(&self, source: &Path, target: &Path, cx: &mut Context<Self>) {
+        let settings = SettingsStore::global(cx);
+        let prefs = &settings.read(cx).settings;
+        let explorer = self.active_view().read(cx);
+        let mut order: Vec<_> = ordered_devices(&explorer.places, &prefs.this_pc_order)
+            .into_iter()
+            .map(|place| place.path.clone())
+            .collect();
+        let (Some(from), Some(to)) = (
+            order.iter().position(|path| path == source),
+            order.iter().position(|path| path == target),
+        ) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        // Keep disconnected devices in the saved list so they can reappear on reconnect.
+        order.extend(prefs.this_pc_order.iter().filter(|path| {
+            !explorer.places.iter().any(|place| &place.path == *path)
+        }).cloned());
+        settings.update(cx, |store, cx| store.update(|prefs| prefs.this_pc_order = order, cx));
+    }
+
     /// An expandable folder; renders subfolders recursively when open.
     #[allow(
         clippy::too_many_arguments,
@@ -1340,6 +1438,9 @@ impl Workspace {
         let menu = self.tree_menu(path, depth, cx);
         let renaming = self.sidebar_rename_box(path);
         let indent = tree_indent() * depth as f32;
+        let draggable = depth == 0 && renaming.is_none() && self.active_view().read(cx).places
+            .iter().any(|place| place.path == path && this_pc_place(place));
+        let drag = DraggedDevice { path: path.to_path_buf(), label: label.clone() };
         out.push(
             div()
                 .id(SharedString::from(format!(
@@ -1377,6 +1478,11 @@ impl Workspace {
                     None => tree_label(label, space).into_any_element(),
                 })
                 .with_file_drop(path.to_path_buf(), cx)
+                .when(draggable, |d| {
+                    d.on_drag(drag, |drag, _, _, cx| cx.new(|_| DraggedDevice {
+                        path: drag.path.clone(), label: drag.label.clone(),
+                    }))
+                })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.navigate_active(open.clone(), window, cx);
                 }))

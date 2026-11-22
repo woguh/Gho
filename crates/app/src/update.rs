@@ -970,64 +970,24 @@ pub(crate) fn roll_back(exe: &Path) -> std::io::Result<()> {
     std::fs::rename(&old, exe)
 }
 
-/// What to do with the shown result once the update channel changes.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum OnChannelChange {
-    /// A download is running or done: that release stays.
-    Keep,
-    /// Checks are off: drop the old channel's answer, don't contact GitHub.
-    Forget,
-    /// Check the new channel right away.
-    Check,
-}
-
-pub(crate) const fn on_channel_change(state: &UpdateState, can_check: bool) -> OnChannelChange {
-    match state {
-        UpdateState::Downloading(..) | UpdateState::Ready(..) | UpdateState::Canceled(..) => {
-            OnChannelChange::Keep
-        }
-        _ if can_check => OnChannelChange::Check,
-        _ => OnChannelChange::Forget,
-    }
-}
-
-/// The channel was changed in Settings. Without this the page kept showing the old channel's
-/// answer ("up to date") until the next check, so switching seemed to do nothing.
-pub(crate) fn channel_changed(channel: Channel, cx: &mut App) {
-    let auto = crate::settings::SettingsStore::global(cx)
-        .read(cx)
-        .settings
-        .update_auto;
-    let can_check = auto && !build_info::RELEASES_REPO.is_empty() && package_manager().is_none();
-    // A background download the new channel doesn't offer is dropped; one it does stays.
-    if crate::update_quiet::channel_changed(channel, cx) {
-        if can_check {
-            start_check(channel, cx);
-        }
-        return;
-    }
-    match on_channel_change(&UpdateState::get(cx), can_check) {
-        OnChannelChange::Keep => {}
-        OnChannelChange::Forget => UpdateState::set(cx, UpdateState::Idle),
-        // A check for the old channel may be running; it restarts itself when it lands.
-        OnChannelChange::Check => start_check(channel, cx),
-    }
-}
-
-/// Automatic check after startup: when enabled and more than 20 hours since the last check (nightly
-/// ships daily).
+/// Check automatically when the saved daily or weekly interval has elapsed.
 pub(crate) fn auto_check(cx: &mut App) {
     let settings = crate::settings::SettingsStore::global(cx)
         .read(cx)
         .settings
         .clone();
-    if !settings.update_auto || build_info::RELEASES_REPO.is_empty() || package_manager().is_some()
-    {
+    use crate::settings::UpdateCheckSchedule;
+    let days = match settings.update_schedule() {
+        UpdateCheckSchedule::Off => return,
+        UpdateCheckSchedule::Daily => 1,
+        UpdateCheckSchedule::Weekly => 7,
+    };
+    if build_info::RELEASES_REPO.is_empty() || package_manager().is_some() {
         return;
     }
     let due = settings
         .update_checked
-        .is_none_or(|at| unix_now().saturating_sub(at) > 20 * 3600);
+        .is_none_or(|at| unix_now().saturating_sub(at) >= days * 24 * 3600);
     if due {
         start_check(settings.update_channel(), cx);
     } else {
@@ -1188,37 +1148,6 @@ mod tests {
         );
         assert!(pick_from_feed_for(&feed, "o/r", Channel::Stable, &v("0.6.1"), "").is_none());
         assert!(pick_from_feed_for("<html>", "o/r", Channel::Stable, &current, "").is_none());
-    }
-
-    #[test]
-    fn changing_the_channel_rechecks_unless_a_download_holds_on() {
-        let release = Release {
-            version: "0.4.0-rc.1".into(),
-            exe_url: String::new(),
-            exe_name: String::new(),
-            size: 0,
-            sha_url: None,
-            notes: String::new(),
-            page: String::new(),
-        };
-        for state in [
-            UpdateState::Idle,
-            UpdateState::UpToDate,
-            UpdateState::Checking,
-            UpdateState::Available(release.clone()),
-            UpdateState::Failed("x".into()),
-        ] {
-            assert_eq!(on_channel_change(&state, true), OnChannelChange::Check);
-            assert_eq!(on_channel_change(&state, false), OnChannelChange::Forget);
-        }
-        let held = [
-            UpdateState::Downloading(release.clone(), 1, 2),
-            UpdateState::Ready(release.clone(), PathBuf::new()),
-            UpdateState::Canceled(release, PathBuf::new()),
-        ];
-        for state in held {
-            assert_eq!(on_channel_change(&state, true), OnChannelChange::Keep);
-        }
     }
 
     /// Right after an update the first window brings back the last tabs, whatever the setting;

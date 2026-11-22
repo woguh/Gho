@@ -1,4 +1,4 @@
-//! Settings > About > Updates: channel, auto-check, current state and the next action.
+//! Settings > About > Updates: automatic check frequency, current state and the next action.
 //! Also the "update available" badge on the sidebar Settings entry. Logic lives in `update.rs`.
 
 use std::borrow::Cow;
@@ -10,11 +10,11 @@ use gpui::{
 use rust_i18n::t;
 
 use super::Workspace;
-use super::settings_panel::{Ui, choice_with, expander, set, switch};
+use super::settings_panel::{expander, set};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::build_info::{self, Channel};
-use crate::settings::Settings;
+use crate::build_info;
+use crate::settings::{Settings, UpdateCheckSchedule};
 use crate::theme;
 use crate::update::{self, UpdateState};
 
@@ -36,7 +36,6 @@ fn summary(state: &UpdateState) -> String {
 pub(super) fn update_card(
     s: &Settings,
     open: bool,
-    ui: &Ui,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let state = UpdateState::get(cx);
@@ -56,7 +55,7 @@ pub(super) fn update_card(
         t!("update.desc_short"),
         summary,
         open,
-        body(s, &state, ui, cx.weak_entity()),
+        body(s, &state, cx.weak_entity()),
         cx,
     )
 }
@@ -68,7 +67,6 @@ pub(super) fn update_card(
 fn body(
     s: &Settings,
     state: &UpdateState,
-    ui: &Ui,
     workspace: gpui::WeakEntity<Workspace>,
 ) -> AnyElement {
     // Scoop or winget owns the exe: channels and checks don't apply, point at its command instead.
@@ -88,37 +86,31 @@ fn body(
             .into_any_element();
     }
     let no_source = build_info::RELEASES_REPO.is_empty();
-    let current = s.update_channel();
-    let channel = choice_with(
-        "update-channel",
-        &[
-            (Channel::Stable, Channel::Stable.label()),
-            (Channel::Rc, Channel::Rc.label()),
-            (Channel::Nightly, Channel::Nightly.label()),
-        ],
-        current,
-        move |value, cx| {
-            set(cx, move |st| st.update_channel_choice = Some(value));
-            if value != current {
-                update::channel_changed(value, cx);
-            }
-        },
-        None,
-        ui,
-    );
-    let auto = switch("update-auto", s.update_auto, |st| {
-        st.update_auto = !st.update_auto;
-    });
+    let automatic = div()
+        .flex()
+        .flex_wrap()
+        .gap(theme::s_8())
+        .children([
+            ("update-daily", t!("update.daily"), UpdateCheckSchedule::Daily),
+            ("update-weekly", t!("update.weekly"), UpdateCheckSchedule::Weekly),
+            ("update-off", t!("update.off"), UpdateCheckSchedule::Off),
+        ].map(|(id, label, schedule)| {
+            let selected = s.update_schedule() == schedule;
+            button(id, label, selected, move |_, _, cx| {
+                set(cx, |st| {
+                    st.update_auto = false;
+                    st.update_check_schedule = Some(schedule);
+                });
+                if schedule != UpdateCheckSchedule::Off {
+                    update::auto_check(cx);
+                }
+            })
+        }));
     let mut out = div()
         .flex()
         .flex_col()
         .gap(theme::s_12())
-        .child(row(
-            t!("update.channel"),
-            Some(t!("update.channel_desc")),
-            channel,
-        ))
-        .child(row(t!("update.auto"), Some(t!("update.auto_desc")), auto));
+        .child(row(t!("update.frequency"), None, automatic.into_any_element()));
     if no_source {
         return out
             .child(status_line(

@@ -342,6 +342,10 @@ settings.theme_gray:
   en: Dark gray
 settings.window_transparency:
   en: "Background transparency"
+settings.window_blur:
+  en: Background blur
+settings.window_blur_desc:
+  en: Blur behind the transparent outer frame
 settings.window_transparency_desc:
   en: "Only the outer frame, sidebar, and top bar"
 settings.scale_toast:
@@ -551,7 +555,7 @@ report.no_log:
 update.title:
   en: Updates
 update.desc_short:
-  en: "Release channel, automatic checks and installing new versions"
+  en: "Check for and install new versions"
 update.desc:
   en: "Current version: Gho %{version}"
 update.channel:
@@ -562,6 +566,14 @@ update.auto:
   en: Update automatically
 update.auto_desc:
   en: "Checks once a day and downloads in the background; installs the next time Gho restarts"
+update.frequency:
+  en: Automatic checks
+update.daily:
+  en: Check daily
+update.weekly:
+  en: Check weekly
+update.off:
+  en: "Off"
 update.check:
   en: Check now
 update.checking:
