@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "arke-app"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "arke-core",
  "arke-indexd",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "arke-core"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "flate2",
  "flume",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "arke-indexd"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "arke-core",
  "env_logger",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "arke-remote"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "arke-core",
  "base64",
@@ -2432,7 +2432,7 @@ dependencies = [
 
 [[package]]
 name = "genicon"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "ico",
  "resvg 0.49.0",
@@ -8433,7 +8433,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "anyhow",
  "serde_json",
