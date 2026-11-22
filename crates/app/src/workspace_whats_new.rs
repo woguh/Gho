@@ -109,13 +109,6 @@ impl WhatsNewPage {
     }
 
     #[cfg(test)]
-    pub(crate) fn first_notes_for_test(&self) -> Vec<Block> {
-        self.sections
-            .first()
-            .map_or_default(|s| s.release.blocks.clone())
-    }
-
-    #[cfg(test)]
     pub(crate) fn versions_for_test(&self) -> Vec<(String, bool)> {
         self.sections
             .iter()

@@ -15,7 +15,6 @@ use crate::update_quiet::{self, Applied, Host, Launch, QuitReason, Report};
 /// A download the app asked for, which the test finishes.
 struct Asked {
     release: Release,
-    stop: Arc<AtomicBool>,
     tx: flume::Sender<Report>,
 }
 
@@ -35,12 +34,12 @@ impl Host for FakeHost {
         true
     }
 
-    fn download(&self, release: Release, stop: Arc<AtomicBool>, tx: flume::Sender<Report>) {
+    fn download(&self, release: Release, _stop: Arc<AtomicBool>, tx: flume::Sender<Report>) {
         if self.metered.load(Ordering::Relaxed) {
             let _ = tx.send(Report::Metered);
             return;
         }
-        self.downloads.lock().push(Asked { release, stop, tx });
+        self.downloads.lock().push(Asked { release, tx });
     }
 
     fn installs_silently(&self) -> bool {

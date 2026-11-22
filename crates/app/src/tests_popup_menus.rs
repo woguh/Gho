@@ -301,14 +301,12 @@ fn a_settings_dropdown_closes_on_a_press_beside_it(cx: &mut TestAppContext) {
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
     ws.update(cx, |ws, cx| {
-        ws.settings_category_for_test(&t!("settings.about"), cx);
+        ws.settings_category_for_test(&t!("settings.appearance"), cx);
     });
     cx.run_until_parked();
-    for id in ["update", "update-channel"] {
-        let at = cx.debug_bounds(id).expect(id).center();
-        cx.simulate_click(at, Modifiers::none());
-        cx.run_until_parked();
-    }
+    let at = cx.debug_bounds("new-tab").expect("New tab selector drawn").center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
     assert_eq!(popups(cx).len(), 1, "the list is open in its own window");
     press(cx, point(px(40.), px(2900.)));
     assert!(

@@ -1450,7 +1450,6 @@ fn the_collapsed_sidebar_has_pins_and_drives(cx: &mut TestAppContext) {
     let wanted: Vec<&'static str> = [
         "rail work".to_owned(),
         format!("rail {}", t!("recycle.title")),
-        format!("rail {}", t!("shelf.title")),
         "rail Local Disk (C:)".to_owned(),
     ]
     .into_iter()

@@ -190,8 +190,6 @@ ctx.paste:
   en: Paste
 ctx.new_folder:
   en: New folder
-ctx.new_folder_tip:
-  en: New folder (Ctrl+Shift+N)
 ctx.view_details:
   en: Details (Ctrl+Shift+6)
 ctx.view_icons:
@@ -272,14 +270,6 @@ info.items_one:
   en: "1 item"
 info.items_other:
   en: "%{count} items"
-time.today:
-  en: "Today %{time}"
-time.yesterday:
-  en: "Yesterday %{time}"
-time.this_year:
-  en: "%{month}/%{day}"
-time.date:
-  en: "%{year}/%{month}/%{day}"
 path.edit_tip:
   en: Click to type a path (Ctrl+L)
 path.no_folders:
@@ -386,8 +376,6 @@ settings.selection_top:
   en: Top right
 settings.selection_bottom:
   en: Bottom right
-settings.font_default:
-  en: "%{font} (default)"
 settings.background:
   en: Background image
 settings.background_desc:
@@ -554,14 +542,6 @@ update.desc_short:
   en: "Check for and install new versions"
 update.desc:
   en: "Current version: Gho %{version}"
-update.channel:
-  en: Channel
-update.channel_desc:
-  en: "Stable is the safest; RC is the next release; Nightly updates daily"
-update.auto:
-  en: Update automatically
-update.auto_desc:
-  en: "Checks once a day and downloads in the background; installs the next time Gho restarts"
 update.frequency:
   en: Automatic checks
 update.daily:
@@ -728,8 +708,6 @@ settings.new_tab_home:
   en: New tab with Home
 settings.new_tab_here:
   en: New tab here
-settings.list:
-  en: List
 settings.show_hidden:
   en: Show hidden items
 settings.show_protected:
@@ -776,8 +754,6 @@ settings.show_thumbnails:
   en: "Show thumbnails"
 settings.show_thumbnails_desc:
   en: "For pictures in Large icons view"
-settings.clear_thumbnail_cache:
-  en: "Clear cache (%{size})"
 settings.network_thumbnails:
   en: "Thumbnails on network locations"
 settings.network_thumbnails_desc:
@@ -928,16 +904,12 @@ settings.version_line:
   en: "Version %{version}"
 settings.about_legal:
   en: "Gho is a fork of Arke 0.7.3 under the AGPL-3.0, with no warranty."
-settings.source_code:
-  en: "Source code"
 settings.github:
   en: GitHub
 settings.licenses:
   en: "Licenses"
 settings.settings_file:
   en: Settings file
-settings.version:
-  en: "Gho %{version}"
 settings.open_folder:
   en: Show settings file
 info.hidden:
@@ -1222,8 +1194,6 @@ net.login_intro:
   en: "Enter the user name and password for %{name}"
 net.login_ok:
   en: Sign in
-net.map_title:
-  en: "Map network drive"
 net.map_intro:
   en: "Give a shared folder its own drive letter"
 net.map_ok:
@@ -1696,8 +1666,6 @@ split.drop_here:
 # ─── Sidebar: pinned folders, favorites, and context menus
 sidebar.favorites:
   en: Favorites
-sidebar.pinned_hint:
-  en: "Right-click a folder › Add to favorites"
 sidebar.open_in_new_tab:
   en: Open in new tab
 sidebar.move_to_list:
@@ -1871,12 +1839,8 @@ error.auto_retry:
   en: " · Opens automatically when the server is back"
 sidebar.network:
   en: Network
-sidebar.network_hint:
-  en: Shared folders you open show up here
 sidebar.share_label:
   en: "%{share} (%{server})"
-sidebar.map_drive:
-  en: Map network drive…
 sidebar.disconnect_drive:
   en: Disconnect network drive…
 sidebar.forget_share:
