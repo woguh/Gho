@@ -5595,7 +5595,7 @@ fn split_panes_copy_to_the_other_side_and_switch_with_tab(cx: &mut TestAppContex
 /// i18n checks:
 /// 1. No hard-coded UI text (string literals with CJK characters); it belongs in `locales/*.yml`.
 ///    Developer-facing text (comments, logs, assertions, panic messages) and tests are exempt.
-/// 2. Every locale key used in code exists in the yml for every language.
+/// 2. Every locale key used in code has an English entry, and English is the only language.
 #[test]
 #[allow(clippy::too_many_lines, reason = "checks every locale key in one pass")]
 fn ui_text_comes_from_locales() {
@@ -5693,7 +5693,7 @@ fn ui_text_comes_from_locales() {
         "UI text hard-coded in source:\n{}",
         hardcoded.join("\n")
     );
-    let languages: BTreeSet<String> = ["en", "zh-TW", "zh-CN"]
+    let languages: BTreeSet<String> = ["en"]
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
@@ -5712,12 +5712,12 @@ fn ui_text_comes_from_locales() {
     );
     let incomplete: Vec<&String> = defined
         .iter()
-        .filter(|(_, langs)| !languages.is_subset(langs))
+        .filter(|(_, langs)| *langs != &languages)
         .map(|(k, _)| k)
         .collect();
     assert!(
         incomplete.is_empty(),
-        "keys missing a language: {incomplete:?}"
+        "keys whose languages are not exactly English: {incomplete:?}"
     );
 }
 

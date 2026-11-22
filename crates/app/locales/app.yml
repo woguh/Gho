@@ -1697,7 +1697,7 @@ palette.hint_close:
 split.drop_here:
   en: Drop to open “%{name}” side by side
 
-# ─── Sidebar：釘選、最愛、右鍵選單
+# ─── Sidebar: pinned folders, favorites, and context menus
 sidebar.favorites:
   en: Favorites
 sidebar.pinned_hint:
