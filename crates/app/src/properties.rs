@@ -2504,7 +2504,7 @@ impl Properties {
                             .child(title),
                     ),
             )
-            .child(div().pr(theme::s_8()).child(caption_buttons(window)))
+            .child(caption_buttons(window))
             .into_any_element()
     }
 

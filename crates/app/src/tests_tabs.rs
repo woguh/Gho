@@ -1283,7 +1283,9 @@ fn closing_a_page_tab_returns_to_the_tab_it_came_from(cx: &mut TestAppContext) {
 fn a_new_window_follows_startup_when_settings_are_already_read(cx: &mut TestAppContext) {
     use crate::settings::{SettingsStore, StartLocation};
     let fs = FakeFs::new();
-    for dir in [r"C:\Users\me", r"C:\last"] {
+    let desktop = crate::win::desktop_folder().expect("Windows Desktop location");
+    let desktop = desktop.to_str().expect("Desktop path is representable as text");
+    for dir in [r"C:\Users\me", r"C:\last", desktop] {
         fs.insert_many(dir, 1);
     }
     arke_core::fs::mark_ui_thread();
@@ -1298,6 +1300,7 @@ fn a_new_window_follows_startup_when_settings_are_already_read(cx: &mut TestAppC
     for (start, expect_page, expect_folder) in [
         (StartLocation::HomePage, Some(home.clone()), r"C:\Users\me"),
         (StartLocation::LastFolder, None, r"C:\last"),
+        (StartLocation::Desktop, None, desktop),
         // Last tabs, with other windows open: Home, not the tabs again or the profile (#178).
         (StartLocation::LastSession, Some(home), r"C:\Users\me"),
     ] {

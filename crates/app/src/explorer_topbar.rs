@@ -259,9 +259,8 @@ impl Explorer {
             self.render_op_center(window, cx)
                 .map(IntoElement::into_any_element),
         );
-        // The window buttons and the space after them, which the bands above and below the
-        // controls leave alone (maximized, the buttons reach up to the screen edge).
-        let caption_w = theme::h_ctl() * 3. + theme::s_2() * 2. + theme::s_8();
+        // Keep the title bar drag bands clear of the full-height caption buttons.
+        let caption_w = theme::h_ctl() * 3.;
         let mut bar = div()
             .id("title-row")
             .debug_selector(|| "title-row".to_owned())
@@ -284,7 +283,6 @@ impl Explorer {
                 .w(theme::s_8()),
         )
         .child(super::view::caption_group(window))
-        .child(Self::title_drag("title-end", cx).w(theme::s_8()))
         .into_any_element()
     }
 

@@ -209,7 +209,6 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(theme::s_2())
-            .pr(theme::s_8())
             .child(
                 div()
                     .flex()

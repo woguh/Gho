@@ -1193,7 +1193,6 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(theme::s_2())
-            .pr(theme::s_8())
             .child(
                 div()
                     .flex()
@@ -1634,6 +1633,7 @@ impl Workspace {
                     &[
                         (StartLocation::HomePage, t!("home.title")),
                         (StartLocation::Home, t!("settings.start_home")),
+                        (StartLocation::Desktop, t!("place.desktop")),
                         (StartLocation::LastFolder, t!("settings.start_last")),
                         (StartLocation::LastSession, t!("settings.start_session")),
                     ],

@@ -194,6 +194,10 @@ fn compressed_size(path: &Path) -> Option<u64> {
     Some((u64::from(high) << 32) | u64::from(low))
 }
 
+pub(crate) fn desktop_folder() -> Option<PathBuf> {
+    known_folder(&FOLDERID_Desktop)
+}
+
 fn known_folder(id: &GUID) -> Option<PathBuf> {
     // SAFETY: id points to a valid GUID constant. KF_FLAG_DONT_VERIFY skips the existence check,
     // so a folder redirected to a network share doesn't hit the network. Freed with CoTaskMemFree.

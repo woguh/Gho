@@ -43,7 +43,6 @@ mod bench;
 mod bench_index;
 mod brand;
 mod build_info;
-mod caption;
 mod cloud_places;
 mod commands;
 mod crashlog;
@@ -940,6 +939,7 @@ fn fresh_tab(start: settings::StartLocation, last: Option<PathBuf>, home: PathBu
     match start {
         StartLocation::HomePage | StartLocation::LastSession => Target::Home,
         StartLocation::Home => Target::Folder(home),
+        StartLocation::Desktop => Target::Folder(win::desktop_folder().unwrap_or(home)),
         StartLocation::LastFolder => Target::Folder(last.unwrap_or(home)),
     }
 }
@@ -1572,17 +1572,21 @@ fn open_explorer_window(
     started_at: Instant,
     received: Option<Instant>,
 ) -> Option<gpui::WindowHandle<Workspace>> {
-    // The startup path is string handling only; existence isn't checked, since startup must not
-    // touch locations that might block. No path given: if settings say "last location/last tabs",
-    // open there (switching once settings finish loading).
+    // Resolve the startup path without checking existence, since a folder may be redirected to
+    // a location that would block. With no requested path, follow the saved startup setting.
     let first_window = cx.windows().is_empty();
-    let (last, mut sessions, place, single_window, loaded) = {
+    let (startup_folder, mut sessions, place, single_window, loaded) = {
         let store = settings::SettingsStore::global(cx).read(cx);
         let start = update::start_location(store.settings.start_location);
-        let last =
-            (asked.is_none() && store.loaded && start == settings::StartLocation::LastFolder)
-                .then(|| store.settings.recent.first().cloned())
-                .flatten();
+        let startup_folder = if asked.is_none() && store.loaded {
+            match start {
+                settings::StartLocation::Desktop => win::desktop_folder(),
+                settings::StartLocation::LastFolder => store.settings.recent.first().cloned(),
+                _ => None,
+            }
+        } else {
+            None
+        };
         // Restore the last session only when no other window exists, otherwise each new window
         // would duplicate it. Read before any window opens and saves its own tabs over it.
         let sessions = if store.loaded
@@ -1603,7 +1607,7 @@ fn open_explorer_window(
             update::start_handled();
         }
         (
-            last,
+            startup_folder,
             sessions,
             place,
             store.settings.single_window,
@@ -1647,8 +1651,8 @@ fn open_explorer_window(
     }
     // This window takes the one used last; the others open behind it once it is up.
     let front = (!sessions.is_empty()).then(|| sessions.remove(0));
-    let start_default = last.is_none() && front.is_none();
-    let path = last
+    let start_default = startup_folder.is_none() && front.is_none();
+    let path = startup_folder
         .or_else(|| front.as_ref().and_then(|w| w.first_folder().cloned()))
         .unwrap_or_else(home_folder);
     let place = front.as_ref().and_then(|w| w.place).or(place);

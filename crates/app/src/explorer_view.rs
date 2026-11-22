@@ -2740,10 +2740,7 @@ fn segment(
         .tooltip_below(tip.to_string())
 }
 
-/// Window buttons styled like the other icon buttons (rounded, same stroke), not imitating Windows.
-/// Clicks are still handled by the system (`WindowControlArea`), so maximize gets the Windows 11
-/// snap layouts menu. Maximized, they also take the screen edge above them and Close the corner
-/// (`caption.rs`).
+/// Caption buttons sit at the top edge and use native Windows hit testing.
 pub(crate) fn caption_buttons(window: &Window) -> impl IntoElement {
     caption_group(window).pl(theme::s_8())
 }
@@ -2752,7 +2749,6 @@ pub(crate) fn caption_buttons(window: &Window) -> impl IntoElement {
 /// area).
 pub(super) fn caption_group(window: &Window) -> gpui::Div {
     let maximized = window.is_maximized();
-    let gap = theme::s_2();
     let button = |id: &'static str, icon: Icon, area: WindowControlArea, close: bool| {
         div()
             .id(id)
@@ -2763,35 +2759,32 @@ pub(super) fn caption_group(window: &Window) -> gpui::Div {
                 _ => t!("window.close"),
             })
             .group(id)
-            .size(theme::h_ctl())
+            .debug_selector(move || id.to_owned())
+            .w(theme::h_ctl())
+            .h_full()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(theme::r_8())
             .window_control_area(area)
             .when(!close, |d| d.hover(|s| s.bg(theme::wash_strong())))
             .when(close, |d| d.hover(|s| s.bg(theme::danger())))
-            .child(crate::caption::edge_hit(area, close, gap))
             .child(
                 svg()
                     .path(icon.path())
                     .size(theme::icon())
-                    .text_color(if close && crate::caption::close_edge_hovered() {
-                        theme::on_signal()
-                    } else {
-                        theme::text_muted()
-                    })
+                    .text_color(theme::text_muted())
                     .when(close, |d| {
-                        d.group_hover(id, |s| s.text_color(theme::on_signal()))
+                        d.group_hover(id, |s| s.text_color(gpui::rgb(0xffffff)))
                     }),
             )
     };
     div()
         .flex()
         .flex_none()
+        .self_start()
+        .h(theme::scaled_px(36.))
         .items_center()
-        .gap(gap)
         .child(button(
             "win-min",
             Icon::WinMin,

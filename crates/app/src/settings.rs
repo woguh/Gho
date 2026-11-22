@@ -182,6 +182,8 @@ pub(crate) enum StartLocation {
     /// User profile folder.
     #[default]
     Home,
+    /// The Windows Desktop, including a redirected Desktop folder.
+    Desktop,
     /// The last folder visited.
     LastFolder,
     /// Every window open when Gho last quit, with all its tabs and splits, like a browser. If a

@@ -1046,6 +1046,12 @@ impl Workspace {
         }
         match start {
             crate::settings::StartLocation::Home => {}
+            crate::settings::StartLocation::Desktop => {
+                if let Some(desktop) = crate::win::desktop_folder() {
+                    self.active_view()
+                        .update(cx, |v, cx| v.navigate(desktop, NavKind::New, cx));
+                }
+            }
             crate::settings::StartLocation::HomePage => self.open_home_as(false, true, window, cx),
             crate::settings::StartLocation::LastFolder => {
                 if let Some(last) = store.last_session_folder.clone() {

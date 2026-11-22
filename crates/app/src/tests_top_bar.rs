@@ -56,6 +56,24 @@ fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> 
         .unwrap_or_else(|| panic!("{selector} drawn"))
 }
 
+#[gpui::test]
+fn caption_buttons_fill_the_top_right_corner(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open_deep(cx, 1100.);
+    let title = bounds(cx, "title-row");
+    let min = bounds(cx, "win-min");
+    let max = bounds(cx, "win-max");
+    let close = bounds(cx, "win-close");
+    for button in [min, max, close] {
+        assert!(near(button.top(), px(0.), 1.), "{button:?}");
+        assert!(near(button.size.height, theme::scaled_px(36.), 1.), "{button:?}");
+        assert!(button.bottom() < title.bottom(), "{button:?}");
+    }
+    assert!(near(min.right(), max.left(), 1.));
+    assert!(near(max.right(), close.left(), 1.));
+    assert!(near(close.right(), px(1100.), 1.), "{close:?}");
+    assert!(near(close.right(), title.right(), 1.));
+}
+
 fn near(a: Pixels, b: Pixels, within: f32) -> bool {
     (a - b).abs() <= px(within)
 }
@@ -339,7 +357,8 @@ fn a_narrow_window_keeps_everything_in_reach(cx: &mut TestAppContext) {
     let caption = bounds(cx, "caption-lead");
     assert!(search.size.width >= px(200.), "{search:?}");
     assert!(search.left() >= title.left() && search.right() <= caption.left() + px(0.5));
-    assert!(caption.right() + theme::h_ctl() * 3. <= px(800.));
+    assert!(near(caption.right(), bounds(cx, "win-min").left(), 1.));
+    assert!(near(bounds(cx, "win-close").right(), px(800.), 1.));
     assert!(bounds(cx, "path-bar").size.width >= px(150.));
 }
 
