@@ -8,10 +8,11 @@ use std::io::Write;
 
 use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
-    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts,
+    WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::core::{PCWSTR, w};
 
@@ -192,7 +193,7 @@ pub(crate) fn get_resumed(
 
 fn fetch(url: &str, headers: &[&str], body: &mut dyn Body) -> Result<(), HttpError> {
     let (host, path) = split_url(url)?;
-    let agent = wide(&format!("Gho/{}", crate::build_info::VERSION));
+    let agent = wide("Gho");
     let host_w = wide(host);
     let path_w = wide(path);
     // SAFETY: all strings are NUL-terminated and outlive the calls; handles are owned by
@@ -231,6 +232,12 @@ fn fetch(url: &str, headers: &[&str], body: &mut dyn Body) -> Result<(), HttpErr
         if request.0.is_null() {
             return Err(windows::core::Error::from_thread().into());
         }
+        let disabled = WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
+        WinHttpSetOption(
+            Some(request.0),
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            Some(&disabled.to_ne_bytes()),
+        )?;
         for header in headers {
             let h: Vec<u16> = header.encode_utf16().collect();
             WinHttpAddRequestHeaders(request.0, &h, WINHTTP_ADDREQ_FLAG_ADD)?;

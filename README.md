@@ -6,7 +6,7 @@ Gho is a native Rust file explorer for Windows, based on [Arke 0.7.3](https://gi
 
 Get the Windows x64 installer from the [latest GitHub release](https://github.com/woguh/Gho/releases/latest). Choose the file ending in `-setup.exe`. The release also includes a portable executable and SHA-256 checksums.
 
-To check for a newer version in Gho, open **Settings → About → Updates → Check now**. Automatic checks are optional.
+To check for a newer version in Gho, open **Settings → About → Updates → Check now**. Automatic checks are off by default. Gho checks for releases on GitHub without signing in or sending analytics, and verifies the checksum before installing an update. GitHub receives the usual connection information, such as your IP address.
 
 
 ## GitHub releases
