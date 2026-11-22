@@ -3417,6 +3417,12 @@ fn recycling_offers_undo_on_the_notice_and_in_the_progress_center(cx: &mut TestA
         assert_eq!(Some(text), v.notice.clone());
         id
     });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let toast = cx.debug_bounds("toast-notice").expect("recycle toast");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!((toast.center().x - viewport.width / 2.).abs() <= gpui::px(1.));
+    assert!((toast.bottom() - (viewport.height - crate::theme::s_16())).abs() <= gpui::px(1.));
     // Listed as moved to the Recycle Bin, not deleted, with the same undo.
     let job = cx.update(|_, cx| {
         crate::op_center::OpCenter::jobs(cx)

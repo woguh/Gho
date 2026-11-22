@@ -3,7 +3,7 @@
 //! - **Top bar** is drawn on the frame (transparent): back/forward/up, path, filter box, drag area,
 //!   window buttons.
 //! - **Paper** (`surface` + `elev_2`): context bar, column headers, list; toasts sit in the paper's
-//!   bottom-right.
+//!   bottom-right, with recycle confirmation centered at the bottom.
 //!
 //! Only `theme` tokens are allowed (enforced by `tests::ui_code_uses_theme_tokens`).
 
@@ -2027,13 +2027,19 @@ impl Explorer {
                 cx.notify();
             })),
         ));
-        toast(
+        let body = toast_body(
             "toast-notice",
             Icon::ArrowRight,
             notice.to_owned(),
             Tone::Normal,
             Progress::None,
             actions,
+        );
+        crate::motion::appear(
+            div().child(body),
+            "toast-notice-appear",
+            0.,
+            notice_slide(self.recycled_notice.as_deref() == Some(notice)),
         )
     }
 
@@ -2076,7 +2082,9 @@ impl Explorer {
                 Progress::Indeterminate,
                 Vec::new(),
             ));
-        } else if let Some(notice) = &self.notice {
+        } else if let Some(notice) = &self.notice
+            && self.recycled_notice.as_ref() != Some(notice)
+        {
             toasts.push(self.notice_toast(notice, cx));
         }
         if let Some(error) = &self.error {
@@ -2130,18 +2138,21 @@ impl Explorer {
 impl Explorer {
     /// The notice toast as drawn now: its text and whether it offers Undo. Only shown while no
     /// operation runs (the progress toast takes its place).
-    fn shown_notice(&self, cx: &App) -> Option<(String, bool)> {
+    fn shown_notice(&self, cx: &App) -> Option<(String, bool, bool)> {
         let notice = self.notice.as_ref().filter(|_| self.ops_running == 0)?;
         let undo = self
             .notice_undo
             .as_ref()
             .is_some_and(|(text, id)| text == notice && super::UndoHistory::has(cx, *id));
-        Some((notice.clone(), undo))
+        Some((notice.clone(), undo, self.recycled_notice.as_ref() == Some(notice)))
     }
 
     /// A notice that just went away (timed out, closed, replaced by nothing) fades out. Notices are
     /// cleared from many places, so this compares what is shown with the last frame instead.
     fn track_notice_exit(&mut self, cx: &mut Context<Self>) {
+        if self.notice != self.recycled_notice {
+            self.recycled_notice = None;
+        }
         let shown = self.shown_notice(cx);
         if shown == self.notice_shown {
             return;
@@ -2154,17 +2165,25 @@ impl Explorer {
         }
     }
 
-    /// The toasts up now, or else a notice that is fading out.
-    fn render_toast_stack(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.render_toasts(cx)
-            .or_else(|| self.render_leaving_notice())
+    fn render_toast_stack(&self, window: &Window, cx: &mut Context<Self>) -> [Option<AnyElement>; 2] {
+        let centered_exit = self.closing_notice.as_ref().is_some_and(|g| g.value.2);
+        let corner = self.render_toasts(cx).or_else(|| {
+            (!centered_exit).then(|| self.render_leaving_notice(window)).flatten()
+        });
+        let centered = match &self.notice {
+            Some(notice) if self.ops_running == 0 && self.recycled_notice.as_ref() == Some(notice) => {
+                Some(center_recycle_toast(window, self.notice_toast(notice, cx)))
+            }
+            _ if centered_exit => self.render_leaving_notice(window),
+            _ => None,
+        };
+        [corner, centered]
     }
 
-    /// The faded-out notice, where it was. Drawn only when no other toast is up, so it never
-    /// overlaps one. Its buttons are drawn (inert) so the text wraps as it did.
-    fn render_leaving_notice(&self) -> Option<AnyElement> {
+    /// The leaving notice, anchored where it was. Its buttons are kept inert while it moves.
+    fn render_leaving_notice(&self, window: &Window) -> Option<AnyElement> {
         let ghost = self.closing_notice.as_ref()?;
-        let (text, undo) = &ghost.value;
+        let (text, undo, centered) = &ghost.value;
         let noop = || -> Listener { Box::new(|_, _, _| {}) };
         let mut actions: Vec<(std::borrow::Cow<'static, str>, Listener)> = Vec::new();
         if *undo {
@@ -2179,23 +2198,42 @@ impl Explorer {
             Progress::None,
             actions,
         );
-        Some(
-            div()
-                .absolute()
-                .right(theme::s_16())
-                .bottom(theme::s_16())
-                .w(crate::theme::scaled_px(360.))
-                .flex()
-                .flex_col()
-                .child(crate::motion::leave(
-                    div().child(toast),
-                    ghost.id("toast-leave"),
-                    0.,
-                    crate::motion::NUDGE,
-                ))
-                .into_any_element(),
-        )
+        let leaving = crate::motion::leave(
+            div().child(toast),
+            ghost.id("toast-leave"),
+            0.,
+            notice_slide(*centered),
+        );
+        Some(if *centered {
+            center_recycle_toast(window, leaving)
+        } else {
+            crate::motion::corner_card(leaving)
+        })
     }
+}
+
+/// Recycle confirmations travel past the bottom of the window; other notices only nudge.
+fn notice_slide(centered: bool) -> f32 {
+    if centered {
+        f32::from(theme::scaled_px(144.))
+    } else {
+        crate::motion::NUDGE
+    }
+}
+
+fn center_recycle_toast(window: &Window, toast: AnyElement) -> AnyElement {
+    let viewport = window.viewport_size();
+    let width = theme::scaled_px(360.).min((viewport.width - theme::s_32()).max(px(0.)));
+    deferred(
+        anchored()
+            .anchor(gpui::Anchor::BottomLeft)
+            .position(gpui::point(
+                (viewport.width - width) / 2.,
+                viewport.height - theme::s_16(),
+            ))
+            .child(div().w(width).child(toast)),
+    )
+    .into_any_element()
 }
 
 // ───────────────────────── Shared components ─────────────────────────
@@ -2279,7 +2317,7 @@ fn toast_body(
     };
     // Messages are read out when they appear; progress text changes too often for that, so a
     // reader finds it by moving there (the bar below reports the percentage).
-    let toast = div().id(id);
+    let toast = div().id(id).debug_selector(move || id.to_owned());
     let toast = if matches!(progress, Progress::None) {
         toast.a11y_live(a11y_role, text.clone())
     } else {
@@ -3273,7 +3311,7 @@ impl Render for Explorer {
                     })
                     .children((self.pane.split && self.pane.active).then(active_outline))
                     .children(searching.then(search_outline))
-                    .children(self.render_toast_stack(cx)),
+                    .children(self.render_toast_stack(window, cx).into_iter().flatten()),
             )
             .children(self.render_floating(window, cx))
             .children(self.render_right_drag_listener(cx))

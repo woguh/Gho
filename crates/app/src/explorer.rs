@@ -804,10 +804,12 @@ pub(crate) struct Explorer {
     pub(crate) notice: Option<String>,
     /// Notice counting down to auto-dismiss.
     notice_timer: Option<(String, Task<()>)>,
-    /// The notice toast drawn last frame (text, offers Undo), to notice it going away.
-    notice_shown: Option<(String, bool)>,
+    /// Text of the current notice if it reports a successful recycle.
+    recycled_notice: Option<String>,
+    /// The notice toast drawn last frame (text, offers Undo, centered).
+    notice_shown: Option<(String, bool, bool)>,
     /// A notice toast that just went away, fading out.
-    pub(crate) closing_notice: Option<crate::motion::Leaving<(String, bool)>>,
+    pub(crate) closing_notice: Option<crate::motion::Leaving<(String, bool, bool)>>,
     /// Undo offered on the notice: the notice text it belongs to and the undo id. Ignored once
     /// the notice shows something else.
     pub(crate) notice_undo: Option<(String, u64)>,
@@ -1124,6 +1126,7 @@ impl Explorer {
             ops_wheel: Default::default(),
             notice: None,
             notice_timer: None,
+            recycled_notice: None,
             notice_shown: None,
             closing_notice: None,
             notice_undo: None,

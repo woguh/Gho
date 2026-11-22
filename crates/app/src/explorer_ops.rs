@@ -1824,6 +1824,8 @@ impl Explorer {
         }
         if let (Some(announce), Ok(OpOutcome::Done)) = (follow.announce, &result) {
             let text = announce.text();
+            self.recycled_notice = matches!(announce, Announce::Recycled(_)).then(|| text.clone());
+            self.notice_timer = None;
             self.notice_undo = undo_id.map(|id| (text.clone(), id));
             self.notice = Some(text);
         }
