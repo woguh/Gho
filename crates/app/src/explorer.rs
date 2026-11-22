@@ -2820,8 +2820,7 @@ impl Explorer {
         let ix = ix.min(len - 1);
         if self.search_mode {
             self.search_cursor = Some(ix);
-            self.search_scroll
-                .scroll_to_item(ix, ScrollStrategy::Nearest);
+            self.scroll_search_to_index(ix, ScrollStrategy::Nearest);
         } else if let Some(view) = self.view() {
             self.selection.select_only(&view, ix);
             self.cursor = Some(ix);
@@ -2852,7 +2851,17 @@ impl Explorer {
     }
 
     fn grid_active(&self) -> bool {
-        self.view_mode == ViewMode::Icons && !self.search_mode
+        self.view_mode == ViewMode::Icons
+    }
+
+    fn scroll_search_to_index(&self, ix: usize, strategy: ScrollStrategy) {
+        self.search_wheel_scroll.cancel();
+        let row = if self.grid_active() {
+            ix / self.grid_cols.max(1)
+        } else {
+            ix
+        };
+        self.search_scroll.scroll_to_item(row, strategy);
     }
 
     /// Scrolls to item `ix` (converted to a row in grid view).
@@ -2890,7 +2899,9 @@ impl Explorer {
         if mode != ViewMode::Details {
             self.tree_clear();
         }
-        if let Some(ix) = self.cursor {
+        if self.search_mode {
+            self.scroll_search_to_index(self.search_cursor.unwrap_or(0), ScrollStrategy::Center);
+        } else if let Some(ix) = self.cursor {
             self.scroll_to_index(ix, ScrollStrategy::Center);
         } else {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);

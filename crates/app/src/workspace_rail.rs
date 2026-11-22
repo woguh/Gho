@@ -3,9 +3,7 @@
 //! drives (as their letters), the vertical tabs and Settings stay one click away, with their names
 //! on hover.
 //!
-//! Resting the pointer on the column opens the full sidebar over the content until the pointer
-//! leaves it, like a browser's collapsed vertical tabs (right click the column to turn that off).
-//! Clicking the Shelf opens it the same way, since its items need the full width.
+//! Clicking the Shelf opens it over the content, since its items need the full width.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +14,7 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use super::sidebar::{SidebarAction, display_name};
+use super::sidebar::display_name;
 use super::{OpenPalette, ToggleSidebar, TooltipBelowExt as _, Workspace};
 
 /// Sidebar state that isn't a setting.
@@ -61,9 +59,6 @@ const BUTTON: f32 = 36.;
 fn buttons_h(n: f32) -> gpui::Pixels {
     px(BUTTON) * n + theme::s_2() * (n - 1.).max(0.)
 }
-/// How long the pointer rests on the column before the full sidebar opens over the content (short
-/// enough to feel immediate, long enough that crossing the column to the window edge doesn't).
-const PEEK_OPEN: Duration = Duration::from_millis(300);
 /// How long the pointer can be outside the open sidebar before it closes (a slip past its edge
 /// doesn't close it).
 const PEEK_CLOSE: Duration = Duration::from_millis(200);
@@ -198,7 +193,6 @@ impl Workspace {
         let horizontal = Self::horizontal_tabs(cx);
         let home_open = self.home_open();
         let settings_open = self.settings_open();
-        let peek = SettingsStore::global(cx).read(cx).settings.sidebar_peek;
         let mut places = self.rail_tiles(cx);
         places.extend(self.rail_pins(cx));
         let drives = self.rail_drives(cx);
@@ -213,16 +207,6 @@ impl Workspace {
                 .map(|ix| self.rail_tab(ix, cx))
                 .collect()
         };
-        let menu = vec![(
-            if peek {
-                t!("sidebar.peek_off")
-            } else {
-                t!("sidebar.peek_on")
-            }
-            .into_owned()
-            .into(),
-            SidebarAction::SetSidebarPeek(!peek),
-        )];
         div()
             .id("sidebar-rail")
             .debug_selector(|| "sidebar-rail".to_owned())
@@ -234,13 +218,6 @@ impl Workspace {
             .items_center()
             .gap(theme::s_2())
             .pb(theme::s_8())
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.rail_hovered(*hovered, cx)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.open_sidebar_menu(e.position, menu.clone(), cx);
-                }),
-            )
             // The toggle sits where the title row is.
             .child(
                 div()
@@ -648,26 +625,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The pointer entered or left the column: open the full sidebar over the content after a
-    /// short rest (when that is on). Leaving before then cancels it.
-    fn rail_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        self.rail_hover += 1;
-        if !hovered || self.rail_peek || !SettingsStore::global(cx).read(cx).settings.sidebar_peek {
-            return;
-        }
-        let ticket = self.rail_hover;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PEEK_OPEN).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.rail_hover == ticket && theme::sidebar_collapsed() {
-                    this.rail_peek = true;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// The pointer moved anywhere in the window: past the open sidebar's edge it closes after a
     /// moment; back over it, it stays.
     pub(super) fn peek_pointer_moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -799,17 +756,6 @@ impl Workspace {
             .child(self.render_home_button(cx))
             .child(self.render_sidebar(cx))
             .child(self.render_settings_button(cx))
-    }
-
-    /// Right click on the column: turn opening on hover on or off.
-    pub(super) fn set_sidebar_peek(on: bool, cx: &mut App) {
-        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.sidebar_peek = on, cx));
-    }
-
-    /// Whether the full sidebar is open over the collapsed one (tests).
-    #[cfg(test)]
-    pub(crate) const fn peek_for_test(&self) -> bool {
-        self.rail_peek
     }
 }
 

@@ -101,8 +101,6 @@ pub(super) enum SidebarAction {
     OpenSettings,
     OpenRecycleInNewTab,
     SetRecyclePinned(bool),
-    /// The collapsed sidebar opens over the content on hover (#122).
-    SetSidebarPeek(bool),
     /// Copy or move the shelf's items into the active tab's folder.
     ShelfToHere {
         is_move: bool,
@@ -1789,7 +1787,6 @@ impl Workspace {
             | SidebarAction::ShelfReveal(_) => self.run_shelf_action(&action, window, cx),
             SidebarAction::OpenRecycleInNewTab => self.open_recycle(true, window, cx),
             SidebarAction::SetRecyclePinned(pinned) => Self::set_recycle_pinned(pinned, cx),
-            SidebarAction::SetSidebarPeek(on) => Self::set_sidebar_peek(on, cx),
             SidebarAction::OpenInNewTab(path) => {
                 let at = self.active + 1;
                 self.open_folder_tab(path, at, true, window, cx);

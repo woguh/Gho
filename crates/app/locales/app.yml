@@ -18,10 +18,6 @@ sidebar.this_pc:
   en: This PC
 sidebar.collapse:
   en: Collapse sidebar
-sidebar.peek_on:
-  en: Open the sidebar when the pointer rests on it
-sidebar.peek_off:
-  en: Don't open the sidebar when the pointer rests on it
 sidebar.expand:
   en: Expand sidebar
 sidebar.tabs:

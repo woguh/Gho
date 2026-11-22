@@ -1469,70 +1469,20 @@ fn the_collapsed_sidebar_has_pins_and_drives(cx: &mut TestAppContext) {
     wait_until(cx, &view, "work", loaded(r"C:\work"));
 }
 
-/// #122: resting the pointer on the collapsed column opens the full sidebar over the content; it
-/// closes once the pointer moves past it, and a pass straight across opens nothing. Right click
-/// turns it off.
 #[gpui::test]
-fn the_collapsed_sidebar_opens_while_the_pointer_rests_on_it(cx: &mut TestAppContext) {
+fn the_collapsed_sidebar_stays_closed_on_hover(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_many(r"C:\a", 1);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\a"));
     change(cx, |st| st.sidebar_collapsed = true);
-    let peek = |cx: &mut VisualTestContext| ws.update(cx, |ws, _| ws.peek_for_test());
     let rail = cx.debug_bounds("sidebar-rail").unwrap().center();
-    let content = gpui::point(crate::theme::sidebar_full_width() + gpui::px(200.), rail.y);
-    let none = gpui::Modifiers::none();
-
-    // Crossing the column without resting opens nothing.
-    cx.simulate_mouse_move(rail, None, none);
-    cx.executor().advance_clock(Duration::from_millis(100));
-    cx.simulate_mouse_move(content, None, none);
-    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.simulate_mouse_move(rail, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert!(!peek(cx));
-
-    // Resting opens it over the content.
-    cx.simulate_mouse_move(rail, None, none);
-    cx.executor().advance_clock(Duration::from_millis(400));
-    cx.run_until_parked();
-    assert!(peek(cx));
-    assert!(cx.debug_bounds("sidebar-peek").is_some());
-    assert!(settings(cx).sidebar_collapsed, "only shown, not expanded");
-
-    // Moving within it keeps it; leaving closes it.
-    cx.simulate_mouse_move(
-        gpui::point(crate::theme::sidebar_full_width() - gpui::px(20.), rail.y),
-        None,
-        none,
-    );
-    cx.executor().advance_clock(Duration::from_millis(400));
-    cx.run_until_parked();
-    assert!(peek(cx));
-    // Out and straight back over it: stays open.
-    cx.simulate_mouse_move(content, None, none);
-    cx.executor().advance_clock(Duration::from_millis(100));
-    cx.simulate_mouse_move(
-        gpui::point(crate::theme::sidebar_full_width() - gpui::px(20.), rail.y),
-        None,
-        none,
-    );
-    cx.executor().advance_clock(Duration::from_millis(400));
-    cx.run_until_parked();
-    assert!(peek(cx), "came back before it closed");
-    cx.simulate_mouse_move(content, None, none);
-    cx.executor().advance_clock(Duration::from_millis(300));
-    cx.run_until_parked();
-    assert!(!peek(cx));
+    assert!(settings(cx).sidebar_collapsed);
     assert!(cx.debug_bounds("sidebar-peek").is_none());
-
-    // Off: resting does nothing.
-    change(cx, |st| st.sidebar_peek = false);
-    cx.simulate_mouse_move(rail, None, none);
-    cx.executor().advance_clock(Duration::from_millis(400));
-    cx.run_until_parked();
-    assert!(!peek(cx));
 }
 
 /// A tab in the background keeps following its folder (its watcher sleeps until a change instead

@@ -1592,6 +1592,112 @@ impl Explorer {
             .collect()
     }
 
+    fn search_grid(&mut self, len: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let avail = self.pane_width - theme::s_8() - theme::s_16();
+        let tile = self.tile();
+        self.grid_cols = ((avail / tile.w).floor() as usize).max(1);
+        if std::mem::take(&mut self.recenter_grid)
+            && let Some(ix) = self.search_cursor
+        {
+            self.scroll_search_to_index(ix, gpui::ScrollStrategy::Center);
+        }
+        let list = uniform_list(
+            "search-grid",
+            len.div_ceil(self.grid_cols),
+            cx.processor(move |this, rows: Range<usize>, _window, cx| {
+                this.render_search_tiles(rows, focused, cx)
+            }),
+        )
+        .track_scroll(&self.search_scroll)
+        .map(sideways_is_not_down)
+        .pt(theme::s_4())
+        .flex_1();
+        self.with_scrollbar(list, &self.search_scroll)
+    }
+
+    fn render_search_tiles(
+        &mut self,
+        rows: Range<usize>,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(results) = self.search_results.clone() else {
+            return Vec::new();
+        };
+        let cols = self.grid_cols.max(1);
+        let tile = self.tile();
+        let thumb_px = self.show_thumbnails.then(|| self.thumbnail_px());
+        let start = rows.start * cols;
+        let end = (rows.end * cols).min(results.hits.len());
+        let keys: Vec<_> = (start..end)
+            .map(|ix| {
+                let hit = &results.hits[ix];
+                let path = results.root.join(&*hit.rel);
+                match path.parent() {
+                    Some(dir) if self.media_ok(dir, cx) => {
+                        MediaKey::sized(dir, &hit.entry, thumb_px)
+                    }
+                    _ => MediaKey::type_icon(&hit.entry),
+                }
+            })
+            .collect();
+        self.media.update(cx, |media, cx| {
+            media.want(keys.iter().flatten().cloned().collect(), cx);
+        });
+        rows.map(|row| {
+            let first = row * cols;
+            let last = (first + cols).min(end);
+            let tiles: Vec<_> = (first..last)
+                .map(|ix| {
+                    let hit = &results.hits[ix];
+                    let entry = &hit.entry;
+                    let selected = self.search_cursor == Some(ix);
+                    let image = keys[ix - start]
+                        .as_ref()
+                        .and_then(|key| self.media.read(cx).get_or_nearby(key));
+                    Self::item_shell(ix, selected, false, focused, None, cx)
+                        .a11y_item(ix, selected, selected, || {
+                            crate::a11y::item_label(&entry.name, &[&hit.rel])
+                        })
+                        .h(tile.h)
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(theme::s_4())
+                        .px(theme::s_4())
+                        .gap(theme::s_4())
+                        .tooltip_below(hit.rel.to_string())
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let name = Arc::clone(&entry.name);
+                                    move || format!("search-icon:{name}")
+                                })
+                                .size(tile.image)
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(entry_visual(entry, image, tile.image, tile.icon)),
+                        )
+                        .child(self.tile_label(ix, entry, None, cx))
+                        .into_any_element()
+                })
+                .collect();
+            let empty = cols.saturating_sub(tiles.len());
+            div()
+                .w_full()
+                .flex()
+                .px(theme::s_8())
+                .children(tiles)
+                .children((0..empty).map(|_| div().flex_1().min_w_0()))
+                .into_any_element()
+        })
+        .collect()
+    }
+
     /// List content: rows, tiles, search results, or the empty/loading state.
     #[allow(clippy::too_many_lines, reason = "one match over every list state")]
     fn list_body(&mut self, focused: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1616,6 +1722,7 @@ impl Explorer {
                 Some(r) if r.hits.is_empty() && !r.searching => {
                     self.no_match_state(t!("list.no_match").into_owned(), None, cx)
                 }
+                Some(r) if self.grid_active() => self.search_grid(r.hits.len(), focused, cx),
                 Some(r) => {
                     let list = uniform_list(
                         "search-results",
@@ -3144,6 +3251,7 @@ impl Render for Explorer {
                                     // PC" has no results (off, no text, still building).
                                     .when(
                                         self.failed.is_none()
+                                            && !self.grid_active()
                                             && (self.search_mode
                                                 || self.view_mode == ViewMode::Details)
                                             && !(self.search_global

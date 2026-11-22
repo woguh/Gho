@@ -1764,6 +1764,30 @@ fn search_subfolders_and_open_location(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn search_keeps_large_icons_and_switches_back_to_details(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\project", vec![dir("docs"), file("report.txt", 1)]);
+    fs.insert_dir(r"C:\project\docs", vec![file("report.md", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\project");
+    wait_until(cx, &view, "load", loaded(r"C:\project"));
+    cx.dispatch_action(crate::explorer::ViewIcons);
+    cx.dispatch_action(FocusSearch);
+    cx.simulate_input("report");
+    wait_until(cx, &view, "search results", |v| final_hits(v).len() == 2);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let first = cx.debug_bounds("search-icon:report.txt").expect("large search icon");
+    let second = cx.debug_bounds("search-icon:report.md").expect("nested result icon");
+    assert!((first.size.width - crate::explorer::IconSize::LARGE.tile().image).abs() < gpui::px(1.));
+    assert_eq!(first.origin.y, second.origin.y);
+
+    cx.dispatch_action(crate::explorer::ViewDetails);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("search-icon:report.txt").is_none());
+    assert!(cx.debug_bounds("name:report.txt").is_some());
+}
+
 /// With a permanently hung subfolder, search still streams the results found so far and the UI
 /// stays responsive.
 #[gpui::test]

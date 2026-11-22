@@ -462,8 +462,6 @@ pub(crate) struct Settings {
     pub(crate) dark_shade: DarkShade,
     /// The sidebar is collapsed to a column of icons (Ctrl+B).
     pub(crate) sidebar_collapsed: bool,
-    /// The collapsed sidebar opens over the content while the pointer rests on it (#122).
-    pub(crate) sidebar_peek: bool,
     pub(crate) accent: Accent,
     pub(crate) tint: Tint,
     pub(crate) window_transparency: u8,
@@ -654,7 +652,6 @@ impl Default for Settings {
             window_blur: DEFAULT_WINDOW_BLUR,
             dark_shade: DarkShade::Gray,
             sidebar_collapsed: false,
-            sidebar_peek: true,
             font: String::new(),
             added_fonts: Vec::new(),
             background_image: None,
