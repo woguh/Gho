@@ -789,6 +789,7 @@ pub(crate) struct Explorer {
     owner: Option<isize>,
     pub(crate) renaming: Option<ops::Renaming>,
     pub(crate) context_menu: Option<menu::ContextMenu>,
+    pub(crate) early_menu: Option<menu::EarlyMenu>,
     /// A dismissed context menu fading out (drawn inert, see `motion::Leaving`).
     pub(crate) closing_menu: Option<crate::motion::Leaving<menu::ContextMenu>>,
     pub(crate) extract_job: Option<menu::ExtractJob>,
@@ -844,6 +845,7 @@ pub(crate) struct Explorer {
     pub(crate) view_cue: crate::motion::Cue,
     /// Space-bar Quick Look is open.
     pub(crate) quick_look: bool,
+    audio_look: Option<crate::audio_preview::AudioPreview>,
     /// Quick Look was just dismissed and is fading out (see `motion::Leaving`).
     pub(crate) closing_quick_look: Option<crate::motion::Leaving<()>>,
     /// Open confirmation dialog (before delete, extension change).
@@ -1127,6 +1129,7 @@ impl Explorer {
             owner: Self::owner_from(window),
             renaming: None,
             context_menu: None,
+            early_menu: None,
             closing_menu: None,
             extract_job: None,
             rename_when_appears: None,
@@ -1155,6 +1158,7 @@ impl Explorer {
             preview_cue: crate::motion::Cue::default(),
             view_cue: crate::motion::Cue::default(),
             quick_look: false,
+            audio_look: None,
             closing_quick_look: None,
             confirm: None,
             closing_confirm: None,

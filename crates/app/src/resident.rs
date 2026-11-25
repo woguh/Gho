@@ -104,3 +104,29 @@ pub(crate) fn set_background_priority(background: bool) {
         }
     }
 }
+
+pub(crate) fn set_memory_priority_low(low: bool) {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW,
+        MEMORY_PRIORITY_NORMAL, ProcessMemoryPriority, SetProcessInformation,
+    };
+    let memory = MEMORY_PRIORITY_INFORMATION {
+        MemoryPriority: if low {
+            MEMORY_PRIORITY_LOW
+        } else {
+            MEMORY_PRIORITY_NORMAL
+        },
+    };
+    // SAFETY: GetCurrentProcess is a pseudo handle that needs no closing; the structure is the
+    // one its information class takes, passed with its size.
+    if let Err(err) = unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessMemoryPriority,
+            (&raw const memory).cast(),
+            u32::try_from(size_of::<MEMORY_PRIORITY_INFORMATION>()).unwrap_or(4),
+        )
+    } {
+        log::debug!("could not set memory priority: {err}");
+    }
+}

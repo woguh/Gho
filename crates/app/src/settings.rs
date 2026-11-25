@@ -607,6 +607,8 @@ pub(crate) struct Settings {
     /// Which extension (COM class) each pinned command comes from, learned from the menus seen;
     /// empty when none has it. Lets a pinned command show before the whole Windows menu is read.
     pub(crate) menu_pin_owners: std::collections::BTreeMap<String, String>,
+    pub(crate) menu_pin_types: std::collections::BTreeMap<String, Vec<String>>,
+    pub(crate) menu_pin_seen: std::collections::BTreeMap<String, Vec<String>>,
     /// Shortcuts changed in Settings: command id (`commands.rs`) to its keys, empty when the
     /// command has none. Only changes are stored; a command that is absent keeps its defaults.
     pub(crate) mft_list: std::collections::BTreeMap<String, TableTime>,
@@ -756,6 +758,8 @@ impl Default for Settings {
                 .to_vec(),
             menu_pinned: Vec::new(),
             menu_pin_owners: std::collections::BTreeMap::new(),
+            menu_pin_types: std::collections::BTreeMap::new(),
+            menu_pin_seen: std::collections::BTreeMap::new(),
             mft_list: std::collections::BTreeMap::new(),
             shortcuts: std::collections::BTreeMap::new(),
             recent_commands: Vec::new(),
@@ -1301,6 +1305,7 @@ fn parse_settings(bytes: &[u8], path: &Path) -> Option<Settings> {
                 .retain(|p| arke_core::net::server_of(p).is_some());
             settings.migrate_session();
             settings.migrate_single_window(bytes);
+            settings.migrate_pin_owners(bytes);
             Some(settings)
         }
         Err(err) => {
@@ -1327,6 +1332,18 @@ fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
 impl Settings {
     /// Settings from before 0.7 kept one window's tabs (`session`) and the last placement: they
     /// become the one window of the last session.
+    fn migrate_pin_owners(&mut self, bytes: &[u8]) {
+        const SINCE: &str = "menu_pin_seen";
+        if bytes.windows(SINCE.len()).any(|w| w == SINCE.as_bytes()) {
+            return;
+        }
+        for owner in self.menu_pin_owners.values_mut() {
+            if owner == "-" {
+                owner.clear();
+            }
+        }
+    }
+
     fn migrate_session(&mut self) {
         if self.session_windows.is_empty() && !self.session.tabs.is_empty() {
             self.session_windows = vec![SessionWindow {

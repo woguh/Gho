@@ -806,6 +806,26 @@ impl Explorer {
             self.set_preview(None, cx);
             return;
         };
+        if self.quick_look && crate::audio_preview::supports(&path, &entry) {
+            if !self
+                .audio_look
+                .as_ref()
+                .is_some_and(|audio| audio.is_for(&path, &entry))
+            {
+                self.audio_look.take();
+                self.set_preview(
+                    Some(Preview {
+                        path: path.clone(),
+                        entry: entry.clone(),
+                        body: PreviewBody::Nothing,
+                    }),
+                    cx,
+                );
+                self.audio_look = Some(crate::audio_preview::AudioPreview::start(path, &entry, cx));
+            }
+            return;
+        }
+        self.audio_look.take();
         let pdf_target = self.pdf_target();
         if let Some(preview) = self.preview.as_ref().filter(|p| p.path == path) {
             // Same PDF, but Quick Look opened or closed or the window was resized: render the page
@@ -1091,6 +1111,18 @@ impl Explorer {
     /// Space: the user's own QuickLook app when that setting is on and it's running or installed
     /// (it toggles its preview itself, so Space again closes it), otherwise Gho's Quick Look.
     pub(super) fn space_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(audio) = &self.audio_look {
+            audio.toggle();
+            return;
+        }
+        if !self.quick_look
+            && self
+                .item_target(true)
+                .is_some_and(|(path, entry)| crate::audio_preview::supports(&path, &entry))
+        {
+            self.toggle_quick_look(cx);
+            return;
+        }
         let on = crate::settings::SettingsStore::global(cx)
             .read(cx)
             .settings
@@ -1124,6 +1156,9 @@ impl Explorer {
     /// fade is over so the ghost doesn't change under it.
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         self.quick_look = !self.quick_look;
+        if !self.quick_look {
+            self.audio_look.take();
+        }
         if self.quick_look {
             self.closing_quick_look = None;
         } else {
@@ -2626,7 +2661,12 @@ impl Explorer {
             .text_color(theme::text())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(self.quick_look_header(preview, cx))
-            .child(self.quick_look_middle(preview, window, cx))
+            .child(if let Some(audio) = &self.audio_look {
+                audio.render()
+            } else {
+                self.quick_look_middle(preview, window, cx)
+                    .into_any_element()
+            })
             .child(self.quick_look_footer(preview, size.width, cx));
         if let Some(id) = leaving {
             // Dismissed: veil and card fade out together. The veil lets clicks through to the list
@@ -3088,7 +3128,11 @@ impl Explorer {
                     .when(pages, |d| {
                         d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
                     })
-                    .child(hint(&["Enter"], t!("menu.open").into_owned()))
+                    .child(if self.audio_look.is_some() {
+                        hint(&["Space"], "Play / pause".to_owned())
+                    } else {
+                        hint(&["Enter"], t!("menu.open").into_owned())
+                    })
                     .child(hint(&["Esc"], t!("toast.close").into_owned()))
             })
             .child(div().flex_1())

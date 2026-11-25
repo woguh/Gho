@@ -337,6 +337,15 @@ pub(crate) enum KnownFolder {
 pub(crate) struct ShellMenu {
     pub(crate) session: u64,
     pub(crate) entries: Vec<ShellMenuEntry>,
+    /// Not everything was read: a submenu still filling when the wait ran out, one left to fill
+    /// when it opens, or the item limit. A command missing from it may still be there, so it
+    /// doesn't count as gone (#278).
+    #[serde(default)]
+    pub(crate) partial: bool,
+    /// Submenus left still filling (their `lazy` number, label): not waited for while the menu
+    /// was read, filled right after it (#278).
+    #[serde(default)]
+    pub(crate) filling: Vec<(u32, String)>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -771,7 +780,7 @@ pub(crate) fn run_menu_verb(
             _ => None,
         })
     }
-    let menu = shell.shell_menu(paths, false)?;
+    let menu = shell.shell_menu(paths, false, false)?;
     let Some(id) = find(&menu.entries, verb) else {
         shell.release_shell_menu(menu.session);
         return Ok(false);
@@ -999,7 +1008,12 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// With `background`, `paths` is one folder and the menu is its empty-space menu (New, Open in Terminal, ...).
     /// Shell extensions are loaded in a separate process (`shell_host.rs`), never in Gho itself. Background thread.
     /// The menu object stays alive there; later calls invoke an entry or release it by `session`.
-    fn shell_menu(&self, paths: &[PathBuf], background: bool) -> Result<ShellMenu, ShellError>;
+    fn shell_menu(
+        &self,
+        paths: &[PathBuf],
+        background: bool,
+        extended: bool,
+    ) -> Result<ShellMenu, ShellError>;
     /// Whether "More options" can be prefetched when the context menu opens. Only possible out of process;
     /// otherwise it is read when the user opens it.
     fn shell_menu_prefetch(&self) -> bool {
@@ -1026,8 +1040,23 @@ pub(crate) trait Shell: Send + Sync + 'static {
     ) -> Result<Vec<ShellMenuEntry>, ShellError> {
         Err(ShellError::Unsupported)
     }
-    /// Context menu extensions that apply to `paths`, or the folder's empty space
-    /// (`win_menu_parts.rs`). Background thread.
+    /// What kind of item a menu for `paths` is for, as packaged apps register their commands
+    /// (`win_menu_parts::item_kind`: `Directory`, `.txt`...). Background thread.
+    fn shell_menu_kind(&self, _paths: &[PathBuf], _background: bool) -> Option<String> {
+        None
+    }
+    /// Item types a packaged app's command (class id `{...}`) is registered for, from its
+    /// manifest (`win_packaged.rs`); empty when unknown. Background thread.
+    fn packaged_item_types(&self, _clsid: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Every packaged app's context menu command (`{...}`) registered for item kind `kind`
+    /// (`win_packaged::commands`). Background thread.
+    fn packaged_commands(&self, _kind: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Context menu extensions and registry commands that apply to `paths`, or the folder's
+    /// empty space (`win_menu_parts.rs`). Background thread.
     fn shell_menu_handlers(
         &self,
         _paths: &[PathBuf],
@@ -1042,6 +1071,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
         &self,
         _paths: &[PathBuf],
         _background: bool,
+        _extended: bool,
         _handler: &crate::win_menu_parts::MenuHandler,
         _group: u64,
     ) -> Result<(ShellMenu, std::time::Duration), ShellError> {

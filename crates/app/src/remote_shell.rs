@@ -676,11 +676,16 @@ impl Shell for RemoteShell {
         }
         self.inner.video_thumbnail(path, max_side)
     }
-    fn shell_menu(&self, paths: &[PathBuf], background: bool) -> Result<ShellMenu, ShellError> {
+    fn shell_menu(
+        &self,
+        paths: &[PathBuf],
+        background: bool,
+        extended: bool,
+    ) -> Result<ShellMenu, ShellError> {
         if paths.iter().any(|p| remote(p).is_some()) {
             return Err(ShellError::NotOnRemote);
         }
-        self.inner.shell_menu(paths, background)
+        self.inner.shell_menu(paths, background, extended)
     }
     fn shell_menu_prefetch(&self) -> bool {
         self.inner.shell_menu_prefetch()
@@ -705,6 +710,18 @@ impl Shell for RemoteShell {
     ) -> Result<Vec<crate::shell::ShellMenuEntry>, ShellError> {
         self.inner.fill_shell_submenu(session, index)
     }
+    fn shell_menu_kind(&self, paths: &[PathBuf], background: bool) -> Option<String> {
+        if paths.iter().any(|p| remote(p).is_some()) {
+            return None;
+        }
+        self.inner.shell_menu_kind(paths, background)
+    }
+    fn packaged_item_types(&self, clsid: &str) -> Vec<String> {
+        self.inner.packaged_item_types(clsid)
+    }
+    fn packaged_commands(&self, kind: &str) -> Vec<String> {
+        self.inner.packaged_commands(kind)
+    }
     fn shell_menu_handlers(
         &self,
         paths: &[PathBuf],
@@ -719,6 +736,7 @@ impl Shell for RemoteShell {
         &self,
         paths: &[PathBuf],
         background: bool,
+        extended: bool,
         handler: &crate::win_menu_parts::MenuHandler,
         group: u64,
     ) -> Result<(ShellMenu, std::time::Duration), ShellError> {
@@ -726,7 +744,7 @@ impl Shell for RemoteShell {
             return Err(ShellError::NotOnRemote);
         }
         self.inner
-            .shell_menu_handler(paths, background, handler, group)
+            .shell_menu_handler(paths, background, extended, handler, group)
     }
     fn set_clipboard_text(&self, text: &str) -> Result<(), ShellError> {
         self.inner.set_clipboard_text(text)

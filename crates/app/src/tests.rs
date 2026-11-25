@@ -128,6 +128,16 @@ struct FakeShell {
     shell_sessions: std::sync::atomic::AtomicU64,
     /// While set, reading the whole Windows menu waits for a message on it (a slow menu).
     menu_gate: Mutex<Option<flume::Receiver<()>>>,
+    /// Whether each whole Windows menu read asked for Shift's extra commands.
+    menu_extended: Mutex<Vec<bool>>,
+    /// Packaged apps' commands: class id and the item types their manifest names.
+    packaged_types: Mutex<Vec<(String, Vec<String>)>>,
+    /// Items added at the end of the whole Windows menu.
+    extra_menu: Mutex<Vec<crate::shell::ShellMenuEntry>>,
+    /// While set, reading one source's menu waits for a message on it (a slow source).
+    part_gate: Mutex<Option<flume::Receiver<()>>>,
+    /// Submenus the whole menu says are still filling ([`crate::shell::ShellMenu::filling`]).
+    pub(crate) filling_menu: Mutex<Vec<(u32, String)>>,
     /// Context menu extensions and their menus, read on their own (sessions from 100).
     extensions: Mutex<
         Vec<(
@@ -137,6 +147,10 @@ struct FakeShell {
     >,
     /// Names of the extensions read on their own.
     extensions_read: Mutex<Vec<String>>,
+    /// Names of extensions whose menu comes back only partly read (#278).
+    partial_extensions: Mutex<Vec<String>>,
+    /// Whether the whole Windows menu comes back only partly read.
+    partial_menu: std::sync::atomic::AtomicBool,
     /// Submenus added to the end of the whole Windows menu empty, filled only when opened
     /// (lazy index is the position here): label and what filling it gives.
     lazy_submenus: Mutex<Vec<(String, Vec<crate::shell::ShellMenuEntry>)>>,
@@ -583,8 +597,10 @@ impl Shell for FakeShell {
         &self,
         paths: &[PathBuf],
         background: bool,
+        extended: bool,
     ) -> Result<crate::shell::ShellMenu, ShellError> {
         use crate::shell::ShellMenuEntry as E;
+        self.menu_extended.lock().push(extended);
         assert!(
             !arke_core::fs::is_ui_thread(),
             "shell menu read on the UI thread"
@@ -625,6 +641,7 @@ impl Shell for FakeShell {
             E::Separator,
             verb_item(5, "Copy", Some("Copy")),
         ];
+        entries.extend(self.extra_menu.lock().iter().cloned());
         entries.extend(
             self.lazy_submenus
                 .lock()
@@ -643,6 +660,8 @@ impl Shell for FakeShell {
                 .shell_sessions
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             entries,
+            partial: self.partial_menu.load(std::sync::atomic::Ordering::Relaxed),
+            filling: self.filling_menu.lock().clone(),
         })
     }
 
@@ -686,6 +705,38 @@ impl Shell for FakeShell {
         self.shell_released.lock().push(session);
     }
 
+    fn shell_menu_kind(&self, _paths: &[PathBuf], background: bool) -> Option<String> {
+        assert!(!arke_core::fs::is_ui_thread());
+        Some(
+            if background {
+                r"Directory\Background"
+            } else {
+                ".txt"
+            }
+            .into(),
+        )
+    }
+
+    fn packaged_item_types(&self, clsid: &str) -> Vec<String> {
+        assert!(!arke_core::fs::is_ui_thread());
+        self.packaged_types
+            .lock()
+            .iter()
+            .filter(|(c, _)| c.eq_ignore_ascii_case(clsid))
+            .flat_map(|(_, t)| t.clone())
+            .collect()
+    }
+
+    fn packaged_commands(&self, kind: &str) -> Vec<String> {
+        assert!(!arke_core::fs::is_ui_thread());
+        self.packaged_types
+            .lock()
+            .iter()
+            .filter(|(_, types)| crate::win_menu_parts::kind_matches(types, kind))
+            .map(|(clsid, _)| clsid.clone())
+            .collect()
+    }
+
     fn shell_menu_handlers(
         &self,
         _paths: &[PathBuf],
@@ -704,10 +755,20 @@ impl Shell for FakeShell {
         &self,
         _paths: &[PathBuf],
         _background: bool,
+        _extended: bool,
         handler: &crate::win_menu_parts::MenuHandler,
         _group: u64,
     ) -> Result<(crate::shell::ShellMenu, Duration), ShellError> {
         assert!(!arke_core::fs::is_ui_thread());
+        // A source this shell doesn't have (Send To, asked for on every menu) answers at once,
+        // so a gated test's messages go to the sources it set up.
+        if !self.extensions.lock().iter().any(|(h, _)| h == handler) {
+            return Err(ShellError::Unsupported);
+        }
+        let gate = self.part_gate.lock().clone();
+        if let Some(gate) = gate {
+            let _ = gate.recv_timeout(Duration::from_secs(20));
+        }
         let extensions = self.extensions.lock();
         let at = extensions
             .iter()
@@ -718,6 +779,8 @@ impl Shell for FakeShell {
             crate::shell::ShellMenu {
                 session: 100 + at as u64,
                 entries: extensions[at].1.clone(),
+                partial: self.partial_extensions.lock().contains(&handler.name),
+                filling: Vec::new(),
             },
             Duration::from_millis(5),
         ))
@@ -8939,4 +9002,52 @@ fn click_to_rename_not_in_search_results(cx: &mut TestAppContext) {
     }
     assert_eq!(renaming(&view, cx), None);
     assert!(view.update(cx, |v, _| v.search_mode));
+}
+
+#[gpui::test]
+fn settings_search_opens_an_advanced_control(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\a", 1);
+    let (_, cx) = setup_workspace(cx, fs, r"C:\a");
+    cx.simulate_resize(gpui::size(gpui::px(1250.), gpui::px(850.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    let input = cx.debug_bounds("settings-query").unwrap().center();
+    cx.simulate_click(input, gpui::Modifiers::none());
+    cx.simulate_input("FAST cop");
+    cx.run_until_parked();
+    let row = cx
+        .debug_bounds("settings-search-result:Fast copy on local SSDs")
+        .unwrap()
+        .center();
+    cx.simulate_click(row, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("fast-copy").is_some(),
+        "search reveals and scrolls to the matching control"
+    );
+    assert!(
+        cx.debug_bounds("settings-search-result:Fast copy on local SSDs")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn space_opens_native_audio_quick_look_and_escape_closes_it(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\a", vec![file("sample.wav", 100)]);
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\a");
+    wait_until(cx, &view, "load audio folder", loaded(r"C:\a"));
+    cx.simulate_keystrokes("down space");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("quick-look-audio").is_some(),
+        "native audio player shown"
+    );
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    assert!(view.update(cx, |view, _| view.quick_look));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.update(cx, |view, _| view.quick_look));
 }

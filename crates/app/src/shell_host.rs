@@ -12,14 +12,17 @@
 //!   A crash looks the same to Gho: the read just fails.
 //! - An invoked item runs in the host that read it (some commands open dialogs or keep
 //!   working in the background). That host then retires: it takes no new requests and
-//!   exits once its windows have been closed for a while. A fresh standby replaces it.
+//!   exits once its windows have been closed for a while. A spare takes its place at once.
+//! - The spare starts a moment after the first menu read, warms up the same way at low priority
+//!   (EcoQoS, low memory priority), then gives its memory back to Windows until it takes over:
+//!   about 0 MB in use instead of about 10 MB, and its first read is only a few ms slower than a
+//!   warm host's, against about 1.2 s for a host started then (#278).
 //! - A host that only read menus exits as soon as Gho closes it (Gho quitting, the installer
 //!   replacing the exe): nothing of the user's is running in it.
 //! - A host is replaced after [`RECYCLE_AFTER`] menus: some Windows extensions leave a thread
 //!   behind every time they are loaded (Work Folders, `WorkfoldersShell.dll`, on a PC where it
-//!   isn't set up), so a host kept for days would collect hundreds. The new one starts and warms
-//!   up in the background and takes over when the next menu opens; the old one stays a minute
-//!   for menus it still holds.
+//!   isn't set up), so a host kept for days would collect hundreds. The spare takes over when the
+//!   next menu opens; the old one stays a minute for menus it still holds.
 //!
 //! - Single extensions (`win_menu_parts.rs`) are found and read as soon as they are asked for,
 //!   each on a thread of its own, and answer as each one is ready, even while a whole menu is
@@ -36,7 +39,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -53,8 +56,9 @@ use crate::win_menu_parts::MenuHandler;
 
 /// Starts gho.exe as a menu host only: no window, no tray, no settings.
 pub(crate) const HOST_ARG: &str = "--shell-host";
-/// A menu read longer than this counts as hung (a cold "Send to" takes about 0.7 s).
+/// Second argument of a spare host, one waiting to take over.
 const SPARE_ARG: &str = "--spare";
+/// A menu read longer than this counts as hung (a cold "Send to" takes about 0.7 s).
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 /// A retired host exits after its windows have been closed this long; some extensions
 /// keep working after the command returns.
@@ -71,6 +75,9 @@ enum HostRequest {
         /// Menu for the folder background.
         #[serde(default)]
         background: bool,
+        /// Shift was held: commands that show only then too.
+        #[serde(default)]
+        extended: bool,
     },
     Invoke {
         id: u64,
@@ -93,6 +100,8 @@ enum HostRequest {
         id: u64,
         paths: Vec<PathBuf>,
         background: bool,
+        #[serde(default)]
+        extended: bool,
         handler: MenuHandler,
         /// Gho's menu asking; older menus' extension menus are released.
         group: u64,
@@ -132,12 +141,10 @@ struct HostReply {
 
 /// Entry point of `gho.exe --shell-host`. Serves requests from stdin until Gho closes it.
 pub(crate) fn run() {
-    if std::env::args_os()
-        .nth(2)
-        .is_some_and(|arg| arg == SPARE_ARG)
-    {
+    if std::env::args_os().nth(2).is_some_and(|a| a == SPARE_ARG) {
         spare::begin();
     }
+    idle::watch();
     serve(
         BufReader::new(std::io::stdin()),
         std::io::stdout(),
@@ -175,10 +182,11 @@ where
                     id,
                     paths,
                     background,
+                    extended,
                 } => HostReply {
                     id,
                     result: if Some(i) == last_query {
-                        crate::win_menu::query(&paths, background)
+                        crate::win_menu::query(&paths, background, extended)
                             .map(Reply::Menu)
                             .map_err(|e| e.to_string())
                     } else {
@@ -280,7 +288,9 @@ fn start_reader<R: BufRead + Send + 'static>(
         .spawn(move || {
             for line in input.lines() {
                 let Ok(line) = line else { break };
+                // A spare taking over, even while it is still warming up.
                 spare::take_over();
+                idle::asked();
                 let Ok(request) = serde_json::from_str::<HostRequest>(&line) else {
                     continue;
                 };
@@ -320,11 +330,14 @@ fn serve_extension(request: HostRequest, send_reply: impl Fn(&HostReply) + Send 
                     id,
                     paths,
                     background,
+                    extended,
                     handler,
                     group,
                 } => {
                     let started = std::time::Instant::now();
-                    let menu = crate::win_menu::query_handler(&paths, background, &handler, group);
+                    let menu = crate::win_menu::query_handler(
+                        &paths, background, extended, &handler, group,
+                    );
                     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                     HostReply {
                         id,
@@ -347,51 +360,80 @@ fn serve_extension(request: HostRequest, send_reply: impl Fn(&HostReply) + Send 
 
 /// Reads the menu for gho.exe once so extensions load and "Send to" builds its list.
 fn warm_up() {
-    if let Ok(exe) = std::env::current_exe()
-        && let Ok(menu) = crate::win_menu::query(&[exe], false)
-    {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if let Ok(menu) = crate::win_menu::query(std::slice::from_ref(&exe), false, false) {
         crate::win_menu::release(menu.session);
     }
+    // Send To, which Gho lists itself (#278).
+    crate::win_menu::warm_send_to(&exe);
 }
 
-/// Whether this process still has a visible window (extension dialogs, progress windows).
-fn has_visible_window() -> bool {
-    unsafe extern "system" fn check(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let mut pid = 0u32;
-        // SAFETY: hwnd comes from EnumWindows; pid is a valid out pointer.
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
-        // SAFETY: hwnd comes from EnumWindows.
-        if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            // SAFETY: lparam is the &mut bool passed below, valid until EnumWindows returns.
-            unsafe { *(lparam.0 as *mut bool) = true };
-            return BOOL(0);
+/// A host asked nothing for [`idle::AFTER`] lowers its memory priority, so Windows takes its
+/// pages first when memory runs short; the next request puts it back first. Nothing changes while
+/// memory is plentiful, and nothing wakes up while it waits.
+mod idle {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// How long without requests counts as idle.
+    pub(super) const AFTER: Duration = Duration::from_secs(30);
+    /// Each request, for the watcher (only in a real host: tests serve in their own process).
+    static ASKED: OnceLock<flume::Sender<()>> = OnceLock::new();
+    /// Memory priority is low now.
+    static LOW: AtomicBool = AtomicBool::new(false);
+
+    /// Starts the watcher thread.
+    pub(super) fn watch() {
+        let (tx, rx) = flume::unbounded::<()>();
+        if ASKED.set(tx).is_err() {
+            return;
         }
-        BOOL(1)
+        let _ = std::thread::Builder::new()
+            .name("shell-host-idle".into())
+            .spawn(move || {
+                let after = after();
+                loop {
+                    match rx.recv_timeout(after) {
+                        Ok(()) => {}
+                        Err(flume::RecvTimeoutError::Timeout) => {
+                            LOW.store(true, Ordering::Release);
+                            crate::resident::set_memory_priority_low(true);
+                            // Asleep until the next request.
+                            if rx.recv().is_err() {
+                                return;
+                            }
+                        }
+                        Err(flume::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            });
     }
-    let mut found = false;
-    // SAFETY: the callback only uses the address of `found` while EnumWindows runs.
-    unsafe {
-        let _ = EnumWindows(Some(check), LPARAM((&raw mut found) as isize));
+
+    /// [`AFTER`]; `GHO_MENU_HOST_IDLE` (seconds) overrides it in debug builds, for measuring.
+    fn after() -> Duration {
+        #[cfg(debug_assertions)]
+        if let Some(secs) = std::env::var("GHO_MENU_HOST_IDLE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            return Duration::from_secs(secs);
+        }
+        AFTER
     }
-    found
-}
 
-// ───────────────────────── Gho side ─────────────────────────
-
-/// Requests awaiting a reply. `None` once the host has exited, so later requests fail
-/// instead of waiting forever.
-type Pending = Arc<Mutex<Option<HashMap<u64, flume::Sender<Result<Reply, ShellError>>>>>>;
-
-struct Host {
-    /// Host instance number, stored in the high 32 bits of each menu session so menus
-    /// from an old host are recognized as stale.
-    generation: u64,
-    child: Child,
-    /// Lines for the writer thread. Dropping it closes the host's stdin.
-    tx: flume::Sender<String>,
-    pending: Pending,
-    /// Whole menus read.
-    reads: u32,
+    /// A request came in: normal memory priority before it is served.
+    pub(super) fn asked() {
+        let Some(tx) = ASKED.get() else {
+            return;
+        };
+        if LOW.swap(false, Ordering::AcqRel) {
+            crate::resident::set_memory_priority_low(false);
+        }
+        let _ = tx.send(());
+    }
 }
 
 /// A spare host, one waiting to take over, until it is asked anything: it warms up at low
@@ -509,12 +551,55 @@ mod spare {
     }
 }
 
+/// Whether this process still has a visible window (extension dialogs, progress windows).
+fn has_visible_window() -> bool {
+    unsafe extern "system" fn check(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        // SAFETY: hwnd comes from EnumWindows; pid is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+        // SAFETY: hwnd comes from EnumWindows.
+        if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            // SAFETY: lparam is the &mut bool passed below, valid until EnumWindows returns.
+            unsafe { *(lparam.0 as *mut bool) = true };
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut found = false;
+    // SAFETY: the callback only uses the address of `found` while EnumWindows runs.
+    unsafe {
+        let _ = EnumWindows(Some(check), LPARAM((&raw mut found) as isize));
+    }
+    found
+}
+
+// ───────────────────────── Gho side ─────────────────────────
+
+/// Requests awaiting a reply. `None` once the host has exited, so later requests fail
+/// instead of waiting forever.
+type Pending = Arc<Mutex<Option<HashMap<u64, flume::Sender<Result<Reply, ShellError>>>>>>;
+
+struct Host {
+    /// Host instance number, stored in the high 32 bits of each menu session so menus
+    /// from an old host are recognized as stale.
+    generation: u64,
+    child: Child,
+    /// Lines for the writer thread. Dropping it closes the host's stdin.
+    tx: flume::Sender<String>,
+    pending: Pending,
+    /// Whole menus read.
+    reads: u32,
+}
+
 /// The current standby host.
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
-/// A replacement warming up, once the current host has read [`RECYCLE_AFTER`] menus.
-static SPARE_STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-const SPARE_AFTER: Duration = Duration::from_secs(3);
+/// The spare: it takes over when the current host retires (a command ran in it, or it read
+/// [`RECYCLE_AFTER`] menus), is killed or stops.
 static NEXT: Mutex<Option<Host>> = Mutex::new(None);
+/// A spare is on its way.
+static SPARE_STARTING: AtomicBool = AtomicBool::new(false);
+/// A spare starts this long after the menu read that asks for one, out of its way.
+const SPARE_AFTER: Duration = Duration::from_secs(3);
 /// The host last replaced, kept [`RETIRED_LINGER`] for menus it still holds.
 static RETIRED: Mutex<Option<Host>> = Mutex::new(None);
 /// Whole menus a host reads before it is replaced.
@@ -707,6 +792,9 @@ fn with_host<T>(f: impl FnOnce(&mut Host) -> Result<T, ShellError>) -> Result<T,
     }
     if slot.is_none() {
         *slot = NEXT.lock().take();
+        if slot.is_some() {
+            log::info!("menu host: the spare took over");
+        }
     }
     if slot.is_none() {
         // Check-then-set on SPAWN_FAILED is safe without holding its lock: `HOST` is held.
@@ -766,20 +854,29 @@ pub(crate) fn prewarm() {
 
 /// Reads the Windows context menu for `paths`. Call from a background thread; waits at
 /// most [`QUERY_TIMEOUT`].
-pub(crate) fn query(paths: &[PathBuf], background: bool) -> Result<ShellMenu, ShellError> {
+pub(crate) fn query(
+    paths: &[PathBuf],
+    background: bool,
+    extended: bool,
+) -> Result<ShellMenu, ShellError> {
     if !isolated() {
-        return crate::win_menu::query(paths, background);
+        return crate::win_menu::query(paths, background, extended);
     }
-    query_host(paths, background)
+    query_host(paths, background, extended)
 }
 
-fn query_host(paths: &[PathBuf], background: bool) -> Result<ShellMenu, ShellError> {
+fn query_host(
+    paths: &[PathBuf],
+    background: bool,
+    extended: bool,
+) -> Result<ShellMenu, ShellError> {
     recycle_if_due();
     let (generation, wait) = with_host(|h| {
         let wait = submit(h, |id| HostRequest::Query {
             id,
             paths: paths.to_vec(),
             background,
+            extended,
         })?;
         h.reads += 1;
         Ok((h.generation, wait))
@@ -833,12 +930,13 @@ pub(crate) fn menu_handlers(
 pub(crate) fn query_handler(
     paths: &[PathBuf],
     background: bool,
+    extended: bool,
     handler: &MenuHandler,
     group: u64,
 ) -> Result<(ShellMenu, Duration), ShellError> {
     if !isolated() {
         let started = std::time::Instant::now();
-        let menu = crate::win_menu::query_handler(paths, background, handler, group)?;
+        let menu = crate::win_menu::query_handler(paths, background, extended, handler, group)?;
         return Ok((menu, started.elapsed()));
     }
     let (generation, wait) = with_host(|h| {
@@ -846,6 +944,7 @@ pub(crate) fn query_handler(
             id,
             paths: paths.to_vec(),
             background,
+            extended,
             handler: handler.clone(),
             group,
         })?;
@@ -891,8 +990,8 @@ pub(crate) fn fill_submenu(session: u64, index: u32) -> Result<Vec<ShellMenuEntr
     }
 }
 
-/// Invokes a menu item in the host that read it. That host then retires and a new
-/// standby starts. Call from a background thread.
+/// Invokes a menu item in the host that read it. That host then retires and the spare takes its
+/// place. Call from a background thread.
 pub(crate) fn invoke(
     session: u64,
     item: u32,
@@ -1004,6 +1103,7 @@ mod tests {
                 id,
                 paths: vec![notepad.clone()],
                 background: false,
+                extended: false,
             })
             .unwrap();
             input.push('\n');
@@ -1078,6 +1178,7 @@ mod tests {
                 id: 1,
                 paths: vec![notepad],
                 background: false,
+                extended: false,
             },
             1,
         );
@@ -1134,9 +1235,13 @@ mod tests {
                     rgba: vec![0, 15, 16, 255, 1, 2, 3, 4],
                 }),
             }],
+            partial: true,
+            filling: vec![(2, "Give access to".into())],
         };
         let json = serde_json::to_string(&menu).unwrap();
         let back: ShellMenu = serde_json::from_str(&json).unwrap();
+        assert!(back.partial);
+        assert_eq!(back.filling, menu.filling);
         match &back.entries[0] {
             ShellMenuEntry::Item { icon: Some(t), .. } => {
                 assert_eq!((t.width, t.height), (1, 2));

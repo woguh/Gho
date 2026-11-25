@@ -957,9 +957,10 @@ impl Shell for WinShell {
         &self,
         paths: &[PathBuf],
         background: bool,
+        extended: bool,
     ) -> Result<crate::shell::ShellMenu, ShellError> {
         debug_assert!(!arke_core::fs::is_ui_thread());
-        crate::shell_host::query(paths, background)
+        crate::shell_host::query(paths, background, extended)
     }
 
     fn shell_menu_prefetch(&self) -> bool {
@@ -990,6 +991,25 @@ impl Shell for WinShell {
         crate::shell_host::fill_submenu(session, index)
     }
 
+    fn shell_menu_kind(&self, paths: &[PathBuf], background: bool) -> Option<String> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        crate::win_menu_parts::item_kind(paths, background)
+    }
+
+    fn packaged_item_types(&self, clsid: &str) -> Vec<String> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        crate::win_packaged::item_types(clsid)
+    }
+
+    fn packaged_commands(&self, kind: &str) -> Vec<String> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        crate::win_packaged::commands()
+            .into_iter()
+            .filter(|(_, types)| crate::win_menu_parts::kind_matches(types, kind))
+            .map(|(clsid, _)| clsid)
+            .collect()
+    }
+
     fn shell_menu_handlers(
         &self,
         paths: &[PathBuf],
@@ -1003,11 +1023,12 @@ impl Shell for WinShell {
         &self,
         paths: &[PathBuf],
         background: bool,
+        extended: bool,
         handler: &crate::win_menu_parts::MenuHandler,
         group: u64,
     ) -> Result<(crate::shell::ShellMenu, std::time::Duration), ShellError> {
         debug_assert!(!arke_core::fs::is_ui_thread());
-        crate::shell_host::query_handler(paths, background, handler, group)
+        crate::shell_host::query_handler(paths, background, extended, handler, group)
     }
 
     fn set_clipboard_text(&self, text: &str) -> Result<(), ShellError> {
@@ -2164,7 +2185,7 @@ fn reg_key_exists(root: windows::Win32::System::Registry::HKEY, key: &str) -> bo
 }
 
 /// A `REG_DWORD` value, or `None`.
-fn read_reg_dword(
+pub(crate) fn read_reg_dword(
     root: windows::Win32::System::Registry::HKEY,
     key: &str,
     value: &str,

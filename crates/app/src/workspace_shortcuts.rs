@@ -35,9 +35,8 @@ struct Recording {
 
 impl Page {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        let search = cx.new(|cx| {
-            TextInput::new(t!("shortcuts.search").to_string(), cx).with_blinking_caret()
-        });
+        let search = cx
+            .new(|cx| TextInput::new(t!("shortcuts.search").to_string(), cx).with_blinking_caret());
         let subscription = cx.subscribe_in(&search, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Changed) {
                 cx.notify();
@@ -366,7 +365,14 @@ fn command_row(
         )
     });
 
-    div()
+    let title = command.label().into();
+    let keys_text = keys
+        .iter()
+        .map(|key| commands::display(key))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let target = super::settings_panel::setting_search::record(&title, &keys_text, None);
+    let element = div()
         .min_h(theme::s_32() + theme::s_16())
         .px(theme::s_16())
         .py(theme::s_8())
@@ -392,5 +398,6 @@ fn command_row(
         .children(choices)
         .children(reset)
         .child(key_button)
-        .into_any_element()
+        .into_any_element();
+    super::settings_panel::setting_search::anchor(element, target)
 }

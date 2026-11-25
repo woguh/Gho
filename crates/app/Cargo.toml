@@ -28,6 +28,8 @@ sha2.workspace = true
 raw-window-handle = "0.6"
 image.workspace = true
 parking_lot.workspace = true
+quick-xml.workspace = true
+zip.workspace = true
 thiserror.workspace = true
 
 # Arke is Windows-only for now; on other targets build.rs stops with a clear message instead of
@@ -36,6 +38,7 @@ thiserror.workspace = true
 arke-indexd.workspace = true
 gpui_windows.workspace = true
 windows-core.workspace = true
+rodio = { version = "0.21.1", default-features = false, features = ["playback", "symphonia-aac", "symphonia-adpcm", "symphonia-alac", "symphonia-flac", "symphonia-isomp4", "symphonia-mp3", "symphonia-ogg", "symphonia-pcm", "symphonia-vorbis", "symphonia-wav"] }
 windows-collections = "0.3.2"
 windows-numerics = "0.3.1"
 
@@ -127,7 +130,6 @@ features = [
 embed-resource = "3"
 
 [dev-dependencies]
-zip.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 arke-core = { workspace = true, features = ["test-support"] }
 arke-remote = { workspace = true, features = ["test-support"] }

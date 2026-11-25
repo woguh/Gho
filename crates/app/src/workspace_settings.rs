@@ -36,6 +36,9 @@ use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
 use crate::wheel_scroll::WheelScroll;
 
+#[path = "workspace_settings_search.rs"]
+pub(super) mod setting_search;
+
 actions!(
     workspace,
     [
@@ -102,6 +105,10 @@ pub(super) struct SettingsPage {
     /// Selected category index.
     pub(super) category: usize,
     show_advanced: bool,
+    search: Entity<TextInput>,
+    _search: Subscription,
+    search_scroll: ScrollHandle,
+    search_jump: Option<setting_search::Jump>,
     /// Settings import path input; the last export/import result is in `backup`.
     import_input: Entity<TextInput>,
     _import_input: Subscription,
@@ -138,6 +145,7 @@ impl SettingsPage {
     pub(super) fn scroll_to_category(&mut self, category: usize) {
         self.wheel.cancel();
         self.category = category;
+        self.search_jump = None;
         self.dropdown = None;
         self.font_picker_open = false;
         LAST_TOGGLE.set(None);
@@ -427,6 +435,16 @@ impl Workspace {
                 cx.notify();
             }
         });
+        let search = cx.new(|cx| TextInput::new("Search settings", cx).with_blinking_caret());
+        let search_sub = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Changed) {
+                if let Some(page) = &this.settings_panel {
+                    page.search_scroll
+                        .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+                }
+                cx.notify();
+            }
+        });
         let shortcuts = super::shortcuts::Page::new(window, cx);
         // List fonts in the background; there can be hundreds.
         let text_system = Arc::clone(cx.text_system());
@@ -474,6 +492,10 @@ impl Workspace {
             expanded: HashSet::new(),
             category: 0,
             show_advanced: false,
+            search,
+            _search: search_sub,
+            search_scroll: ScrollHandle::new(),
+            search_jump: None,
             import_input,
             _import_input: import_sub,
             app_input,
@@ -1004,7 +1026,12 @@ impl Workspace {
         let s = SettingsStore::global(cx).read(cx).settings.clone();
         let top_bar = self.render_settings_top_bar(window, cx);
         let compact = self.last_viewport_width < nav_compact_below();
-        let categories = Self::settings_sections(&s, page, window, cx);
+        let query = page.search.read(cx).text().trim().to_owned();
+        let searching = !query.is_empty();
+        let (categories, results) =
+            setting_search::collect(searching, page.search_jump.as_ref(), || {
+                Self::settings_sections(&s, page, searching, window, cx)
+            });
         let selected = page.category.min(categories.len().saturating_sub(1));
         let advanced = page.show_advanced;
         let advanced_label = if advanced {
@@ -1062,6 +1089,7 @@ impl Workspace {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings_panel {
+                            page.search.update(cx, |input, cx| input.set_text("", cx));
                             page.scroll_to_category(ix);
                         }
                         cx.notify();
@@ -1197,6 +1225,15 @@ impl Workspace {
                         }),
                 );
         let body = page.wheel.attach(body, page.scroll.clone());
+        let body = if searching {
+            setting_search::results(page, &query, results, cx)
+        } else {
+            body.into_any_element()
+        };
+        let jump = page
+            .search_jump
+            .as_ref()
+            .map(|jump| jump.marker(page.scroll.clone(), workspace.clone()));
         let follow_scroll = gpui::canvas(
             move |_, _, cx| {
                 let section = scroll.top_item().min(last);
@@ -1250,17 +1287,33 @@ impl Workspace {
                         .shadow(theme::elev_2())
                         .overflow_hidden()
                         .child(
-                            div()
-                                .size_full()
-                                .flex()
-                                .child(nav)
-                                .child(div().flex_1().min_w_0().h_full().child(body)),
+                            div().size_full().flex().child(nav).child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(setting_search::bar(page, searching, cx))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .relative()
+                                            .child(body),
+                                    ),
+                            ),
                         )
-                        .child(crate::scrollbar::scrollbar(
-                            page.scroll.clone(),
-                            Rc::clone(&page.scrollbar_drag),
-                        ))
-                        .child(follow_scroll)
+                        .when(!searching, |d| {
+                            d.child(crate::scrollbar::scrollbar(
+                                page.scroll.clone(),
+                                Rc::clone(&page.scrollbar_drag),
+                            ))
+                            .child(follow_scroll)
+                            .children(jump)
+                        })
                         .children(self.render_uninstall_dialog(cx)),
                 )
                 .into_any_element(),
@@ -1315,6 +1368,7 @@ impl Workspace {
     fn settings_sections(
         s: &Settings,
         page: &SettingsPage,
+        searching: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<(Cow<'static, str>, Icon, Vec<AnyElement>)> {
@@ -1330,6 +1384,7 @@ impl Workspace {
             buttons: Rc::clone(&page.dropdown_buttons),
         };
         let ui = &ui;
+        setting_search::category(0);
         let mut appearance = vec![expander(
             "theme",
             Icon::Theme,
@@ -1415,6 +1470,7 @@ impl Workspace {
                 }),
             ),
         ]);
+        setting_search::category(1);
         let files = vec![
             card(
                 Icon::EyeOff,
@@ -1550,6 +1606,7 @@ impl Workspace {
                 }),
             ),
         ];
+        setting_search::category(4);
         let sorting = vec![
             card(
                 Icon::Info,
@@ -1689,6 +1746,7 @@ impl Workspace {
             ),
             folder_views_card(s, cx),
         ];
+        setting_search::category(2);
         let startup = vec![
             card(
                 Icon::WindowStart,
@@ -1789,6 +1847,7 @@ impl Workspace {
         let backup_open = page.expanded.contains("backup");
         let backup =
             super::backup::backup_body(page.backup.as_ref(), &page.import_input, window, cx);
+        setting_search::category(3);
         let about = vec![
             card(
                 Icon::FileExt,
@@ -1860,7 +1919,8 @@ impl Workspace {
             &[(None, &[2, 6]), (None, &[3, 4, 5, 0, 1])],
         );
         let mut about = regroup(about, &[(None, &[1, 2]), (None, &[0, 3, 4, 5, 6])]);
-        if page.show_advanced {
+        if page.show_advanced || searching {
+            setting_search::category(1);
             files.push(group(Some(t!("settings.group_file_ops")), file_ops_rows(s)));
             // The installer already creates its own Start menu shortcut.
             if !crate::update::installed_by_setup() {
@@ -1880,7 +1940,7 @@ impl Workspace {
             (t!("settings.about"), Icon::Info, about),
         ];
         debug_assert_eq!(sections.len(), BASIC_SETTINGS_SECTIONS);
-        if page.show_advanced {
+        if page.show_advanced || searching {
             sections.extend([
                 (
                     t!("settings.sorting"),
@@ -1894,17 +1954,18 @@ impl Workspace {
                         ],
                     ),
                 ),
-                (t!("settings.search"), Icon::Search, search_page(s, cx)),
-                (
-                    t!("settings.context_menu"),
-                    Icon::Menu,
-                    super::menuprefs::menu_section(s, &page.app_input, window, cx),
-                ),
-                (
-                    t!("settings.shortcuts"),
-                    Icon::Bolt,
-                    super::shortcuts::section(&s.shortcuts, &page.shortcuts, window, cx),
-                ),
+                (t!("settings.search"), Icon::Search, {
+                    setting_search::category(5);
+                    search_page(s, cx)
+                }),
+                (t!("settings.context_menu"), Icon::Menu, {
+                    setting_search::category(6);
+                    super::menuprefs::menu_section(s, &page.app_input, window, cx)
+                }),
+                (t!("settings.shortcuts"), Icon::Bolt, {
+                    setting_search::category(7);
+                    super::shortcuts::section(&s.shortcuts, &page.shortcuts, window, cx)
+                }),
             ]);
         }
         sections
@@ -1947,10 +2008,11 @@ impl Workspace {
 
 /// A line under a card's title row for one more of its choices: lined up with the title, without
 /// an icon of its own.
-fn sub_row(title: Cow<'static, str>, control: AnyElement) -> gpui::Div {
+fn sub_row(title: Cow<'static, str>, control: AnyElement) -> AnyElement {
     let a11y = crate::a11y::active();
     let title = SharedString::from(title.into_owned());
-    div()
+    let target = setting_search::record(&title, "", None);
+    let row = div()
         .pl(theme::s_16() + icon_col() + theme::s_16())
         .pr(theme::s_16())
         .pb(theme::s_12())
@@ -1961,6 +2023,8 @@ fn sub_row(title: Cow<'static, str>, control: AnyElement) -> gpui::Div {
         .child(row_text(title, None))
         .child(div().flex_none().child(control))
         .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
+        .into_any_element();
+    setting_search::anchor(row, target)
 }
 
 /// Tabs: where they go, then two lines under it for one tab per folder and what Ctrl+T does
@@ -2310,12 +2374,24 @@ pub(super) fn card(
     desc: Option<Cow<'static, str>>,
     control: AnyElement,
 ) -> AnyElement {
-    row(icon, title.into(), desc.map(row_desc), control)
+    let title = title.into();
+    let target = setting_search::record(&title, desc.as_deref().unwrap_or_default(), None);
+    setting_search::anchor(row_body(icon, title, desc.map(row_desc), control), target)
 }
 
 /// The one row layout every settings page uses: icon column, title over an optional second line,
 /// control on the right; at least [`card_min_h()`] tall and vertically centered.
 pub(super) fn row(
+    icon: Icon,
+    title: SharedString,
+    desc: Option<AnyElement>,
+    control: AnyElement,
+) -> AnyElement {
+    let target = setting_search::record(&title, "", None);
+    setting_search::anchor(row_body(icon, title, desc, control), target)
+}
+
+fn row_body(
     icon: Icon,
     title: SharedString,
     desc: Option<AnyElement>,
@@ -2666,7 +2742,8 @@ pub(super) fn expander(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let title: SharedString = title.into();
-    div()
+    let target = setting_search::record(&title, &desc, Some(id));
+    let element = div()
         .flex()
         .flex_col()
         .child(
@@ -2721,7 +2798,8 @@ pub(super) fn expander(
                     }),
             )
         })
-        .into_any_element()
+        .into_any_element();
+    setting_search::anchor(element, target)
 }
 
 /// Right side of an expander header: the current value as text.
