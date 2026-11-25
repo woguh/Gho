@@ -23,3 +23,6 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 private = { ignore = true }
+
+[libbz2-rs-sys]
+accepted = ["bzip2-1.0.6"]

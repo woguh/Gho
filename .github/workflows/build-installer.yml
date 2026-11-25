@@ -31,7 +31,6 @@ jobs:
         shell: pwsh
         run: |
           rustup toolchain install 1.100.0 --profile minimal --target x86_64-pc-windows-msvc
-          rustup toolchain install stable --profile minimal
 
       - name: Check Gho version
         id: version
@@ -63,11 +62,31 @@ jobs:
           if (-not (Test-Path $iscc)) { throw 'Inno Setup 6 compiler not found' }
           "ISCC=$iscc" >> $env:GITHUB_ENV
 
-      - name: Install Rust license tool
+      - name: Download verified Rust license tool
         shell: pwsh
         run: |
-          cargo +stable install cargo-about --locked --features cli
-          if ($LASTEXITCODE -ne 0) { throw 'cargo-about installation failed' }
+          $ErrorActionPreference = 'Stop'
+          $name = 'cargo-about-0.9.3-x86_64-pc-windows-msvc.tar.gz'
+          $expected = '9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02'
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          $tools = Join-Path $env:RUNNER_TEMP 'gho-license-tools'
+          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$name" -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'cargo-about download checksum mismatch'
+          }
+          New-Item -ItemType Directory -Path $tools -Force | Out-Null
+          tar.exe -xf $archive -C $tools
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract cargo-about' }
+          $tool = Get-ChildItem -LiteralPath $tools -Filter cargo-about.exe -File -Recurse | Select-Object -First 1
+          if (-not $tool) { throw 'cargo-about.exe not found' }
+          $tool.DirectoryName >> $env:GITHUB_PATH
+
+      - name: Cache compiled Rust dependencies
+        uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2.8.2
+        with:
+          workspaces: '. -> target/dist'
+          cache-bin: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Gho and its installer
         shell: pwsh

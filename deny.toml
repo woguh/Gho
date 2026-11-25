@@ -21,6 +21,9 @@ allow = [
   "Unlicense",
   "Zlib",
 ]
+exceptions = [
+  { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
+]
 private = { ignore = true }
 
 [advisories]
