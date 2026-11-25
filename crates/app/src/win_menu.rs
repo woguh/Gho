@@ -940,11 +940,15 @@ impl<'a> Reader<'a> {
                 return None;
             }
             init_submenu(menu, info.hSubMenu, pos, false);
-            let children = self.read_menu(info.hSubMenu, depth + 1);
-            // Items there that can't be read (owner-drawn, bitmaps, submenus past the depth
-            // limit) leave nothing to show, now or later: dropped. Only a submenu with no items
-            // at all is one its extension fills on opening.
-            if children.is_empty() && !keeps_for_opening(item_count(info.hSubMenu)) {
+            let pending = !has_text(info.hSubMenu) && item_count(info.hSubMenu) >= 0;
+            let children = if pending {
+                Vec::new()
+            } else {
+                self.read_menu(info.hSubMenu, depth + 1)
+            };
+            // An extension that is still filling can be asked again when opened.
+            // A readable submenu with no supported commands can be dropped now.
+            if children.is_empty() && !pending {
                 return None;
             }
             let lazy = children.is_empty().then(|| {
@@ -1002,20 +1006,15 @@ fn item_verb(menu: &IContextMenu, id: u32) -> Option<String> {
 /// blank placeholder until ready, so pump messages and ask again. The first fill takes
 /// about 0.7 s, later ones are near instant; the wait is capped at about 1.5 s.
 ///
-/// While the whole menu is read (`opening` false), a submenu its extension left with no items at
-/// all (not even a placeholder) isn't waited for: it is kept and asked again when the user opens
-/// it ([`fill_lazy`], `opening` true). Windows' Sharing did that to "Give access to" on a
-/// folder's empty space, which held that menu up for the whole 1.5 s.
+/// An initial menu read never waits on a blank submenu. The UI shows its children after
+/// the user opens it, or earlier if it contains a pinned command.
 fn init_submenu(menu: &IContextMenu, submenu: HMENU, pos: u32, opening: bool) {
     let lparam = LPARAM(isize::try_from(pos).unwrap_or_default());
     let init = || {
         let _ = forward_menu_msg(menu, WM_INITMENUPOPUP, WPARAM(submenu.0 as usize), lparam);
     };
     init();
-    if has_text(submenu) {
-        return;
-    }
-    if !opening && item_count(submenu) <= 0 {
+    if !opening || has_text(submenu) {
         return;
     }
     // Slow submenus like "Send to" fill gradually; done once the item count is stable for a
@@ -1055,13 +1054,6 @@ fn init_submenu(menu: &IContextMenu, submenu: HMENU, pos: u32, opening: bool) {
 fn item_count(hmenu: HMENU) -> i32 {
     // SAFETY: plain query; an invalid handle answers -1.
     unsafe { GetMenuItemCount(Some(hmenu)) }
-}
-
-/// Whether a submenu holding `count` items, none of them readable, is one its extension fills
-/// only when it opens: it has no items at all (`GetMenuItemCount` 0). One with items Gho can't
-/// read (owner-drawn, bitmaps, deeper than it goes) stays that way.
-const fn keeps_for_opening(count: i32) -> bool {
-    count == 0
 }
 
 /// Whether the menu has any item with text, or a submenu.
@@ -1384,11 +1376,10 @@ mod tests {
         unsafe { AppendMenuW(menu, MF_OWNERDRAW, 9, PCWSTR::null()) }.unwrap();
     }
 
-    /// Only a submenu with no items at all is kept to fill on opening. One whose items can't be
-    /// read (owner-drawn, or only submenus past the depth limit) is dropped as before, instead of
-    /// showing "Loading…" and then "(empty)".
+    /// Empty and placeholder submenus are returned without awaiting the extension.
+    /// Submenus deeper than the reader supports are dropped.
     #[test]
-    fn only_submenus_with_no_items_wait_for_opening() {
+    fn empty_and_placeholder_submenus_load_on_demand() {
         let menu: IContextMenu = Stub.into();
         let top = popup();
         add_submenu(top, w!("Empty"));
@@ -1407,8 +1398,14 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(shape, [("Empty".to_owned(), Some(0))]);
-        assert_eq!(reader.lazy.len(), 1);
+        assert_eq!(
+            shape,
+            [
+                ("Empty".to_owned(), Some(0)),
+                ("Owner drawn".to_owned(), Some(1))
+            ]
+        );
+        assert_eq!(reader.lazy.len(), 2);
         // SAFETY: made above; destroys its submenus too.
         let _ = unsafe { DestroyMenu(top) };
     }

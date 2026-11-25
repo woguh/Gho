@@ -29,8 +29,8 @@ use crate::assets::Icon;
 use crate::explorer::ViewMode;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{
-    Accent, DarkShade, Density, FolderOrder, NavScope, NewTabAction, Settings,
-    SettingsStore, SortBy, StartLocation, TabLayout, ThemeMode, Tint,
+    Accent, DarkShade, Density, FolderOrder, NavScope, NewTabAction, Settings, SettingsStore,
+    SortBy, StartLocation, TabLayout, ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
@@ -1113,9 +1113,15 @@ impl Workspace {
                             .size(theme::icon())
                             .flex_none(),
                     )
-                    .when(!compact, |d| d.child(
-                        div().flex_1().min_w_0().truncate().child(advanced_label.into_owned()),
-                    ))
+                    .when(!compact, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(advanced_label.into_owned()),
+                        )
+                    })
                     .when(!compact, |d| {
                         d.child(
                             svg()
@@ -1142,48 +1148,54 @@ impl Workspace {
         let last = categories.len().saturating_sub(1);
         let scroll = page.scroll.clone();
         let workspace = cx.entity().downgrade();
-        let body = div()
-            .id("settings-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&page.scroll)
-            .flex()
-            .flex_col()
-            .children(categories.into_iter().enumerate().map(|(index, (title, _, cards))| {
-                VisibleSetting(div()
-                    .id(("settings-section", index))
-                    .flex_none()
-                    .w_full()
-                    .when(index == last, |d| d.min_h_full())
-                    .px(theme::s_24())
-                    .pt(theme::s_16())
-                    .pb(theme::s_24())
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(page_max_w())
-                            .flex()
-                            .flex_col()
-                            .gap(theme::s_4())
-                            .child(
+        let body =
+            div()
+                .id("settings-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&page.scroll)
+                .flex()
+                .flex_col()
+                .children(
+                    categories
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (title, _, cards))| {
+                            VisibleSetting(
                                 div()
-                                    .pb(theme::s_8())
-                                    .text_size(theme::fs_24())
-                                    .font_weight(theme::FW_STRONG)
-                                    .child(title.into_owned()),
-                            )
-                            .child(
-                                div()
+                                    .id(("settings-section", index))
+                                    .flex_none()
+                                    .w_full()
+                                    .when(index == last, |d| d.min_h_full())
+                                    .px(theme::s_24())
+                                    .pt(theme::s_16())
+                                    .pb(theme::s_24())
                                     .flex()
-                                    .flex_col()
-                                    .gap(theme::s_8())
-                                    .children(cards.into_iter().map(VisibleSetting)),
-                            ),
-                    )
-                    .into_any_element())
-            }));
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .max_w(page_max_w())
+                                            .flex()
+                                            .flex_col()
+                                            .gap(theme::s_4())
+                                            .child(
+                                                div()
+                                                    .pb(theme::s_8())
+                                                    .text_size(theme::fs_24())
+                                                    .font_weight(theme::FW_STRONG)
+                                                    .child(title.into_owned()),
+                                            )
+                                            .child(
+                                                div().flex().flex_col().gap(theme::s_8()).children(
+                                                    cards.into_iter().map(VisibleSetting),
+                                                ),
+                                            ),
+                                    )
+                                    .into_any_element(),
+                            )
+                        }),
+                );
         let body = page.wheel.attach(body, page.scroll.clone());
         let follow_scroll = gpui::canvas(
             move |_, _, cx| {
@@ -1204,7 +1216,9 @@ impl Workspace {
                 }
             },
             |_, (), _, _| {},
-        ).absolute().size_0();
+        )
+        .absolute()
+        .size_0();
         Some(
             div()
                 .id("settings-page")
@@ -1285,7 +1299,10 @@ impl Workspace {
                     ),
             )
             .child(self.tab_strip_in_title(cx).unwrap_or_else(|| {
-                super::drag_area("settings-drag", cx).flex_1().h_full().into_any_element()
+                super::drag_area("settings-drag", cx)
+                    .flex_1()
+                    .h_full()
+                    .into_any_element()
             }))
             .child(crate::explorer::caption_buttons(window))
     }
@@ -1838,7 +1855,10 @@ impl Workspace {
         );
         let mut startup = startup.into_iter();
         let start_menu = startup.next();
-        let mut startup = regroup(startup.collect(), &[(None, &[2, 6]), (None, &[3, 4, 5, 0, 1])]);
+        let mut startup = regroup(
+            startup.collect(),
+            &[(None, &[2, 6]), (None, &[3, 4, 5, 0, 1])],
+        );
         let mut about = regroup(about, &[(None, &[1, 2]), (None, &[0, 3, 4, 5, 6])]);
         if page.show_advanced {
             files.push(group(Some(t!("settings.group_file_ops")), file_ops_rows(s)));
@@ -1865,11 +1885,14 @@ impl Workspace {
                 (
                     t!("settings.sorting"),
                     Icon::Sort,
-                    regroup(sorting, &[
-                        (Some(t!("settings.group_new_tabs")), &[4, 5, 6, 9]),
-                        (Some(t!("settings.group_folder_views")), &[10]),
-                        (Some(t!("settings.group_details")), &[0, 1, 2, 3, 7, 8]),
-                    ]),
+                    regroup(
+                        sorting,
+                        &[
+                            (Some(t!("settings.group_new_tabs")), &[4, 5, 6, 9]),
+                            (Some(t!("settings.group_folder_views")), &[10]),
+                            (Some(t!("settings.group_details")), &[0, 1, 2, 3, 7, 8]),
+                        ],
+                    ),
                 ),
                 (t!("settings.search"), Icon::Search, search_page(s, cx)),
                 (
@@ -2103,7 +2126,9 @@ fn about_legal() -> AnyElement {
                         .size(theme::icon())
                         .text_color(theme::signal()),
                 )
-                .on_click(|_, _, cx| super::update_page::open_url("https://github.com/woguh/Gho", cx)),
+                .on_click(|_, _, cx| {
+                    super::update_page::open_url("https://github.com/woguh/Gho", cx)
+                }),
         )
         .child(about_link(
             "about-licenses",
@@ -2183,6 +2208,12 @@ fn regroup(
 fn file_ops_rows(s: &crate::settings::Settings) -> Vec<AnyElement> {
     let mut rows = vec![
         card(
+            Icon::Copy,
+            t!("settings.fast_copy"),
+            None,
+            switch("fast-copy", s.fast_copy, |st| st.fast_copy = !st.fast_copy),
+        ),
+        card(
             Icon::Drive,
             t!("settings.queue_same_drive"),
             Some(t!("settings.queue_same_drive_desc")),
@@ -2225,10 +2256,12 @@ pub(super) fn group_with(
     rows: Vec<AnyElement>,
 ) -> AnyElement {
     let rows = rows.into_iter().enumerate().map(|(ix, row)| {
-        VisibleSetting(div()
-            .when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
-            .child(row)
-            .into_any_element())
+        VisibleSetting(
+            div()
+                .when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
+                .child(row)
+                .into_any_element(),
+        )
     });
     let heading = (title.is_some() || note.is_some()).then(|| {
         div()
@@ -3162,7 +3195,11 @@ fn tint_body(s: &Settings) -> AnyElement {
 
 /// The short font list contains the built-ins and fonts the user has saved.
 fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement {
-    let family = if s.font.is_empty() { theme::default_ui_font() } else { &s.font };
+    let family = if s.font.is_empty() {
+        theme::default_ui_font()
+    } else {
+        &s.font
+    };
     let sample = div()
         .text_size(theme::fs_13())
         .text_color(theme::text_muted())
@@ -3185,14 +3222,21 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
         .hover(|d| d.bg(theme::wash_strong()))
         .cursor_pointer()
         .child(family.to_owned())
-        .child(svg().path(Icon::ChevronRight.path()).size(theme::icon_sm())
-            .text_color(theme::text_muted()))
+        .child(
+            svg()
+                .path(Icon::ChevronRight.path())
+                .size(theme::icon_sm())
+                .text_color(theme::text_muted()),
+        )
         .on_click(move |_, window, cx| {
             let _ = workspace.update(cx, |this, cx| {
-                let Some(page) = &mut this.settings_panel else { return };
+                let Some(page) = &mut this.settings_panel else {
+                    return;
+                };
                 page.font_picker_open = !page.font_picker_open;
                 page.browsing_fonts = false;
-                page.font_search.update(cx, |input, cx| input.set_text("", cx));
+                page.font_search
+                    .update(cx, |input, cx| input.set_text("", cx));
                 if page.font_picker_open {
                     window.focus(&page.font_search.focus_handle(cx), cx);
                 }
@@ -3217,58 +3261,81 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
     }
     let query = page.font_search.read(cx).text().trim().to_lowercase();
     let options: Rc<Vec<String>> = Rc::new(if page.browsing_fonts {
-        page.fonts.iter()
+        page.fonts
+            .iter()
             .filter(|name| name.to_lowercase().contains(&query))
             .map(ToString::to_string)
             .collect()
     } else {
-        saved.into_iter().filter(|name| name.to_lowercase().contains(&query)).collect()
+        saved
+            .into_iter()
+            .filter(|name| name.to_lowercase().contains(&query))
+            .collect()
     });
     let count = options.len();
     let browsing = page.browsing_fonts;
     let workspace = ui.workspace.clone();
-    let current = if s.font.is_empty() { "Allo".to_owned() } else { s.font.clone() };
+    let current = if s.font.is_empty() {
+        "Allo".to_owned()
+    } else {
+        s.font.clone()
+    };
     let rows = uniform_list("font-choices", count, move |range, _, _| {
-        range.map(|ix| {
-            let name = options[ix].clone();
-            let on = name == current;
-            let workspace = workspace.clone();
-            div()
-                .id(("font-choice", ix))
-                .a11y(gpui::Role::ListBoxOption, name.clone())
-                .aria_selected(on)
-                .w_full()
-                .h(theme::h_ctl())
-                .px(theme::s_8())
-                .flex()
-                .items_center()
-                .justify_between()
-                .rounded(theme::r_8())
-                .cursor_pointer()
-                .when(on, |d| d.bg(theme::wash_strong()))
-                .hover(|d| d.bg(theme::wash_strong()))
-                .child(div().truncate().child(name.clone()))
-                .children(on.then(|| svg().path(Icon::Check.path()).size(theme::icon_sm())
-                    .text_color(theme::signal())))
-                .on_click(move |_, window, cx| {
-                    set(cx, |settings| {
-                        if browsing
-                            && !["Allo", "Arial"].iter().any(|old| old.eq_ignore_ascii_case(&name))
-                            && !settings.added_fonts.iter().any(|old| old.eq_ignore_ascii_case(&name))
-                        {
-                            settings.added_fonts.push(name.clone());
-                        }
-                        settings.font = if name == "Allo" { String::new() } else { name.clone() };
-                    });
-                    let _ = workspace.update(cx, |this, cx| {
-                        if let Some(page) = &mut this.settings_panel {
-                            page.font_picker_open = false;
-                            window.focus(&page.focus, cx);
-                        }
-                        cx.notify();
-                    });
-                })
-        }).collect::<Vec<_>>()
+        range
+            .map(|ix| {
+                let name = options[ix].clone();
+                let on = name == current;
+                let workspace = workspace.clone();
+                div()
+                    .id(("font-choice", ix))
+                    .a11y(gpui::Role::ListBoxOption, name.clone())
+                    .aria_selected(on)
+                    .w_full()
+                    .h(theme::h_ctl())
+                    .px(theme::s_8())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .rounded(theme::r_8())
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(theme::wash_strong()))
+                    .hover(|d| d.bg(theme::wash_strong()))
+                    .child(div().truncate().child(name.clone()))
+                    .children(on.then(|| {
+                        svg()
+                            .path(Icon::Check.path())
+                            .size(theme::icon_sm())
+                            .text_color(theme::signal())
+                    }))
+                    .on_click(move |_, window, cx| {
+                        set(cx, |settings| {
+                            if browsing
+                                && !["Allo", "Arial"]
+                                    .iter()
+                                    .any(|old| old.eq_ignore_ascii_case(&name))
+                                && !settings
+                                    .added_fonts
+                                    .iter()
+                                    .any(|old| old.eq_ignore_ascii_case(&name))
+                            {
+                                settings.added_fonts.push(name.clone());
+                            }
+                            settings.font = if name == "Allo" {
+                                String::new()
+                            } else {
+                                name.clone()
+                            };
+                        });
+                        let _ = workspace.update(cx, |this, cx| {
+                            if let Some(page) = &mut this.settings_panel {
+                                page.font_picker_open = false;
+                                window.focus(&page.focus, cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+            })
+            .collect::<Vec<_>>()
     })
     .track_scroll(&page.font_scroll)
     .h(theme::h_ctl() * count.clamp(1, 8) as f32)
@@ -3285,13 +3352,19 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
         .text_color(theme::signal())
         .hover(|d| d.bg(theme::wash()))
         .cursor_pointer()
-        .child(if browsing { t!("settings.font_saved").into_owned() } else { t!("settings.font_add").into_owned() })
+        .child(if browsing {
+            t!("settings.font_saved").into_owned()
+        } else {
+            t!("settings.font_add").into_owned()
+        })
         .on_click(move |_, window, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 if let Some(page) = &mut this.settings_panel {
                     page.browsing_fonts = !page.browsing_fonts;
-                    page.font_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
-                    page.font_search.update(cx, |input, cx| input.set_text("", cx));
+                    page.font_scroll
+                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
+                    page.font_search
+                        .update(cx, |input, cx| input.set_text("", cx));
                     window.focus(&page.font_search.focus_handle(cx), cx);
                 }
                 cx.notify();
@@ -3299,50 +3372,60 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
         });
     div()
         .child(header)
-        .child(div()
-            .flex()
-            .justify_end()
-            .px(theme::s_16())
-            .pb(theme::s_12())
-            .child(div()
-                .w(font_list_w())
-                .max_w_full()
+        .child(
+            div()
                 .flex()
-                .flex_col()
-                .gap(theme::s_4())
-                .p(theme::s_8())
-                .bg(theme::overlay())
-                .border_1()
-                .border_color(theme::line())
-                .rounded(theme::r_12())
+                .justify_end()
+                .px(theme::s_16())
+                .pb(theme::s_12())
                 .child(
                     div()
+                        .w(font_list_w())
+                        .max_w_full()
                         .flex()
-                        .items_center()
-                        .gap(theme::s_8())
-                        .px(theme::s_8())
-                        .h(theme::h_ctl())
-                        .border_b_1()
+                        .flex_col()
+                        .gap(theme::s_4())
+                        .p(theme::s_8())
+                        .bg(theme::overlay())
+                        .border_1()
                         .border_color(theme::line())
+                        .rounded(theme::r_12())
                         .child(
-                            svg()
-                                .path(Icon::Search.path())
-                                .size(theme::icon_sm())
-                                .flex_none()
-                                .text_color(theme::text_muted()),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(theme::s_8())
+                                .px(theme::s_8())
+                                .h(theme::h_ctl())
+                                .border_b_1()
+                                .border_color(theme::line())
+                                .child(
+                                    svg()
+                                        .path(Icon::Search.path())
+                                        .size(theme::icon_sm())
+                                        .flex_none()
+                                        .text_color(theme::text_muted()),
+                                )
+                                .child(div().flex_1().min_w_0().child(page.font_search.clone())),
                         )
-                        .child(div().flex_1().min_w_0().child(page.font_search.clone())),
-                )
-                .when(count != 0, |d| {
-                    d.child(crate::scrollbar::nested(
-                        rows,
-                        &page.font_scroll.0.borrow().base_handle,
-                        Rc::clone(&page.font_scrollbar),
-                    ))
-                })
-                .when(count == 0, |d| d.child(div().px(theme::s_8()).text_color(theme::text_muted())
-                    .child(t!("settings.font_no_results").into_owned())))
-                .child(add)))
+                        .when(count != 0, |d| {
+                            d.child(crate::scrollbar::nested(
+                                rows,
+                                &page.font_scroll.0.borrow().base_handle,
+                                Rc::clone(&page.font_scrollbar),
+                            ))
+                        })
+                        .when(count == 0, |d| {
+                            d.child(
+                                div()
+                                    .px(theme::s_8())
+                                    .text_color(theme::text_muted())
+                                    .child(t!("settings.font_no_results").into_owned()),
+                            )
+                        })
+                        .child(add),
+                ),
+        )
         .into_any_element()
 }
 
@@ -3655,7 +3738,12 @@ fn transparency_card(s: &Settings, page: &SettingsPage) -> AnyElement {
         Rc::clone(&page.transparency_drag),
         Rc::new(|fraction, _, cx| {
             let percent = (fraction * 100.).round() as u8;
-            if SettingsStore::global(cx).read(cx).settings.window_transparency != percent {
+            if SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .window_transparency
+                != percent
+            {
                 set(cx, |settings| settings.window_transparency = percent);
             }
         }),

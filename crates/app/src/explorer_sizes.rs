@@ -222,18 +222,22 @@ impl SizeWorker {
                     shared.put(full, bytes, modified);
                     return Some(bytes);
                 }
-                if queue.reuse && let Some(bytes) = shared.reusable(&full, modified) {
+                if queue.reuse
+                    && let Some(bytes) = shared.reusable(&full, modified)
+                {
                     return Some(bytes);
                 }
                 let _slot = shared.walk_slot(cancel)?;
                 // Another worker may have completed this folder while we waited for a slot.
-                if queue.reuse && let Some(bytes) = shared.reusable(&full, modified) {
+                if queue.reuse
+                    && let Some(bytes) = shared.reusable(&full, modified)
+                {
                     return Some(bytes);
                 }
-                let size = arke_core::dirsize::dir_size_tree(
-                    fs, &full, SEED_DEPTH, cancel,
-                    &mut |sub| shared.put(sub.path, sub.size.bytes, sub.modified),
-                )?;
+                let size =
+                    arke_core::dirsize::dir_size_tree(fs, &full, SEED_DEPTH, cancel, &mut |sub| {
+                        shared.put(sub.path, sub.size.bytes, sub.modified)
+                    })?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
@@ -241,7 +245,10 @@ impl SizeWorker {
                 Some(size.bytes)
             }))
             .unwrap_or_else(|_| {
-                log::warn!("folder size failed for {}", queue.dir.join(&*name).display());
+                log::warn!(
+                    "folder size failed for {}",
+                    queue.dir.join(&*name).display()
+                );
                 None
             });
             if !cancel.load(Ordering::Relaxed) {
@@ -431,7 +438,14 @@ impl Explorer {
             return;
         }
         let names: Vec<Arc<str>> = if self.sort.uses(arke_core::SortColumn::Size) {
-            self.folder_sizes.waiting.keys().cloned().collect()
+            self.model.as_ref().map_or_else(Vec::new, |model| {
+                model
+                    .entries
+                    .iter()
+                    .filter(|entry| self.folder_sizes.waiting.contains_key(&entry.name))
+                    .map(|entry| Arc::clone(&entry.name))
+                    .collect()
+            })
         } else {
             self.selection
                 .names()
@@ -556,7 +570,10 @@ impl Explorer {
                 let use_helper = {
                     let todo = queue.todo.lock();
                     todo.0.len() > 1
-                        && todo.0.iter().any(|(name, _)| !indexed.contains_key(&name.to_lowercase()))
+                        && todo
+                            .0
+                            .iter()
+                            .any(|(name, _)| !indexed.contains_key(&name.to_lowercase()))
                 };
                 if use_helper {
                     std::thread::scope(|scope| {

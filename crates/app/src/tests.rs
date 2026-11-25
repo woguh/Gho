@@ -27,6 +27,8 @@ use crate::shell::{
 };
 use crate::workspace::{CloseTab, NewTab, Workspace};
 
+#[path = "tests_archive_password.rs"]
+mod archive_password;
 #[path = "tests_column_view.rs"]
 mod column_view;
 #[path = "tests_folder_views.rs"]
@@ -48,6 +50,8 @@ mod place_names;
 mod popup_menus;
 #[path = "tests_preview_info.rs"]
 mod preview_info;
+#[path = "tests_preview_media.rs"]
+mod preview_media;
 #[path = "tests_preview_shelf.rs"]
 mod preview_shelf;
 #[path = "tests_properties_card.rs"]
@@ -1777,9 +1781,15 @@ fn search_keeps_large_icons_and_switches_back_to_details(cx: &mut TestAppContext
     wait_until(cx, &view, "search results", |v| final_hits(v).len() == 2);
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let first = cx.debug_bounds("search-icon:report.txt").expect("large search icon");
-    let second = cx.debug_bounds("search-icon:report.md").expect("nested result icon");
-    assert!((first.size.width - crate::explorer::IconSize::LARGE.tile().image).abs() < gpui::px(1.));
+    let first = cx
+        .debug_bounds("search-icon:report.txt")
+        .expect("large search icon");
+    let second = cx
+        .debug_bounds("search-icon:report.md")
+        .expect("nested result icon");
+    assert!(
+        (first.size.width - crate::explorer::IconSize::LARGE.tile().image).abs() < gpui::px(1.)
+    );
     assert_eq!(first.origin.y, second.origin.y);
 
     cx.dispatch_action(crate::explorer::ViewDetails);
@@ -2579,10 +2589,13 @@ fn recycle_large_icons_load_thumbnails_from_the_recycled_path(cx: &mut TestAppCo
     let (ws, cx) = setup_workspace_with(cx, fs, shell, r"C:\o");
     let (page, key) = cx.update(|window, cx| {
         SettingsStore::global(cx).update(cx, |store, cx| {
-            store.update(|settings| {
-                settings.recycle_large_icons = true;
-                settings.show_thumbnails = true;
-            }, cx);
+            store.update(
+                |settings| {
+                    settings.recycle_large_icons = true;
+                    settings.show_thumbnails = true;
+                },
+                cx,
+            );
         });
         let image = crate::explorer::IconSize::LARGE.tile().image;
         let px = arke_core::thumbs::source_size(f32::from(image), window.scale_factor());
@@ -2594,9 +2607,20 @@ fn recycle_large_icons_load_thumbnails_from_the_recycled_path(cx: &mut TestAppCo
         });
         (page, key)
     });
-    wait_page(cx, &page, "thumbnail decoded from the Recycle Bin", |_, cx| {
-        ws.read(cx).active_view().read(cx).media.read(cx).get(&key).is_some()
-    });
+    wait_page(
+        cx,
+        &page,
+        "thumbnail decoded from the Recycle Bin",
+        |_, cx| {
+            ws.read(cx)
+                .active_view()
+                .read(cx)
+                .media
+                .read(cx)
+                .get(&key)
+                .is_some()
+        },
+    );
 }
 
 /// A fake bin with `names` (deleted from `C:\o`, newest first in the list), and the open
@@ -3723,18 +3747,29 @@ fn this_pc_devices_drop_on_the_full_row(cx: &mut TestAppContext) {
         Place {
             label: "Fixture drive".into(),
             path: PathBuf::from(drive),
-            kind: PlaceKind::Drive { remote: false, space: None },
+            kind: PlaceKind::Drive {
+                remote: false,
+                space: None,
+            },
         },
     ]);
     let (ws, cx) = setup_workspace_with(cx, fs, shell, home);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "sidebar places", |view| {
-        view.places.iter().any(|place| place.path == Path::new(drive))
+        view.places
+            .iter()
+            .any(|place| place.path == Path::new(drive))
     });
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let from = cx.debug_bounds("sidebar Fixture home").expect("home row").center();
-    let to = cx.debug_bounds("sidebar Fixture drive").expect("drive row").center();
+    let from = cx
+        .debug_bounds("sidebar Fixture home")
+        .expect("home row")
+        .center();
+    let to = cx
+        .debug_bounds("sidebar Fixture drive")
+        .expect("drive row")
+        .center();
     assert!(from.y < to.y);
     let none = Modifiers::none();
     cx.simulate_mouse_move(from, None, none);
@@ -3747,7 +3782,11 @@ fn this_pc_devices_drop_on_the_full_row(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(to, MouseButton::Left, none);
     cx.run_until_parked();
     let order = cx.update(|_, cx| {
-        crate::settings::SettingsStore::global(cx).read(cx).settings.this_pc_order.clone()
+        crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .this_pc_order
+            .clone()
     });
     assert_eq!(order, [PathBuf::from(drive), PathBuf::from(home)]);
 }
@@ -5723,10 +5762,7 @@ fn ui_text_comes_from_locales() {
         "UI text hard-coded in source:\n{}",
         hardcoded.join("\n")
     );
-    let languages: BTreeSet<String> = ["en"]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
+    let languages: BTreeSet<String> = ["en"].iter().map(|s| (*s).to_owned()).collect();
     let missing: Vec<String> = used
         .iter()
         .filter(|k| {
@@ -7472,7 +7508,12 @@ fn settings_starts_simple_and_advanced_can_be_shown_or_hidden(cx: &mut TestAppCo
     cx.simulate_resize(gpui::size(gpui::px(1250.), gpui::px(850.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    for id in ["settings-category:0", "settings-category:1", "settings-category:2", "settings-category:3"] {
+    for id in [
+        "settings-category:0",
+        "settings-category:1",
+        "settings-category:2",
+        "settings-category:3",
+    ] {
         assert!(cx.debug_bounds(id).is_some(), "{id} is visible");
     }
     assert!(cx.debug_bounds("settings-category:4").is_none());
@@ -7482,7 +7523,10 @@ fn settings_starts_simple_and_advanced_can_be_shown_or_hidden(cx: &mut TestAppCo
         cx.run_until_parked();
     };
     click(cx, "settings-category:2");
-    assert!(cx.debug_bounds("start").is_some(), "startup location is basic");
+    assert!(
+        cx.debug_bounds("start").is_some(),
+        "startup location is basic"
+    );
     click(cx, "settings-advanced");
     assert!(cx.debug_bounds("settings-category:7").is_some());
     click(cx, "settings-category:5");

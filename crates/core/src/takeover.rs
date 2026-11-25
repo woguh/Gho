@@ -462,7 +462,7 @@ mod tests {
     fn within_matches_whole_components() {
         let root = Path::new(r"C:\Temp\gho-test");
         assert!(within(Path::new(r"C:\Temp\gho-test"), root));
-        assert!(within(Path::new(r"c:\temp\ARKE-TEST\sub\x"), root));
+        assert!(within(Path::new(r"c:\temp\GHO-TEST\sub\x"), root));
         assert!(within(Path::new(r"C:\Temp\gho-test\"), root));
         assert!(!within(Path::new(r"C:\Temp\gho-test2"), root));
         assert!(!within(Path::new(r"C:\Temp"), root));

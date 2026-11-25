@@ -77,7 +77,7 @@ mod welcome;
 pub(crate) mod whats_new_page;
 use settings_panel::CloseSettings;
 pub(crate) use settings_panel::{OpenSettings, switch};
-pub(crate) use sidebar::{leave_drive_everywhere, place_icon};
+pub(crate) use sidebar::{leave_drive_everywhere, place_icon, reload_places_everywhere};
 pub(crate) use tabmove::MovedTab;
 
 /// The Gho window used last, where folders from other programs open as tabs (#11). gpui has no
@@ -91,6 +91,7 @@ actions!(
     workspace,
     [
         NewTab,
+        NewWindow,
         OpenPalette,
         /// Ctrl+Shift+P: the same box, searching commands.
         OpenCommandPalette,
@@ -143,10 +144,12 @@ fn pane_min() -> gpui::Pixels {
 pub(crate) fn bind_keys(cx: &mut App) {
     settings_panel::bind_keys(cx);
     uninstall_page::bind_keys(cx);
+    crate::archive_password::bind_keys(cx);
     crate::net_dialog::bind_keys(cx);
     crate::recycle_bin::bind_keys(cx);
     let ctx = Some("Workspace");
     cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewWindow, ctx),
         KeyBinding::new("ctrl-t", OpenPalette, ctx),
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, ctx),
         KeyBinding::new("ctrl-w", CloseTab, ctx),
@@ -335,7 +338,11 @@ impl Render for DraggedTab {
                 .then_some(bounds.top() + grab_y - pointer.y)
         });
         div()
-            .h(if self.top { theme::h_bar() - theme::s_4() } else { theme::h_row() })
+            .h(if self.top {
+                theme::h_bar() - theme::s_4()
+            } else {
+                theme::h_row()
+            })
             .px(theme::s_8())
             .flex()
             .items_center()
@@ -347,7 +354,11 @@ impl Render for DraggedTab {
                     .when(strip_offset.is_some(), |d| d.rounded_t(theme::r_12()))
                     .when(strip_offset.is_none(), |d| d.rounded(theme::r_12()))
             })
-            .when(!self.top, |d| d.rounded(theme::r_8()).bg(theme::overlay()).shadow(theme::elev_float()))
+            .when(!self.top, |d| {
+                d.rounded(theme::r_8())
+                    .bg(theme::overlay())
+                    .shadow(theme::elev_float())
+            })
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
@@ -400,6 +411,7 @@ pub(crate) struct Workspace {
     /// The dismissed palette fading out (see `motion::Leaving`).
     closing_palette: Option<crate::motion::Leaving<Entity<LocationPalette>>>,
     /// Network login/connect dialog.
+    archive_password: Option<ArchivePasswordSlot>,
     net_dialog: Option<NetDialogSlot>,
     /// Saved workspaces panel.
     workspaces: Option<(Entity<saved::WorkspacesPanel>, Subscription)>,
@@ -472,6 +484,15 @@ pub(crate) struct Workspace {
     start_clock: StartClock,
 }
 
+/// Open archive password dialog, and the pane and archive it extracts.
+struct ArchivePasswordSlot {
+    dialog: Entity<crate::archive_password::ArchivePasswordDialog>,
+    view: Entity<Explorer>,
+    archive: PathBuf,
+    here: bool,
+    _events: Subscription,
+}
+
 /// Open network dialog, plus the tab and path to reopen after a successful login.
 struct NetDialogSlot {
     dialog: Entity<NetDialog>,
@@ -498,6 +519,61 @@ impl Workspace {
             _events: events,
         });
         cx.notify();
+    }
+
+    fn ask_password(
+        &mut self,
+        view: &Entity<Explorer>,
+        ask: &crate::archive_password::PasswordAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (view, ask) = (view.clone(), ask.clone());
+        let name = ask.archive.file_name().map_or_else(
+            || ask.archive.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let wrong = ask.wrong;
+        let dialog = cx
+            .new(|cx| crate::archive_password::ArchivePasswordDialog::new(name, wrong, window, cx));
+        let events = cx.subscribe_in(&dialog, window, Self::on_archive_password);
+        self.archive_password = Some(ArchivePasswordSlot {
+            dialog,
+            view,
+            archive: ask.archive,
+            here: ask.here,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn on_archive_password(
+        &mut self,
+        _: &Entity<crate::archive_password::ArchivePasswordDialog>,
+        event: &crate::archive_password::ArchivePasswordEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.archive_password.take() else {
+            return;
+        };
+        self.focus_active(window, cx);
+        if let crate::archive_password::ArchivePasswordEvent::Submit(password) = event {
+            let password = password.clone();
+            slot.view.update(cx, |v, cx| {
+                v.extract_archive(slot.archive, slot.here, Some(password), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn archive_password_for_test(
+        &self,
+    ) -> Option<Entity<crate::archive_password::ArchivePasswordDialog>> {
+        self.archive_password
+            .as_ref()
+            .map(|slot| slot.dialog.clone())
     }
 
     fn on_net_dialog(
@@ -626,8 +702,8 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
         look.window_blur.min(100)
     };
     theme::set_window_blur(blur > 0);
-    let adjustable = Explorer::owner_from(window)
-        .is_some_and(|handle| crate::win_blur::apply(handle, blur));
+    let adjustable =
+        Explorer::owner_from(window).is_some_and(|handle| crate::win_blur::apply(handle, blur));
     window.set_background_appearance(if adjustable && blur > 0 {
         gpui::WindowBackgroundAppearance::Transparent
     } else {
@@ -767,6 +843,7 @@ impl Workspace {
             tab_flash: None,
             palette: None,
             closing_palette: None,
+            archive_password: None,
             net_dialog: None,
             workspaces: None,
             _saved_workspaces: saved_workspaces,
@@ -859,7 +936,7 @@ impl Workspace {
 
     /// Restores the last session's tabs before the tabs open now, which stay in front: the
     /// window was opened on a folder before the settings were read.
-    fn restore_session_before(
+    pub(crate) fn restore_session_before(
         &mut self,
         session: &crate::settings::Session,
         window: &mut Window,
@@ -1021,7 +1098,14 @@ impl Workspace {
         if startup == Startup::AroundAsked {
             // Opened on a folder before the settings were read: the last session comes back
             // around it, as when they are read in time (`open_explorer_window`).
-            if start != crate::settings::StartLocation::LastSession || other_explorer_windows(cx) {
+            if other_explorer_windows(cx) {
+                return;
+            }
+            if start != crate::settings::StartLocation::LastSession {
+                let pinned = store.settings.last_pinned_tabs();
+                if !pinned.tabs.is_empty() {
+                    self.restore_session_before(&pinned, window, cx);
+                }
                 return;
             }
             let mut others = store.settings.last_windows();
@@ -1044,6 +1128,10 @@ impl Workspace {
             }
             return;
         }
+        let pinned = (start != crate::settings::StartLocation::LastSession
+            && !other_explorer_windows(cx))
+        .then(|| store.settings.last_pinned_tabs())
+        .filter(|session| !session.tabs.is_empty());
         match start {
             crate::settings::StartLocation::Home => {}
             crate::settings::StartLocation::Desktop => {
@@ -1088,6 +1176,9 @@ impl Workspace {
                     cx.defer(move |cx| crate::open_session_windows(cx, &services, others, handle));
                 }
             }
+        }
+        if let Some(pinned) = pinned {
+            self.restore_session_before(&pinned, window, cx);
         }
     }
 
@@ -1306,6 +1397,7 @@ impl Workspace {
                     view.update(cx, |v, cx| v.reload_if_showing(path, cx));
                 }
             }
+            ExplorerEvent::ArchivePassword(ask) => self.ask_password(source, ask, window, cx),
             ExplorerEvent::WindowMenu(position) => self.open_window_menu(*position, window, cx),
             ExplorerEvent::ImportSettings(path) => {
                 self.import_settings_from_menu(path.clone(), window, cx);
@@ -1721,6 +1813,22 @@ impl Workspace {
         self.open_tab(path, at, true, window, cx);
     }
 
+    /// Ctrl+N: opens another window on this tab's folder. On a page (Home, Settings...) there is
+    /// no folder to show, so the new window starts where any new window does.
+    fn new_window(&mut self, _: &NewWindow, _: &mut Window, cx: &mut Context<Self>) {
+        crate::instance::open_new_window(self.new_window_folder(cx));
+    }
+
+    fn new_window_folder(&self, cx: &App) -> Option<PathBuf> {
+        if self.page_shown() {
+            return None;
+        }
+        self.active_view()
+            .read(cx)
+            .display_path()
+            .map(Path::to_path_buf)
+    }
+
     fn current_dir(&self, cx: &App) -> PathBuf {
         self.active_view()
             .read(cx)
@@ -1801,16 +1909,26 @@ impl Workspace {
         let percent = if increase {
             theme::SCALES.into_iter().find(|&value| value > current)
         } else {
-            theme::SCALES.into_iter().rev().find(|&value| value < current)
-        }.unwrap_or(current);
+            theme::SCALES
+                .into_iter()
+                .rev()
+                .find(|&value| value < current)
+        }
+        .unwrap_or(current);
         if percent != current {
             store.update(cx, |store, cx| store.update(|s| s.ui_scale = percent, cx));
         }
         let now = Instant::now();
-        let entered = self.scale_toast.as_ref()
+        let entered = self
+            .scale_toast
+            .as_ref()
             .filter(|toast| now.duration_since(toast.updated) < SCALE_TOAST_HOLD)
             .map_or(now, |toast| toast.entered);
-        self.scale_toast = Some(ScaleToast { percent, entered, updated: now });
+        self.scale_toast = Some(ScaleToast {
+            percent,
+            entered,
+            updated: now,
+        });
         self.scale_toast_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SCALE_TOAST_HOLD).await;
             let _ = this.update(cx, |_, cx| cx.notify());
@@ -1846,28 +1964,30 @@ impl Workspace {
             (1. - crate::motion::ease_out(t), t)
         };
         let label = t!("settings.scale_toast", scale = toast.percent).into_owned();
-        Some(div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(theme::s_16())
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id("interface-scale-toast")
-                    .a11y(gpui::Role::Status, label.clone())
-                    .relative()
-                    .top(theme::scaled_px(48.) * offset)
-                    .opacity(opacity)
-                    .rounded(theme::R_FULL)
-                    .bg(theme::overlay())
-                    .shadow(theme::elev_float())
-                    .px(theme::s_16())
-                    .py(theme::s_8())
-                    .font_weight(theme::FW_STRONG)
-                    .child(label),
-            ))
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(theme::s_16())
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("interface-scale-toast")
+                        .a11y(gpui::Role::Status, label.clone())
+                        .relative()
+                        .top(theme::scaled_px(48.) * offset)
+                        .opacity(opacity)
+                        .rounded(theme::R_FULL)
+                        .bg(theme::overlay())
+                        .shadow(theme::elev_float())
+                        .px(theme::s_16())
+                        .py(theme::s_8())
+                        .font_weight(theme::FW_STRONG)
+                        .child(label),
+                ),
+        )
     }
 
     /// Ctrl+1..8 switches to tab N, Ctrl+9 to the last tab, as in browsers.
@@ -2791,6 +2911,7 @@ impl Render for Workspace {
                 gpui::Styled::cursor_col_resize,
             )
             .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::new_window))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(|this, _: &IncreaseInterfaceScale, _, cx| {
                 this.step_interface_scale(true, cx);
@@ -2936,6 +3057,7 @@ impl Render for Workspace {
             .children(sidebar_menu)
             .children(welcome::welcome_card(cx))
             .children(update_page::update_notice(cx))
+            .children(self.archive_password.as_ref().map(|slot| slot.dialog.clone()))
             .children(self.net_dialog.as_ref().map(|slot| slot.dialog.clone()))
             .children(self.workspaces.as_ref().map(|(panel, _)| panel.clone()))
             .children(self.palette.as_ref().map(|(palette, _)| {

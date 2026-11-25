@@ -805,6 +805,7 @@ impl ContextMenu {
 }
 
 pub(crate) struct ExtractJob {
+    archive: Option<(PathBuf, bool)>,
     pub(crate) name: String,
     /// Compressing rather than extracting; changes the banner text.
     pub(crate) compress: bool,
@@ -820,6 +821,14 @@ fn report(ops: &crate::shell::OpProgress, p: ExtractProgress) {
     ops.done.store(p.files, Ordering::Relaxed);
     ops.work_done.store(p.done, Ordering::Relaxed);
     ops.work_total.store(p.total, Ordering::Relaxed);
+}
+
+/// The extraction stopped for a password: none was given, or it was wrong.
+const fn needs_password(e: &archive::ArchiveError) -> bool {
+    matches!(
+        e,
+        archive::ArchiveError::Encrypted | archive::ArchiveError::WrongPassword
+    )
 }
 
 /// Maps a compress/extract result to a progress center outcome.
@@ -1511,7 +1520,7 @@ impl Explorer {
             }
             C::ExtractToFolder | C::ExtractHere => {
                 if let Some((path, false)) = targets.first().cloned() {
-                    self.start_extract(path, command == C::ExtractHere, cx);
+                    self.extract_archive(path, command == C::ExtractHere, None, cx);
                 }
             }
             C::Cut => self.cut_files(&CutFiles, window, cx),
@@ -2161,7 +2170,15 @@ impl Explorer {
 
     // ───────────────────────── Extraction ─────────────────────────
 
-    fn start_extract(&mut self, archive_path: PathBuf, here: bool, cx: &mut Context<Self>) {
+    /// Extracts `archive_path` into a new folder next to it, or `here`; `password` for a
+    /// protected zip or 7z (#346), asked for after a first try without one.
+    pub(crate) fn extract_archive(
+        &mut self,
+        archive_path: PathBuf,
+        here: bool,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.extract_job.is_some() {
             self.notice = Some(t!("extract.busy").into_owned());
             return;
@@ -2191,6 +2208,7 @@ impl Explorer {
             crate::op_center::OpCenter::begin(cx, "op.extract", Some((name.clone(), 1)));
         self.extract_job = Some(ExtractJob {
             name,
+            archive: Some((archive_path.clone(), here)),
             compress: false,
             job,
             ops: Arc::clone(&ops),
@@ -2215,16 +2233,34 @@ impl Explorer {
                 }
             };
             let decode = |bytes: &[u8]| shell.decode_ansi(bytes);
-            let result = archive::extract(
-                &archive_path,
-                &dest,
-                kind,
-                &ExtractOptions {
-                    cancel: &ops.cancel,
-                    progress: &progress,
-                    decode_legacy: &decode,
-                },
-            );
+            let prepare = if folder.is_some() {
+                std::fs::create_dir(&dest)
+            } else {
+                Ok(())
+            };
+            let owns_folder = folder.is_some() && prepare.is_ok();
+            let result = prepare
+                .map_err(|source| archive::ArchiveError::Create {
+                    path: dest.clone(),
+                    source,
+                })
+                .and_then(|()| {
+                    archive::extract(
+                        &archive_path,
+                        &dest,
+                        kind,
+                        &ExtractOptions {
+                            cancel: &ops.cancel,
+                            progress: &progress,
+                            decode_legacy: &decode,
+                            password: password.as_deref(),
+                        },
+                    )
+                });
+            if owns_folder && result.is_err() {
+                let _ = std::fs::remove_dir(&dest);
+            }
+            drop(password);
             let _ = tx.send(AppEvent::ExtractDone { result, folder });
         });
         cx.notify();
@@ -2260,6 +2296,7 @@ impl Explorer {
             crate::op_center::OpCenter::begin(cx, "op.compress", Some((first_name, sources.len())));
         self.extract_job = Some(ExtractJob {
             name: name.clone(),
+            archive: None,
             compress: true,
             job,
             ops: Arc::clone(&ops),
@@ -2356,7 +2393,29 @@ impl Explorer {
         folder: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let name = match self.extract_job.take() {
+        let job = self.extract_job.take();
+        // A protected archive: ask for its password (again, if this one was wrong) instead of
+        // failing. The try that stopped to ask isn't a job in the operation center.
+        if let (Err(e), Some(job)) = (&result, &job)
+            && needs_password(e)
+            && let Some((archive, here)) = job.archive.clone()
+        {
+            crate::op_center::OpCenter::forget(cx, job.job);
+            let wrong = matches!(e, archive::ArchiveError::WrongPassword);
+            cx.emit(ExplorerEvent::ArchivePassword(
+                crate::archive_password::PasswordAsk {
+                    archive,
+                    here,
+                    wrong,
+                },
+            ));
+            cx.notify();
+            return;
+        }
+        let archive = job
+            .as_ref()
+            .and_then(|job| job.archive.as_ref().map(|(path, _)| path.clone()));
+        let name = match job {
             Some(job) => {
                 let state = outcome(result.as_ref().map(|s| s.cancelled));
                 crate::op_center::OpCenter::finish(cx, job.job, "op.extract", &state);
@@ -2367,6 +2426,12 @@ impl Explorer {
         match result {
             Err(e) => {
                 self.error = Some(t!("extract.failed", name = name, error = e).into_owned());
+                self.error_action = if matches!(e, archive::ArchiveError::UnsupportedMethod { .. })
+                {
+                    archive.map(super::ErrorAction::OpenDefault)
+                } else {
+                    None
+                };
             }
             Ok(s) => {
                 let count = s.files as usize;
@@ -2387,7 +2452,10 @@ impl Explorer {
                         usize::try_from(s.skipped_unsafe).unwrap_or(usize::MAX)
                     ));
                 }
-                self.notice = Some(msg);
+                // A clean, complete run is in the operation center only (#266).
+                if s.cancelled || s.skipped_existing > 0 || s.skipped_unsafe > 0 {
+                    self.notice = Some(msg);
+                }
                 if let Some(folder) = folder {
                     // Selected as soon as the new folder shows up in the list.
                     self.selection.select_name(Arc::from(folder.as_str()));

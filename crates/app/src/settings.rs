@@ -216,6 +216,32 @@ const fn half() -> f32 {
     0.5
 }
 
+/// How long reading a drive's whole file table through the index service took (Properties).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TableTime {
+    pub(crate) ms: u64,
+    /// Read to the end. Otherwise it was stopped: a walk that had run `ms` (the read starting
+    /// part way through) was done first, so the table isn't worth starting before `ms`. That is
+    /// under twice the table's time: the read started no later than the table takes, and hadn't
+    /// ended.
+    pub(crate) done: bool,
+}
+
+impl TableTime {
+    /// Keeps what is known best: a read to the end replaces anything, a stopped read only raises
+    /// a lower bound.
+    pub(crate) fn learn(
+        times: &mut std::collections::BTreeMap<String, Self>,
+        volume: String,
+        new: Self,
+    ) {
+        let known = times.get(&volume);
+        if new.done || known.is_none_or(|k| !k.done && new.ms > k.ms) {
+            times.insert(volume, new);
+        }
+    }
+}
+
 /// The tabs of one window.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -517,6 +543,7 @@ pub(crate) struct Settings {
     pub(crate) swipe_nav: bool,
     /// Same-drive Recycle Bin moves done directly instead of through the Windows
     /// engine (`win_fast_recycle.rs`).
+    pub(crate) fast_copy: bool,
     pub(crate) fast_recycle: bool,
     /// Ask before moving to the Recycle Bin. Permanent deletes are always confirmed by Windows.
     pub(crate) confirm_recycle: bool,
@@ -555,6 +582,7 @@ pub(crate) struct Settings {
     /// Resized column widths, shared app-wide.
     pub(crate) column_widths: ColumnWidths,
     /// Width the preview pane was dragged to, app-wide (`None`: follows the window).
+    pub(crate) preview_split: Option<u16>,
     pub(crate) preview_width: Option<u16>,
     /// Column view: the parent and current folder columns' widths.
     pub(crate) column_view_widths: ColumnViewWidths,
@@ -581,6 +609,7 @@ pub(crate) struct Settings {
     pub(crate) menu_pin_owners: std::collections::BTreeMap<String, String>,
     /// Shortcuts changed in Settings: command id (`commands.rs`) to its keys, empty when the
     /// command has none. Only changes are stored; a command that is absent keeps its defaults.
+    pub(crate) mft_list: std::collections::BTreeMap<String, TableTime>,
     pub(crate) shortcuts: std::collections::BTreeMap<String, Vec<String>>,
     /// Commands run from the command palette, newest first.
     pub(crate) recent_commands: Vec<String>,
@@ -676,6 +705,7 @@ impl Default for Settings {
             single_window: true,
             nav_scope: NavScope::AcrossTabs,
             swipe_nav: true,
+            fast_copy: true,
             fast_recycle: true,
             confirm_recycle: false,
             warn_extension_change: true,
@@ -697,6 +727,7 @@ impl Default for Settings {
                 kind: Some(111),
                 ..ColumnWidths::default()
             },
+            preview_split: None,
             preview_width: None,
             column_view_widths: ColumnViewWidths {
                 parent: Some(162),
@@ -707,14 +738,25 @@ impl Default for Settings {
             show_extension: false,
             show_attributes: false,
             show_link_target: false,
-            column_order: ["modified", "created", "type", "size", "extension", "attributes", "link_target"]
-                .map(str::to_owned).to_vec(),
+            column_order: [
+                "modified",
+                "created",
+                "type",
+                "size",
+                "extension",
+                "attributes",
+                "link_target",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
             decimal_sizes: false,
             tray_icon: true,
             menu_hidden: ["open_with", "set_background", "search_folder", "terminal"]
-                .map(str::to_owned).to_vec(),
+                .map(str::to_owned)
+                .to_vec(),
             menu_pinned: Vec::new(),
             menu_pin_owners: std::collections::BTreeMap::new(),
+            mft_list: std::collections::BTreeMap::new(),
             shortcuts: std::collections::BTreeMap::new(),
             recent_commands: Vec::new(),
             update_channel_choice: None,
@@ -1315,6 +1357,24 @@ impl Settings {
 
     /// The windows of the last session that have something to restore, the one used last first;
     /// at most [`RESTORED_WINDOWS_MAX`].
+    pub(crate) fn last_pinned_tabs(&self) -> Session {
+        let mut tabs: Vec<SessionTab> = Vec::new();
+        for tab in self
+            .last_windows()
+            .iter()
+            .flat_map(|w| w.session.tabs.iter())
+            .filter(|t| t.pinned)
+        {
+            if !tabs.iter().any(|t| t.panes == tab.panes) {
+                tabs.push(SessionTab {
+                    home: false,
+                    ..tab.clone()
+                });
+            }
+        }
+        Session { tabs, active: 0 }
+    }
+
     pub(crate) fn last_windows(&self) -> Vec<SessionWindow> {
         self.session_windows
             .iter()

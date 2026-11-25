@@ -579,17 +579,29 @@ pub(crate) fn perform_tracked(
     {
         return (crate::win_purge::purge(paths, progress), None);
     }
+    // Fast copy: what it can safely take Gho copies itself, several files at once
+    // (win_fast_copy.rs); the rest goes through the engine.
+    if let FileOp::Copy { sources, dest } = op
+        && crate::win_fast_copy::enabled()
+    {
+        return copy_tracked(sources, dest, owner, progress);
+    }
     // Fast Recycle Bin: what it can take goes there directly, the rest through
-    // the engine below (win_fast_recycle.rs).
+    // the engine below (win_fast_recycle.rs). Items too big for their drive's bin stay where they
+    // are and are reported, so Gho asks about deleting them permanently instead of Windows.
     let mut fast = Vec::new();
+    let mut too_big = Vec::new();
     let rest;
     let op = match op {
         FileOp::Delete {
             paths,
             recycle: true,
-        } if crate::win_fast_recycle::enabled() => {
+        } => {
+            use crate::win_fast_recycle::Outcome;
             let mut left = Vec::new();
-            let mut batch = crate::win_fast_recycle::Batch::default();
+            let mut batch =
+                crate::win_fast_recycle::enabled().then(crate::win_fast_recycle::Batch::default);
+            let mut limits = crate::win_fast_recycle::Limits::default();
             let mut cancelled = false;
             for path in paths {
                 // Like the engine: stop before the next item; what is in the bin stays there,
@@ -598,27 +610,37 @@ pub(crate) fn perform_tracked(
                     cancelled = true;
                     break;
                 }
-                match batch.recycle(path) {
-                    Some(now) => {
+                let measured = match batch.as_mut().map(|b| b.recycle(path)) {
+                    Some(Outcome::Recycled(now)) => {
                         progress
                             .done
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         fast.extend(put_back(path, &now));
+                        continue;
                     }
-                    None => left.push(path.clone()),
+                    Some(Outcome::TooBig) => {
+                        too_big.push(path.clone());
+                        continue;
+                    }
+                    Some(Outcome::Engine { measured }) => measured,
+                    None => false,
+                };
+                if !measured && limits.exceeds_bin(path) {
+                    too_big.push(path.clone());
+                } else {
+                    left.push(path.clone());
                 }
             }
-            batch.finish();
+            if let Some(batch) = batch {
+                batch.finish();
+            }
             if cancelled || left.is_empty() {
                 let outcome = if cancelled {
-                    OpOutcome::Cancelled
+                    Ok(OpOutcome::Cancelled)
                 } else {
-                    OpOutcome::Done
+                    with_too_big(Ok(OpOutcome::Done), too_big)
                 };
-                return (
-                    Ok(outcome),
-                    (!fast.is_empty()).then_some(Undo::PutBack(fast)),
-                );
+                return (outcome, (!fast.is_empty()).then_some(Undo::PutBack(fast)));
             }
             rest = FileOp::Delete {
                 paths: left,
@@ -639,7 +661,75 @@ pub(crate) fn perform_tracked(
         }
         (_, false) => Some(Undo::PutBack(fast)),
     };
-    (result, undo)
+    (with_too_big(result, too_big), undo)
+}
+
+/// A copy with fast copy on (win_fast_copy.rs): Gho copies what it can take, then the engine
+/// copies the rest, so its conflict dialog sees Gho's copies. Failures and undo are merged.
+fn copy_tracked(
+    sources: &[PathBuf],
+    dest: &Path,
+    owner: Option<isize>,
+    progress: &std::sync::Arc<crate::shell::OpProgress>,
+) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
+    use std::sync::atomic::Ordering;
+    let fast = crate::win_fast_copy::copy(sources, dest, progress);
+    if fast.cancelled {
+        // Like the engine: what is copied stays, and undo removes it.
+        let undo = crate::win_fast_copy::merged_undo(&fast, dest, None);
+        return (Ok(OpOutcome::Cancelled), undo);
+    }
+    let (result, engine_undo) = if fast.rest.is_empty() {
+        (Ok(OpOutcome::Done), None)
+    } else {
+        // The engine reports its own work, starting from nothing.
+        progress.work_done.store(0, Ordering::Relaxed);
+        progress.work_total.store(0, Ordering::Relaxed);
+        let rest = FileOp::Copy {
+            sources: fast.rest.iter().map(|(_, path)| path.clone()).collect(),
+            dest: dest.to_path_buf(),
+        };
+        HIDE_PROGRESS.set(true);
+        let done = perform_recorded(&rest, owner, false, Some(Arc::clone(progress)));
+        HIDE_PROGRESS.set(false);
+        done
+    };
+    let undo = crate::win_fast_copy::merged_undo(&fast, dest, engine_undo);
+    (with_failures(result, fast.failed), undo)
+}
+
+/// `result` with the items kept back as too big for the Recycle Bin added to its failures. A
+/// cancel, or a failure of the whole operation, stays what is reported; those items are still
+/// where they were.
+fn with_too_big(
+    result: Result<OpOutcome, ShellError>,
+    too_big: Vec<PathBuf>,
+) -> Result<OpOutcome, ShellError> {
+    use arke_core::failure::FailReason;
+    let big = too_big
+        .into_iter()
+        .map(|path| ItemFailure::new(path, FailReason::TooBigForBin, String::new()))
+        .collect();
+    with_failures(result, big)
+}
+
+/// `result` with `failed` added to its failures. A cancel, or a failure of the whole operation,
+/// stays what is reported.
+fn with_failures(
+    result: Result<OpOutcome, ShellError>,
+    failed: Vec<ItemFailure>,
+) -> Result<OpOutcome, ShellError> {
+    if failed.is_empty() {
+        return result;
+    }
+    match result {
+        Ok(OpOutcome::Done) => Err(ShellError::Items { failed }),
+        Err(ShellError::Items { failed: mut all }) => {
+            all.extend(failed);
+            Err(ShellError::Items { failed: all })
+        }
+        other => other,
+    }
 }
 
 /// How to undo moving `from` to `now`.
@@ -932,23 +1022,27 @@ fn undo_with(
     }
 }
 
-/// Whether `path` is a top-level Recycle Bin item, `X:/$Recycle.Bin/<SID>/$R...`. Neither
-/// the bin folder itself nor anything nested inside an item matches.
+/// Whether `path` is a top-level Recycle Bin item: `X:/$Recycle.Bin/<SID>/$R...` on NTFS, or
+/// `X:/$Recycle.Bin/$R...` on exFAT and FAT drives, whose bin has no folder per user (#330).
+/// Neither the bin folders themselves nor anything nested inside an item matches.
 pub(crate) fn in_recycle_bin(path: &Path) -> bool {
     use std::path::Component;
     let mut parts = path.components();
-    matches!(parts.next(), Some(Component::Prefix(_)))
+    let in_bin = matches!(parts.next(), Some(Component::Prefix(_)))
         && matches!(parts.next(), Some(Component::RootDir))
         && parts
             .next()
-            .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
-        && matches!(parts.next(), Some(Component::Normal(_)))
-        && parts.next().is_some_and(|c| {
-            c.as_os_str()
-                .to_str()
-                .is_some_and(|name| name.starts_with("$R") && name.len() > 2)
-        })
-        && parts.next().is_none()
+            .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"));
+    if !in_bin {
+        return false;
+    }
+    let rest: Vec<&str> = parts.filter_map(|c| c.as_os_str().to_str()).collect();
+    let item = |name: &str| name.starts_with("$R") && name.len() > 2;
+    match rest.as_slice() {
+        [name] => item(name),
+        [sid, name] => sid.starts_with("S-1-") && item(name),
+        _ => false,
+    }
 }
 
 /// Permanently deletes Recycle Bin items (Gho has already asked) with Gho's own walk, not
@@ -2146,6 +2240,9 @@ mod tests {
         assert_eq!(none, None);
     }
 
+    /// #326: a drag handed to Windows after Alt+Tab took the mouse drops only once Windows has
+    /// seen the button down in it (Gho, in the background, can't read the button), and passing
+    /// over Gho doesn't hand it back. An ordinary drag out drops on release and returns home.
     #[test]
     fn only_items_directly_in_the_bin_count() {
         assert!(in_recycle_bin(Path::new(
@@ -2165,6 +2262,16 @@ mod tests {
         assert!(!in_recycle_bin(Path::new("C:/$Recycle.Bin/S-1-5-21-1/$R")));
         assert!(!in_recycle_bin(Path::new("C:/Users/me/$RABC12.txt")));
         assert!(!in_recycle_bin(Path::new("$Recycle.Bin/S-1/$RABC12.txt")));
+        // #330: exFAT and FAT drives keep items right in the bin, with no folder per user.
+        assert!(in_recycle_bin(Path::new(r"E:\$RECYCLE.BIN\$RU1O20G.txt")));
+        assert!(!in_recycle_bin(Path::new(r"E:\$RECYCLE.BIN\$IU1O20G.txt")));
+        assert!(!in_recycle_bin(Path::new(r"E:\$RECYCLE.BIN\desktop.ini")));
+        assert!(!in_recycle_bin(Path::new(
+            r"E:\$RECYCLE.BIN\$RABC\$RDEF.txt"
+        )));
+        assert!(!in_recycle_bin(Path::new(
+            r"E:\$RECYCLE.BIN\$RABC\inner.txt"
+        )));
     }
 
     /// Recycle Bin: lists freshly recycled temp files with name, origin, size and deletion

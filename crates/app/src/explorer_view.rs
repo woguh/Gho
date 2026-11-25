@@ -477,7 +477,12 @@ impl Explorer {
                         .h(theme::h_ctl_sm())
                         .px(theme::s_6())
                         .font_weight(theme::FW_STRONG)
-                        .child(div().size(theme::s_6()).rounded(theme::R_FULL).bg(theme::signal()))
+                        .child(
+                            div()
+                                .size(theme::s_6())
+                                .rounded(theme::R_FULL)
+                                .bg(theme::signal()),
+                        )
                         .child(format!("{count_label} · {size}"))
                         .tooltip_below(format!("{summary} · {size}")),
                 )
@@ -607,7 +612,10 @@ impl Explorer {
         let total = self.view().and_then(|entries| {
             let mut bytes = 0u64;
             let mut matched = 0;
-            for entry in entries.iter().filter(|entry| self.selection.contains(&entry.name)) {
+            for entry in entries
+                .iter()
+                .filter(|entry| self.selection.contains(&entry.name))
+            {
                 let size = if entry.is_dir_like() {
                     match self.folder_size(&entry.name) {
                         super::sizes::FolderSize::Known { bytes, .. } => bytes,
@@ -1219,9 +1227,7 @@ impl Explorer {
                     .flex()
                     .px(theme::s_8())
                     .children(tiles)
-                    .children((0..empty_slots).map(|_| {
-                        div().flex_1().min_w_0().px(theme::s_4())
-                    }))
+                    .children((0..empty_slots).map(|_| div().flex_1().min_w_0().px(theme::s_4())))
                     .into_any_element()
             })
             .collect()
@@ -1322,7 +1328,11 @@ impl Explorer {
         handle: &gpui::UniformListScrollHandle,
     ) -> AnyElement {
         let base = handle.0.borrow().base_handle.clone();
-        let wheel = if self.search_mode { &self.search_wheel_scroll } else { &self.wheel_scroll };
+        let wheel = if self.search_mode {
+            &self.search_wheel_scroll
+        } else {
+            &self.wheel_scroll
+        };
         div()
             .relative()
             .flex()
@@ -2091,6 +2101,7 @@ impl Explorer {
             let action: Option<(_, Listener)> = self.error_action.as_ref().map(|a| {
                 let label = match a {
                     ErrorAction::Retry(_) | ErrorAction::RetryOp(_) => t!("toast.retry"),
+                    ErrorAction::OpenDefault(_) => t!("toast.open_default"),
                     ErrorAction::Login(_) => t!("toast.login"),
                 };
                 let listener: Listener =
@@ -2144,7 +2155,11 @@ impl Explorer {
             .notice_undo
             .as_ref()
             .is_some_and(|(text, id)| text == notice && super::UndoHistory::has(cx, *id));
-        Some((notice.clone(), undo, self.recycled_notice.as_ref() == Some(notice)))
+        Some((
+            notice.clone(),
+            undo,
+            self.recycled_notice.as_ref() == Some(notice),
+        ))
     }
 
     /// A notice that just went away (timed out, closed, replaced by nothing) fades out. Notices are
@@ -2165,13 +2180,21 @@ impl Explorer {
         }
     }
 
-    fn render_toast_stack(&self, window: &Window, cx: &mut Context<Self>) -> [Option<AnyElement>; 2] {
+    fn render_toast_stack(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> [Option<AnyElement>; 2] {
         let centered_exit = self.closing_notice.as_ref().is_some_and(|g| g.value.2);
         let corner = self.render_toasts(cx).or_else(|| {
-            (!centered_exit).then(|| self.render_leaving_notice(window)).flatten()
+            (!centered_exit)
+                .then(|| self.render_leaving_notice(window))
+                .flatten()
         });
         let centered = match &self.notice {
-            Some(notice) if self.ops_running == 0 && self.recycled_notice.as_ref() == Some(notice) => {
+            Some(notice)
+                if self.ops_running == 0 && self.recycled_notice.as_ref() == Some(notice) =>
+            {
                 Some(center_recycle_toast(window, self.notice_toast(notice, cx)))
             }
             _ if centered_exit => self.render_leaving_notice(window),
@@ -2895,6 +2918,7 @@ fn name_cell(
     match rename {
         Some((input, problem)) => div()
             .debug_selector(|| "rename-box".to_owned())
+            .key_context("RenameBox")
             // Presses stay in the box: the row under it would take focus back to the list, which
             // commits the rename, and a double-click would open the file (#69).
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3050,7 +3074,11 @@ pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
 
 pub(crate) fn kind_icon_for_extension(kind: FileKind, extension: &str, size: Pixels) -> AnyElement {
     if let Some(art) = crate::assets::sculpted_file_art(kind, extension) {
-        return img(art).size(size).flex_none().object_fit(ObjectFit::Contain).into_any_element();
+        return img(art)
+            .size(size)
+            .flex_none()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element();
     }
     let layer = |icon: Icon, color: gpui::Rgba| {
         svg()
@@ -3332,6 +3360,8 @@ impl Explorer {
             .on_action(cx.listener(Self::delete_permanently))
             .on_action(cx.listener(Self::undo_file_op))
             .on_action(cx.listener(Self::redo_file_op))
+            .on_action(cx.listener(Self::rename_next))
+            .on_action(cx.listener(Self::rename_prev))
             .on_action(cx.listener(Self::rename_file))
             .on_action(cx.listener(Self::new_folder))
             .map(|d| Self::view_actions(d, cx))

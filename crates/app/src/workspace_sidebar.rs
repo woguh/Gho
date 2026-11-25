@@ -173,7 +173,12 @@ fn this_pc_place(place: &Place) -> bool {
 
 fn ordered_devices<'a>(places: &'a [Place], order: &[PathBuf]) -> Vec<&'a Place> {
     let mut devices: Vec<_> = places.iter().filter(|place| this_pc_place(place)).collect();
-    devices.sort_by_key(|place| order.iter().position(|path| *path == place.path).unwrap_or(usize::MAX));
+    devices.sort_by_key(|place| {
+        order
+            .iter()
+            .position(|path| *path == place.path)
+            .unwrap_or(usize::MAX)
+    });
     devices
 }
 
@@ -297,7 +302,12 @@ pub(super) fn scrolling(
         scroll.clone(),
         false,
     );
-    frame.relative().flex().flex_col().child(list).child(capture)
+    frame
+        .relative()
+        .flex()
+        .flex_col()
+        .child(list)
+        .child(capture)
 }
 
 /// Opacity of a row cut off at the bottom of a scrolling list: base plus this much times the
@@ -904,7 +914,8 @@ impl Workspace {
         }
         items.push(section_label(t!("sidebar.this_pc")).into_any_element());
         items.extend(devices);
-        if cx.try_global::<crate::settings::GlobalSettings>()
+        if cx
+            .try_global::<crate::settings::GlobalSettings>()
             .is_none_or(|global| global.0.read(cx).settings.show_network_sidebar)
         {
             items.extend(self.render_network(&places, current.as_deref(), cx));
@@ -1398,10 +1409,16 @@ impl Workspace {
         let moved = order.remove(from);
         order.insert(to, moved);
         // Keep disconnected devices in the saved list so they can reappear on reconnect.
-        order.extend(prefs.this_pc_order.iter().filter(|path| {
-            !explorer.places.iter().any(|place| &place.path == *path)
-        }).cloned());
-        settings.update(cx, |store, cx| store.update(|prefs| prefs.this_pc_order = order, cx));
+        order.extend(
+            prefs
+                .this_pc_order
+                .iter()
+                .filter(|path| !explorer.places.iter().any(|place| &place.path == *path))
+                .cloned(),
+        );
+        settings.update(cx, |store, cx| {
+            store.update(|prefs| prefs.this_pc_order = order, cx)
+        });
     }
 
     /// An expandable folder; renders subfolders recursively when open.
@@ -1436,9 +1453,18 @@ impl Workspace {
         let menu = self.tree_menu(path, depth, cx);
         let renaming = self.sidebar_rename_box(path);
         let indent = tree_indent() * depth as f32;
-        let draggable = depth == 0 && renaming.is_none() && self.active_view().read(cx).places
-            .iter().any(|place| place.path == path && this_pc_place(place));
-        let drag = DraggedDevice { path: path.to_path_buf(), label: label.clone() };
+        let draggable = depth == 0
+            && renaming.is_none()
+            && self
+                .active_view()
+                .read(cx)
+                .places
+                .iter()
+                .any(|place| place.path == path && this_pc_place(place));
+        let drag = DraggedDevice {
+            path: path.to_path_buf(),
+            label: label.clone(),
+        };
         out.push(
             div()
                 .id(SharedString::from(format!(
@@ -2119,21 +2145,21 @@ impl Workspace {
             })
             .collect();
         let list = div()
-                .id("sidebar-menu")
-                .relative()
-                .occlude()
-                .min_w(crate::theme::scaled_px(200.))
-                .max_h(max_h)
-                .overflow_y_scroll()
-                .track_scroll(&menu.scroll)
-                .py(theme::s_4())
-                .rounded(theme::r_12())
-                .bg(theme::overlay())
-                .shadow(theme::elev_float())
-                .ui_font()
-                .text_size(theme::fs_14())
-                .text_color(theme::text())
-                .children(rows);
+            .id("sidebar-menu")
+            .relative()
+            .occlude()
+            .min_w(crate::theme::scaled_px(200.))
+            .max_h(max_h)
+            .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
+            .py(theme::s_4())
+            .rounded(theme::r_12())
+            .bg(theme::overlay())
+            .shadow(theme::elev_float())
+            .ui_font()
+            .text_size(theme::fs_14())
+            .text_color(theme::text())
+            .children(rows);
         let (list, capture) = menu.wheel.bind(list, menu.scroll.clone(), false);
         Some(
             list.child(capture)
@@ -2704,6 +2730,14 @@ fn on_drive(path: &Path, drive: &Path) -> bool {
 
 /// Windows is removing or dismounting `drive` (from the taskbar or another app): every window moves
 /// its tabs off it.
+pub(crate) fn reload_places_everywhere(cx: &mut App) {
+    for window in cx.windows() {
+        if let Some(workspace) = window.downcast::<Workspace>() {
+            let _ = workspace.update(cx, |ws, _, cx| ws.reload_all_places(cx));
+        }
+    }
+}
+
 pub(crate) fn leave_drive_everywhere(drive: &Path, cx: &mut App) {
     for window in cx.windows() {
         if let Some(workspace) = window.downcast::<Workspace>() {

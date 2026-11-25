@@ -296,6 +296,13 @@ pub(crate) struct Tile {
 // Height is the image area plus two lines of 12 px file name plus padding (52); both lines must
 // fit. Width leaves the name 28 px more than the image, with a floor so short names still fit.
 /// Small icons.
+pub(crate) const TILE_LARGEST: Tile = Tile {
+    w: px(284.),
+    h: px(308.),
+    image: px(256.),
+    icon: px(160.),
+};
+
 pub(crate) const TILE_SMALL: Tile = Tile {
     w: px(84.),
     h: px(100.),
@@ -484,12 +491,8 @@ struct DarkShade {
     selection: f32,
 }
 
-const BLACK_SHADE: DarkShade = DarkShade {
-    selection: 0.11,
-};
-const GRAY_SHADE: DarkShade = DarkShade {
-    selection: 0.13,
-};
+const BLACK_SHADE: DarkShade = DarkShade { selection: 0.11 };
+const GRAY_SHADE: DarkShade = DarkShade { selection: 0.13 };
 
 static IS_DARK: AtomicBool = AtomicBool::new(false);
 /// The dark theme uses the gray shade ([`GRAY`]) instead of the near-black one ([`DARK`]).
@@ -737,10 +740,7 @@ pub(crate) fn set_tint(color: Option<u32>) -> bool {
         Some(rgb) => {
             let color = hex(rgb & 0x00ff_ffff);
             let like = |base: Rgba| pack(tint_like(color, base, PAPER_TINT_CHROMA));
-            [
-                like(LIGHT.surface),
-                like(dark_palette().surface),
-            ]
+            [like(LIGHT.surface), like(dark_palette().surface)]
         }
     };
     let mut changed = false;
@@ -832,7 +832,6 @@ fn ground() -> Rgba {
         hex(value)
     }
 }
-
 
 /// Switches theme to follow the system light/dark mode. Windows must repaint afterwards.
 pub(crate) fn set_dark(dark: bool) {

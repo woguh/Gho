@@ -102,7 +102,9 @@ pub(crate) use ops::{
 };
 #[cfg(test)]
 pub(crate) use ops::{changes_share_list, typing_problem};
-pub(crate) use view::{caption_buttons, error_toast, ghost_button, kind_icon, kind_icon_for_extension, tooltip};
+pub(crate) use view::{
+    caption_buttons, error_toast, ghost_button, kind_icon, kind_icon_for_extension, tooltip,
+};
 
 use crate::bench::{Bench, BenchStep};
 use crate::media::MediaStore;
@@ -275,6 +277,7 @@ const INLINE_FILTER_MAX: usize = 3_000;
 /// Button on the error banner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ErrorAction {
+    OpenDefault(PathBuf),
     /// Try opening this location again.
     Retry(PathBuf),
     /// Log in to the share containing this location, then open it.
@@ -402,6 +405,7 @@ pub(crate) enum ViewMode {
 /// Events handled by the tab strip (`Workspace`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExplorerEvent {
+    ArchivePassword(crate::archive_password::PasswordAsk),
     OpenInNewTab {
         path: PathBuf,
         activate: bool,
@@ -740,6 +744,8 @@ pub(crate) struct Explorer {
     /// instead of the folder shown. Cleared when search mode ends.
     search_in: Option<PathBuf>,
     pub(crate) search_results: Option<SearchResults>,
+    pub(crate) search_sort: Option<arke_core::SearchSort>,
+    search_relevance: Option<Arc<Vec<Arc<arke_core::SearchHit>>>>,
     /// Deleted or moved away since the walk started: the walk doesn't watch for changes, so
     /// hits at or below these are left out of every result until the next fresh walk.
     search_gone: Vec<PathBuf>,
@@ -873,6 +879,7 @@ pub(crate) struct Explorer {
     /// window), so a PDF's pages fit what is shown.
     pane_frame_h: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
     /// The side preview's details, which scroll (with a scrollbar) in a window too short for them.
+    pane_split: std::rc::Rc<std::cell::Cell<preview::PaneSplit>>,
     pane_info_scroll: (gpui::ScrollHandle, crate::scrollbar::ScrollbarDrag),
     /// Full pane width including the preview pane. The top bar and context bar span it, so it
     /// decides which buttons collapse.
@@ -1084,6 +1091,8 @@ impl Explorer {
             search_root: None,
             search_in: None,
             search_results: None,
+            search_sort: None,
+            search_relevance: None,
             search_gone: Vec::new(),
             search_cursor: None,
             search_global: false,
@@ -1101,7 +1110,11 @@ impl Explorer {
             } else {
                 defaults.1
             },
-            icon_size: settings.read(cx).settings.icon_grid_size.unwrap_or_default(),
+            icon_size: settings
+                .read(cx)
+                .settings
+                .icon_grid_size
+                .unwrap_or_default(),
             recenter_grid: false,
             zoom_accum: 0.,
             view_options_open: false,
@@ -1165,6 +1178,7 @@ impl Explorer {
             cols: None,
             header_x: std::cell::Cell::new(None),
             pane_frame_h: std::rc::Rc::default(),
+            pane_split: std::rc::Rc::default(),
             pane_info_scroll: Default::default(),
             bar_width: crate::theme::scaled_px(1000.),
             paper_width: crate::theme::scaled_px(1000.),
@@ -1480,6 +1494,7 @@ impl Explorer {
         };
         self.error = None;
         match action {
+            ErrorAction::OpenDefault(path) => self.open_file(path, cx),
             ErrorAction::Retry(path) => self.retry(path, cx),
             ErrorAction::RetryOp(op) => self.retry_op(*op, cx),
             ErrorAction::Login(path) => {
@@ -1898,7 +1913,11 @@ impl Explorer {
                 cx.notify();
             }
             AppEvent::ExtractProgress(p) => self.handle_extract_progress(p, cx),
-            AppEvent::FolderSize { generation, name, bytes } => {
+            AppEvent::FolderSize {
+                generation,
+                name,
+                bytes,
+            } => {
                 self.handle_folder_size(generation, name, bytes, cx);
             }
             AppEvent::CompressDone { result, name, dest } => {
@@ -2603,6 +2622,8 @@ impl Explorer {
             self.search_root = None;
             self.search_in = None;
             self.search_results = None;
+            self.search_sort = None;
+            self.search_relevance = None;
             self.search_gone.clear();
             self.search_cursor = None;
             // Back to "this folder": the next search starts with subfolders.
@@ -2660,6 +2681,7 @@ impl Explorer {
             return;
         }
         let results = self.without_gone(results);
+        let results = self.arrange_results(results);
         let len = results.hits.len();
         self.search_cursor = match self.search_cursor {
             _ if len == 0 => None,
@@ -2671,6 +2693,56 @@ impl Explorer {
     }
 
     /// `results` without hits that were deleted or moved away (see `search_gone`).
+    /// Fresh results in the order the header chose (they arrive in relevance order). Sorting a
+    /// few thousand hits takes about a millisecond, and only happens once a header was clicked.
+    pub(super) fn arrange_results(&mut self, mut results: SearchResults) -> SearchResults {
+        self.search_relevance = None;
+        if let Some(sort) = self.search_sort {
+            self.search_relevance = Some(Arc::clone(&results.hits));
+            results.hits = Arc::new(arke_core::sort_search_hits(&results.hits, sort));
+        }
+        results
+    }
+
+    /// A search results header was clicked: sort by that column, flip it, or (a third click) go
+    /// back to relevance. The results on screen are reordered without searching again, and the
+    /// cursor stays on its hit.
+    pub(super) fn click_search_header(
+        &mut self,
+        column: arke_core::SearchColumn,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_sort = arke_core::SearchSort::after_click(self.search_sort, column);
+        let Some(results) = self.search_results.as_mut() else {
+            cx.notify();
+            return;
+        };
+        let at = self
+            .search_cursor
+            .and_then(|ix| results.hits.get(ix).cloned());
+        let relevance = self
+            .search_relevance
+            .take()
+            .unwrap_or_else(|| Arc::clone(&results.hits));
+        match self.search_sort {
+            Some(sort) => {
+                results.hits = Arc::new(arke_core::sort_search_hits(&relevance, sort));
+                self.search_relevance = Some(relevance);
+            }
+            None => results.hits = relevance,
+        }
+        if let Some(hit) = at
+            && let Some(ix) = results.hits.iter().position(|h| Arc::ptr_eq(h, &hit))
+        {
+            self.search_cursor = Some(ix);
+            self.search_scroll
+                .scroll_to_item(ix, ScrollStrategy::Nearest);
+        } else {
+            self.search_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn without_gone(&self, mut results: SearchResults) -> SearchResults {
         if self.search_gone.is_empty() {
             return results;
@@ -2706,6 +2778,15 @@ impl Explorer {
         self.search_gone.extend(removed.iter().cloned());
         if let Some(results) = self.search_results.take() {
             let results = self.without_gone(results);
+            if let Some(relevance) = self.search_relevance.take() {
+                self.search_relevance = Some(
+                    self.without_gone(SearchResults {
+                        hits: relevance,
+                        ..results.clone()
+                    })
+                    .hits,
+                );
+            }
             let len = results.hits.len();
             self.search_cursor = self
                 .search_cursor

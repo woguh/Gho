@@ -265,10 +265,10 @@ mod tests {
     #[test]
     fn type_label_decides_between_table_windows_and_fallback() {
         rust_i18n::set_locale("en");
-        assert_eq!(type_label(&file("a.dwg")), "DWG File");
-        set_type_name("dwg", Some("AutoCAD Drawing"));
+        assert_eq!(type_label(&file("a.dwg-label")), "DWG-LABEL File");
+        set_type_name("dwg-label", Some("AutoCAD Drawing"));
         set_type_name("txt", Some("Something Else"));
-        assert_eq!(type_label(&file("a.dwg")), "AutoCAD Drawing");
+        assert_eq!(type_label(&file("a.dwg-label")), "AutoCAD Drawing");
         assert_eq!(type_label(&file("a.txt")), "Text Document", "table first");
         set_type_name("qqq", Some("Qqq.Document.3"));
         assert_eq!(type_label(&file("a.qqq")), "QQQ File", "ProgID rejected");

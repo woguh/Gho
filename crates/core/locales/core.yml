@@ -137,6 +137,8 @@ archive.not_format:
   en: "Not a valid %{format} file: %{error}"
 archive.encrypted:
   en: "Gho can't open password-protected archives yet"
+archive.wrong_password:
+  en: The password is incorrect
 archive.unsupported_method:
   en: "This archive uses a compression method Gho can't read (%{method})"
 archive.system_missing:

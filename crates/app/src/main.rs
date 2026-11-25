@@ -38,6 +38,7 @@
 mod plural;
 
 mod a11y;
+mod archive_password;
 mod assets;
 mod bench;
 mod bench_index;
@@ -70,7 +71,6 @@ mod remote_shell;
 mod resident;
 mod saved_workspaces;
 mod scrollbar;
-mod wheel_scroll;
 mod search_history;
 mod session;
 mod settings;
@@ -88,6 +88,7 @@ mod uninstall;
 mod update;
 mod update_quiet;
 mod whats_new;
+mod wheel_scroll;
 mod win;
 mod win_blur;
 mod win_cloud;
@@ -95,6 +96,7 @@ mod win_devnotify;
 mod win_dragimage;
 mod win_e_hook;
 mod win_eject;
+mod win_fast_copy;
 mod win_fast_recycle;
 mod win_fileops;
 mod win_http;
@@ -624,8 +626,14 @@ fn follow_drive_removals(cx: &mut App) {
     let events = win_devnotify::start();
     cx.spawn(async move |cx| {
         while let Ok(event) = events.recv_async().await {
-            let win_devnotify::DriveEvent::Leaving(drive) = event;
-            cx.update(|cx| workspace::leave_drive_everywhere(&drive, cx));
+            match event {
+                win_devnotify::DriveEvent::Leaving(drive) => {
+                    cx.update(|cx| workspace::leave_drive_everywhere(&drive, cx))
+                }
+                win_devnotify::DriveEvent::Changed => {
+                    cx.update(workspace::reload_places_everywhere)
+                }
+            }
         }
     })
     .detach();
@@ -1575,7 +1583,7 @@ fn open_explorer_window(
     // Resolve the startup path without checking existence, since a folder may be redirected to
     // a location that would block. With no requested path, follow the saved startup setting.
     let first_window = cx.windows().is_empty();
-    let (startup_folder, mut sessions, place, single_window, loaded) = {
+    let (startup_folder, mut sessions, pins, place, single_window, loaded) = {
         let store = settings::SettingsStore::global(cx).read(cx);
         let start = update::start_location(store.settings.start_location);
         let startup_folder = if asked.is_none() && store.loaded {
@@ -1598,6 +1606,12 @@ fn open_explorer_window(
         } else {
             Vec::new()
         };
+        let pins = (store.loaded
+            && first_window
+            && bench.is_none()
+            && start != settings::StartLocation::LastSession)
+            .then(|| store.settings.last_pinned_tabs())
+            .filter(|session| !session.tabs.is_empty());
         // Window position: the first window uses the last one; later windows are centered instead
         // of stacking.
         let place = (first_window && bench.is_none())
@@ -1609,6 +1623,7 @@ fn open_explorer_window(
         (
             startup_folder,
             sessions,
+            pins,
             place,
             store.settings.single_window,
             store.loaded,
@@ -1641,6 +1656,8 @@ fn open_explorer_window(
             // Settings not read yet: the last session may still come back around this window.
             if wait_for_session {
                 workspace.restore_session_when_read();
+            } else if let Some(pinned) = &pins {
+                workspace.restore_session_before(pinned, window, cx);
             }
         });
         if !sessions.is_empty() {
@@ -1666,6 +1683,11 @@ fn open_explorer_window(
         focus: true,
     };
     let handle = open_workspace_window(cx, services, start, bench, started_at, received)?;
+    if !start_default && let Some(pinned) = &pins {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.restore_session_before(pinned, window, cx)
+        });
+    }
     if let Some(asked) = as_tab {
         let _ = handle.update(cx, |workspace, window, cx| {
             workspace.open_external(asked.target, asked.select, window, cx);

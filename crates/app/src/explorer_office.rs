@@ -86,7 +86,7 @@ impl SlidesView {
     /// Drops the thumbnail from the GPU atlas.
     pub(super) fn drop_thumb(self, cx: &mut gpui::App) {
         if let Some(image) = self.thumb {
-            cx.drop_image(image, None);
+            crate::media::drop_image_later(image, cx);
         }
     }
 }
@@ -737,12 +737,9 @@ fn sheet_grid_at(
         )
         .when_some(bars, |d, (bar, hbar)| {
             let (d, vertical) = bar.wheel.bind(d, scroll.clone(), false);
-            let (d, horizontal) = hbar.wheel.bind_axis(
-                d,
-                scroll.clone(),
-                gpui::Axis::Horizontal,
-                false,
-            );
+            let (d, horizontal) =
+                hbar.wheel
+                    .bind_axis(d, scroll.clone(), gpui::Axis::Horizontal, false);
             d.child(vertical)
                 .child(horizontal)
                 .child(crate::scrollbar::scrollbar(scroll.clone(), bar))

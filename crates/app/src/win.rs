@@ -287,9 +287,7 @@ fn start_menu_programs(appdata: &std::path::Path) -> PathBuf {
 
 /// Path of Gho's shortcut in the Startup folder ("Start when I sign in to Windows").
 pub(crate) fn autostart_shortcut(appdata: &std::path::Path) -> PathBuf {
-    start_menu_programs(appdata)
-        .join("Startup")
-        .join("Gho.lnk")
+    start_menu_programs(appdata).join("Startup").join("Gho.lnk")
 }
 
 /// Path of Gho's Start menu shortcut.
@@ -1472,6 +1470,16 @@ impl Shell for WinShell {
         crate::win_pdf::render_page(path, page, max)
     }
 
+    fn pdf_thumbnail(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<arke_core::thumbs::Thumbnail>, ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        crate::thumb_host::pdf_thumbnail(path, max_side)
+            .map_err(|e| ShellError::Host(e.to_string()))
+    }
+
     fn cloud_scan(&self, dir: &Path, items: &[std::sync::Arc<str>]) -> crate::shell::CloudScan {
         crate::win_cloud::scan(dir, items)
     }
@@ -1549,8 +1557,12 @@ fn format_local_time(time: SystemTime) -> Option<String> {
 
 fn local_time(time: SystemTime) -> Option<SYSTEMTIME> {
     let ticks = match time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => EPOCH_DIFF_100NS.checked_add(u64::try_from(duration.as_nanos() / 100).ok()?)?,
-        Err(error) => EPOCH_DIFF_100NS.checked_sub(u64::try_from(error.duration().as_nanos() / 100).ok()?)?,
+        Ok(duration) => {
+            EPOCH_DIFF_100NS.checked_add(u64::try_from(duration.as_nanos() / 100).ok()?)?
+        }
+        Err(error) => {
+            EPOCH_DIFF_100NS.checked_sub(u64::try_from(error.duration().as_nanos() / 100).ok()?)?
+        }
     };
     let ft = FILETIME {
         dwLowDateTime: ticks as u32,
@@ -1773,7 +1785,10 @@ mod tests {
         let t = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let s = WinShell.format_time(t);
         let date = WinShell.format_time_short(t);
-        assert!(date.starts_with("11/1") && date.ends_with("/2023"), "{date}");
+        assert!(
+            date.starts_with("11/1") && date.ends_with("/2023"),
+            "{date}"
+        );
         assert_eq!(date.len(), 10);
         assert!(s.starts_with(&date), "{s}");
         assert!(s.ends_with("am") || s.ends_with("pm"), "{s}");

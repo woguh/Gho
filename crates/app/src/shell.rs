@@ -200,6 +200,7 @@ impl ItemFailure {
             FailReason::AccessDenied => t!("fail.access_denied", name = name),
             FailReason::ReadOnly => t!("fail.read_only", name = name),
             FailReason::PathTooLong => t!("fail.too_long", name = name),
+            FailReason::TooBigForBin => t!("fail.too_big_for_bin", name = name),
             FailReason::NoRecycleBin => t!("fail.no_recycle_bin", name = name),
             FailReason::BadName => t!("fail.bad_name", name = name),
             FailReason::BadNameInside => t!("fail.bad_name_inside", name = name),
@@ -1187,6 +1188,17 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// per-item read (local placeholders, see `Entry::wants_sync_check`). Reads attributes and
     /// placeholder info only: nothing is downloaded and the sync client isn't woken. Background
     /// thread.
+    fn pdf_thumbnail(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<arke_core::thumbs::Thumbnail>, ShellError> {
+        Ok(self
+            .render_pdf(path, 0, (max_side, max_side))
+            .ok()
+            .map(|r| r.image))
+    }
+
     fn cloud_scan(&self, dir: &Path, items: &[Arc<str>]) -> CloudScan {
         let _ = (dir, items);
         CloudScan::default()

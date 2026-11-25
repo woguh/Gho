@@ -1060,6 +1060,10 @@ preview.encoding_legacy:
   en: System default (ANSI)
 preview.archive_summary:
   en: "%{files}, %{dirs} · %{size} unpacked"
+preview.gzip_name:
+  en: Contains
+preview.gzip_size:
+  en: Original size
 preview.archive_partial:
   en: " (first part only)"
 preview.more_unknown:
@@ -2451,3 +2455,21 @@ tabs.drop_new_window:
   en: Release to open in a new window
 tabs.drop_into_window:
   en: Release to move to this window
+
+settings.fast_copy:
+  en: Fast copy on local SSDs
+
+archive_password.title:
+  en: Enter password
+archive_password.intro:
+  en: "“%{name}” is password-protected."
+archive_password.ok:
+  en: Extract
+archive_password.wrong:
+  en: The password is incorrect. Try again.
+
+fail.too_big_for_bin:
+  en: "“%{name}” is too big for the Recycle Bin"
+
+toast.open_default:
+  en: Open with default app

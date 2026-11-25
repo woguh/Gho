@@ -592,7 +592,7 @@ impl Explorer {
                     Some(ix) => Some(ix.min(len - 1)),
                     None => Some(0),
                 };
-                this.search_results = Some(results);
+                this.search_results = Some(this.arrange_results(results));
                 cx.notify();
             });
         }));

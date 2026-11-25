@@ -54,6 +54,7 @@ use crate::win_menu_parts::MenuHandler;
 /// Starts gho.exe as a menu host only: no window, no tray, no settings.
 pub(crate) const HOST_ARG: &str = "--shell-host";
 /// A menu read longer than this counts as hung (a cold "Send to" takes about 0.7 s).
+const SPARE_ARG: &str = "--spare";
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 /// A retired host exits after its windows have been closed this long; some extensions
 /// keep working after the command returns.
@@ -131,6 +132,12 @@ struct HostReply {
 
 /// Entry point of `gho.exe --shell-host`. Serves requests from stdin until Gho closes it.
 pub(crate) fn run() {
+    if std::env::args_os()
+        .nth(2)
+        .is_some_and(|arg| arg == SPARE_ARG)
+    {
+        spare::begin();
+    }
     serve(
         BufReader::new(std::io::stdin()),
         std::io::stdout(),
@@ -152,6 +159,7 @@ where
     start_reader(input, tx, send_reply.clone());
     if warm {
         warm_up();
+        spare::give_memory_back();
     }
     let mut invoked = false;
     while let Ok(first) = rx.recv() {
@@ -272,6 +280,7 @@ fn start_reader<R: BufRead + Send + 'static>(
         .spawn(move || {
             for line in input.lines() {
                 let Ok(line) = line else { break };
+                spare::take_over();
                 let Ok(request) = serde_json::from_str::<HostRequest>(&line) else {
                     continue;
                 };
@@ -385,9 +394,126 @@ struct Host {
     reads: u32,
 }
 
+/// A spare host, one waiting to take over, until it is asked anything: it warms up at low
+/// priority (EcoQoS, low memory priority), then gives its memory back to Windows and stays under
+/// [`CAP`] until it takes over. Unlike Gho itself (`resident.rs`), a spare may never be used, and
+/// its next read pays only a few ms for it.
+mod spare {
+    use std::time::Duration;
+
+    use parking_lot::Mutex;
+    use windows::Win32::System::Memory::{
+        GetProcessWorkingSetSizeEx, QUOTA_LIMITS_HARDWS_MAX_DISABLE,
+        QUOTA_LIMITS_HARDWS_MAX_ENABLE, QUOTA_LIMITS_HARDWS_MIN_DISABLE,
+        SetProcessWorkingSetSizeEx,
+    };
+    use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    enum State {
+        Serving,
+        /// Asked nothing yet; with the working set limits it had before [`CAP`], once capped.
+        Idle {
+            before_cap: Option<(usize, usize)>,
+        },
+    }
+
+    /// Locked across each change, so a cap never lands after the host has taken over.
+    static STATE: Mutex<State> = Mutex::new(State::Serving);
+    /// Most memory an idle spare keeps. Measured: nothing touched it anymore once capped.
+    const CAP: usize = 1 << 20;
+    /// When memory is handed back, after warming up: right away, and again once the extensions it
+    /// loaded are done setting themselves up on threads of their own (about 2.8 MB came back within
+    /// 40 s of the first). The cap goes on with the second.
+    const AFTER: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(57)];
+
+    pub(super) fn begin() {
+        *STATE.lock() = State::Idle { before_cap: None };
+        crate::resident::set_background_priority(true);
+    }
+
+    /// A request came in: normal priority and memory again.
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "held across the change, so a cap never lands after the host has taken over"
+    )]
+    pub(super) fn take_over() {
+        let mut state = STATE.lock();
+        let State::Idle { before_cap } = *state else {
+            return;
+        };
+        *state = State::Serving;
+        if let Some((min, max)) = before_cap {
+            // SAFETY: GetCurrentProcess is a pseudo handle that needs no closing.
+            let lifted = unsafe {
+                SetProcessWorkingSetSizeEx(
+                    GetCurrentProcess(),
+                    min,
+                    max,
+                    QUOTA_LIMITS_HARDWS_MAX_DISABLE | QUOTA_LIMITS_HARDWS_MIN_DISABLE,
+                )
+            };
+            if let Err(e) = lifted {
+                log::warn!("spare menu host: memory limit not lifted: {e}");
+            }
+        }
+        crate::resident::set_background_priority(false);
+    }
+
+    /// Hands memory back on a thread of its own, per [`AFTER`], while still idle.
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "held across the change, so a cap never lands after the host has taken over"
+    )]
+    pub(super) fn give_memory_back() {
+        if !matches!(*STATE.lock(), State::Idle { .. }) {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("shell-host-trim".into())
+            .spawn(|| {
+                for (step, wait) in AFTER.into_iter().enumerate() {
+                    std::thread::sleep(wait);
+                    let mut state = STATE.lock();
+                    let State::Idle { before_cap } = &mut *state else {
+                        return;
+                    };
+                    // SAFETY: returns a pseudo handle that needs no closing.
+                    let process = unsafe { GetCurrentProcess() };
+                    if step + 1 == AFTER.len() {
+                        *before_cap = cap(process);
+                    }
+                    // SAFETY: the pseudo handle above.
+                    let _ = unsafe { K32EmptyWorkingSet(process) };
+                }
+            });
+    }
+
+    /// Puts a hard limit of [`CAP`] on the working set; the limits it had before.
+    fn cap(process: windows::Win32::Foundation::HANDLE) -> Option<(usize, usize)> {
+        let (mut min, mut max, mut flags) = (0usize, 0usize, 0u32);
+        // SAFETY: a pseudo handle that needs no closing; valid out pointers.
+        unsafe {
+            GetProcessWorkingSetSizeEx(process, &raw mut min, &raw mut max, &raw mut flags)
+                .ok()
+                .ok()?;
+            SetProcessWorkingSetSizeEx(
+                process,
+                min.min(CAP / 2),
+                CAP,
+                QUOTA_LIMITS_HARDWS_MAX_ENABLE | QUOTA_LIMITS_HARDWS_MIN_DISABLE,
+            )
+            .ok()?;
+        }
+        Some((min, max))
+    }
+}
+
 /// The current standby host.
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 /// A replacement warming up, once the current host has read [`RECYCLE_AFTER`] menus.
+static SPARE_STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const SPARE_AFTER: Duration = Duration::from_secs(3);
 static NEXT: Mutex<Option<Host>> = Mutex::new(None);
 /// The host last replaced, kept [`RETIRED_LINGER`] for menus it still holds.
 static RETIRED: Mutex<Option<Host>> = Mutex::new(None);
@@ -436,7 +562,7 @@ enum SpawnError {
     Thread(#[source] std::io::Error),
 }
 
-fn spawn_host() -> Result<Host, SpawnError> {
+fn spawn_host(spare: bool) -> Result<Host, SpawnError> {
     // GHO_TEST_HOST_BLOCKED simulates a machine that blocks child processes.
     if std::env::var_os("GHO_TEST_HOST_BLOCKED").is_some() {
         return Err(SpawnError::TestBlocked);
@@ -444,6 +570,7 @@ fn spawn_host() -> Result<Host, SpawnError> {
     let exe = std::env::current_exe().map_err(SpawnError::Exe)?;
     let mut child = Command::new(exe)
         .arg(HOST_ARG)
+        .args(spare.then_some(SPARE_ARG))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -530,14 +657,29 @@ fn recycle_if_due() {
     }
 }
 
-/// Starts the replacement host in the background; it warms itself up.
-fn start_replacement() {
-    let _ = std::thread::Builder::new()
-        .name("shell-host-next".into())
-        .spawn(|| match spawn_host() {
-            Ok(host) => *NEXT.lock() = Some(host),
-            Err(e) => log::warn!("replacement menu host failed to start: {e}"),
+/// Starts a spare in the background, [`SPARE_AFTER`] from now, unless one is there or on its way.
+fn ensure_spare() {
+    if NEXT.lock().is_some() || SPARE_STARTING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let started = std::thread::Builder::new()
+        .name("shell-host-spare".into())
+        .spawn(|| {
+            std::thread::sleep(SPARE_AFTER);
+            match spawn_host(true) {
+                Ok(host) => {
+                    let mut next = NEXT.lock();
+                    if next.is_none() {
+                        *next = Some(host);
+                    }
+                }
+                Err(e) => log::warn!("spare menu host failed to start: {e}"),
+            }
+            SPARE_STARTING.store(false, Ordering::Release);
         });
+    if started.is_err() {
+        SPARE_STARTING.store(false, Ordering::Release);
+    }
 }
 
 /// Keeps `host` a while for the menus it still holds, then closes it (dropping it closes its
@@ -574,7 +716,7 @@ fn with_host<T>(f: impl FnOnce(&mut Host) -> Result<T, ShellError>) -> Result<T,
         {
             return Err(ShellError::HostBlocked);
         }
-        match spawn_host() {
+        match spawn_host(false) {
             Ok(host) => {
                 *SPAWN_FAILED.lock() = None;
                 *slot = Some(host);
@@ -640,11 +782,9 @@ fn query_host(paths: &[PathBuf], background: bool) -> Result<ShellMenu, ShellErr
             background,
         })?;
         h.reads += 1;
-        if h.reads == recycle_after() {
-            start_replacement();
-        }
         Ok((h.generation, wait))
     })?;
+    ensure_spare();
     match wait.recv_timeout(QUERY_TIMEOUT) {
         Ok(Ok(Reply::Menu(mut menu))) => {
             menu.session = (generation << 32) | (menu.session & 0xFFFF_FFFF);
@@ -779,6 +919,7 @@ pub(crate) fn invoke(
         owner,
     })?;
     prewarm();
+    ensure_spare();
     let result = match wait.recv() {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(e),
