@@ -99,8 +99,14 @@ const LONG_QUERY: &str = "quarterly budget review summary for the acme corporati
      with every attachment, draft and note from this year, and then some more words";
 
 #[gpui::test]
-fn the_search_box_sits_centered_in_the_title_row(cx: &mut TestAppContext) {
+fn the_search_box_sits_centered_with_sidebar_tabs(cx: &mut TestAppContext) {
     let (_ws, _view, cx) = open_deep(cx, 1600.);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|st| st.tab_layout = crate::settings::TabLayout::Vertical, cx);
+        });
+    });
+    settle(cx);
     let title = bounds(cx, "title-row");
     let search = bounds(cx, "filter-box");
     assert!(
@@ -313,6 +319,12 @@ fn a_narrow_search_box_shows_the_short_placeholder(cx: &mut TestAppContext) {
         })
     };
     let (_ws, view, cx) = open_deep(cx, 1600.);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|st| st.tab_layout = crate::settings::TabLayout::Vertical, cx);
+        });
+    });
+    settle(cx);
     let wide = placeholder(cx, &view);
     assert!(wide.contains("reports"), "{wide}");
     cx.simulate_resize(size(px(800.), px(650.)));
@@ -422,10 +434,9 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
     assert_eq!(menus(cx), 1, "⋯ opens the selection's menu");
 }
 
-/// Tabs on top, as in VS Code: the title row (search, window buttons) stays on top, as with tabs
-/// in the sidebar; the tab strip goes under it, over the panes.
+/// Top tabs and search share a row, with the path immediately underneath.
 #[gpui::test]
-fn horizontal_tabs_go_under_the_title_row(cx: &mut TestAppContext) {
+fn horizontal_tabs_share_the_title_row_with_search(cx: &mut TestAppContext) {
     let (ws, _view, cx) = open_deep(cx, 1000.);
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
@@ -439,17 +450,15 @@ fn horizontal_tabs_go_under_the_title_row(cx: &mut TestAppContext) {
     let title = bounds(cx, "title-row");
     let strip = bounds(cx, "tab-strip");
     let search = bounds(cx, "filter-box");
-    assert_eq!(title.top(), px(0.), "the title row is on top");
-    assert!(strip.top() >= title.bottom() - px(0.5), "the tabs under it");
-    assert!(
-        strip.left() >= title.left() - px(0.5),
-        "over the panes, not the sidebar"
-    );
-    assert!(search.right() <= title.right());
-    assert!(
-        cx.debug_bounds("caption-lead").is_some(),
-        "the title row has the window buttons"
-    );
+    let path = bounds(cx, "pane-row");
+    assert_eq!(title.top(), px(0.));
+    assert!(near(strip.top(), title.top(), 1.));
+    assert!(near(strip.bottom(), title.bottom(), 1.));
+    assert!(strip.left() >= title.left() - px(1.));
+    assert!(strip.right() <= search.left() + px(1.));
+    assert!(search.center().y > title.center().y);
+    assert!(search.right() <= bounds(cx, "caption-lead").left() + px(1.));
+    assert!(path.top() >= title.bottom() && path.top() < title.bottom() + theme::s_16());
 
     // More tabs than fit: the strip scrolls, and the active tab is scrolled into view.
     let paths: Vec<String> = (0..14).map(|i| format!(r"C:\tabs\tab{i}")).collect();

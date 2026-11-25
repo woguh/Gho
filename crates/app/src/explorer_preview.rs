@@ -47,7 +47,7 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use super::{AppEvent, Explorer, kind_icon, spawn_thread};
+use super::{AppEvent, Explorer, kind_icon, kind_icon_for_extension, spawn_thread};
 use office::{SlidesView, WorkbookView, load_office};
 
 #[path = "explorer_office.rs"]
@@ -1120,7 +1120,7 @@ impl Explorer {
                     .child(
                         div()
                             .flex_none()
-                            .child(kind_icon(file_kind(&preview.entry), theme::icon_lg())),
+                            .child(kind_icon_for_extension(file_kind(&preview.entry), preview.entry.extension(), theme::icon_lg())),
                     )
                     .child(
                         div()
@@ -1578,7 +1578,7 @@ impl Explorer {
                     .gap(theme::s_8())
                     .rounded(theme::r_8())
                     .when(entry.is_hidden(), |d| d.text_color(theme::text_subtle()))
-                    .child(kind_icon(file_kind(entry), theme::icon() * scale))
+                    .child(kind_icon_for_extension(file_kind(entry), entry.extension(), theme::icon() * scale))
                     .child(
                         div()
                             .flex_1()
@@ -2444,7 +2444,7 @@ impl Explorer {
             .gap(theme::s_12())
             .pl(theme::s_16())
             .pr(theme::s_8())
-            .child(kind_icon(file_kind(&preview.entry), theme::icon_lg()))
+            .child(kind_icon_for_extension(file_kind(&preview.entry), preview.entry.extension(), theme::icon_lg()))
             .child(
                 div()
                     .flex_1()
@@ -3519,7 +3519,7 @@ impl Explorer {
                     detail = format!("{detail} · {}", format_size(preview.entry.size));
                 }
                 return look_empty(
-                    kind_icon(kind, theme::icon_hero()),
+                    kind_icon_for_extension(kind, preview.entry.extension(), theme::icon_hero()),
                     Some(detail.into()),
                     open(),
                 );
@@ -3537,7 +3537,7 @@ impl Explorer {
             }
             PreviewBody::Unreadable(reason) => {
                 return look_empty(
-                    kind_icon(kind, theme::icon_hero()),
+                    kind_icon_for_extension(kind, preview.entry.extension(), theme::icon_hero()),
                     Some(reason.clone()),
                     open(),
                 );

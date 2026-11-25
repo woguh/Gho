@@ -1,12 +1,8 @@
 //! The title row above the panes, and the first row of each pane.
 //!
-//! Title row: with tabs on top, back, forward and refresh on the left (with tabs on the side they
-//! sit in the sidebar's header, which lines up with this row); the search box in the middle; the
-//! progress ring and the window buttons on the right. It belongs to the window, not to a pane:
-//! the active pane draws it with its own search box, so each pane keeps its own query, switching
-//! panes swaps the query shown, and splitting the tab doesn't move anything.
-//! - The search box rests at about [`SEARCH_SHARE`] of the row, centered on it. Long text grows it
-//!   sideways into the row's empty space, never over the buttons.
+//! Title row: top tabs share the row with search to their right. With tabs in the sidebar,
+//! search sits in the middle. The active pane supplies its own query and the window controls
+//! sit at the far right. Search can expand into spare space while typing.
 //! - While it has focus, the pane it searches is outlined.
 //! - Every empty part of the row (between controls, above and below them) drags the window; a
 //!   double click there maximizes it.
@@ -150,11 +146,21 @@ impl Explorer {
         state: SearchBox,
         content: Pixels,
         title: &TitleLayout,
+        tabs_on_top: bool,
         window: &Window,
     ) -> Pixels {
         let row = title.row.get().size.width;
-        let rest = (row * SEARCH_SHARE).clamp(search_rest_min(), search_rest_max());
-        let target = layout::search_width(title.middle.get().size.width, state, rest, content);
+        let room = title.middle.get().size.width;
+        let (room, rest) = if tabs_on_top {
+            // Reserve part of the row for tabs even when a long search query expands.
+            (
+                room * 0.58,
+                (row * 0.33).clamp(theme::scaled_px(220.), theme::scaled_px(360.)),
+            )
+        } else {
+            (room, (row * SEARCH_SHARE).clamp(search_rest_min(), search_rest_max()))
+        };
+        let target = layout::search_width(room, state, rest, content);
         let now = Instant::now();
         if let Some((last, drawn)) = self.top_row.last
             && last != state
@@ -216,17 +222,18 @@ impl Explorer {
         self.top_row.placeholder_for = Some(key);
     }
 
-    /// The window's title row, drawn by the active pane (see the module docs). With tabs on top
-    /// it is the same; the tab strip goes under it.
+    /// Draws the active pane's search box in the shared window title row.
     pub(crate) fn render_title_row(
         &mut self,
         title: &TitleLayout,
+        tabs: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = self.search_box_state(window, cx);
         let content = self.search_content_width(window, cx);
-        let width = self.search_box_width(state, content, title, window);
+        let tabs_on_top = tabs.is_some();
+        let width = self.search_box_width(state, content, title, tabs_on_top, window);
         self.sync_search_placeholder(width, window, cx);
         // Centered on the row, kept between the buttons on either side.
         let row = title.row.get();
@@ -247,19 +254,29 @@ impl Explorer {
                 .h_full()
                 .items_center()
                 .child(measure(&title.middle))
-                .child(match lead {
-                    Some(lead) => Self::title_drag("search-lead", cx).w(lead),
-                    None => Self::title_drag("search-lead", cx).flex_1(),
+                .children(tabs)
+                .when(!tabs_on_top, |d| {
+                    d.child(match lead {
+                        Some(lead) => Self::title_drag("search-lead", cx).w(lead),
+                        None => Self::title_drag("search-lead", cx).flex_1(),
+                    })
                 })
-                .child(self.render_search(state, width, window, cx))
-                .child(Self::title_drag("search-trail", cx).flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .when(tabs_on_top, |d| d.relative().top(theme::s_2()))
+                        .child(self.render_search(state, width, window, cx)),
+                )
+                .when(!tabs_on_top, |d| {
+                    d.child(Self::title_drag("search-trail", cx).flex_1())
+                })
                 .into_any_element(),
         );
         controls.extend(
             self.render_op_center(window, cx)
                 .map(IntoElement::into_any_element),
         );
-        // Keep the title bar drag bands clear of the full-height caption buttons.
+        // Keep the title bar drag bands clear of the caption buttons.
         let caption_w = theme::h_ctl() * 3.;
         let mut bar = div()
             .id("title-row")
@@ -299,6 +316,13 @@ impl Explorer {
             .key_context("Explorer")
             .map(|d| Self::root_actions(d, cx))
             .flex_none()
+            .when(state == SearchBox::Typing, |d| {
+                d.on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if event.button == MouseButton::Left {
+                        this.cancel_path_edit(window, cx);
+                    }
+                }))
+            })
             .child(self.render_filter_box(state, width, window, cx))
             .into_any_element()
     }

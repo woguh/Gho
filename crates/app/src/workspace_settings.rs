@@ -101,6 +101,7 @@ pub(super) struct SettingsPage {
     browsing_fonts: bool,
     /// Selected category index.
     pub(super) category: usize,
+    show_advanced: bool,
     /// Settings import path input; the last export/import result is in `backup`.
     import_input: Entity<TextInput>,
     _import_input: Subscription,
@@ -130,6 +131,8 @@ pub(super) struct SettingsPage {
     /// "Remove Gho from this PC" confirmation, when open.
     pub(super) uninstall: Option<super::uninstall_page::UninstallAsk>,
 }
+
+const BASIC_SETTINGS_SECTIONS: usize = 4;
 
 impl SettingsPage {
     pub(super) fn scroll_to_category(&mut self, category: usize) {
@@ -470,6 +473,7 @@ impl Workspace {
             // Keep the common controls visible when Settings opens.
             expanded: HashSet::new(),
             category: 0,
+            show_advanced: false,
             import_input,
             _import_input: import_sub,
             app_input,
@@ -643,18 +647,19 @@ impl Workspace {
         let titles = [
             t!("settings.appearance"),
             t!("settings.files"),
-            t!("settings.sorting"),
             t!("settings.startup"),
+            t!("settings.about"),
+            t!("settings.sorting"),
             t!("settings.search"),
             t!("settings.context_menu"),
             t!("settings.shortcuts"),
-            t!("settings.about"),
         ];
         let ix = titles
             .iter()
             .position(|t| t == title)
             .expect("no such settings category");
         if let Some(page) = &mut self.settings_panel {
+            page.show_advanced = true;
             page.scroll_to_category(ix);
         }
         cx.notify();
@@ -997,10 +1002,72 @@ impl Workspace {
             .as_ref()
             .filter(|p| self.shows(&p.owner))?;
         let s = SettingsStore::global(cx).read(cx).settings.clone();
-        let top_bar = Self::render_settings_top_bar(window, cx);
+        let top_bar = self.render_settings_top_bar(window, cx);
         let compact = self.last_viewport_width < nav_compact_below();
         let categories = Self::settings_sections(&s, page, window, cx);
         let selected = page.category.min(categories.len().saturating_sub(1));
+        let advanced = page.show_advanced;
+        let advanced_label = if advanced {
+            t!("settings.advanced_hide")
+        } else {
+            t!("settings.advanced")
+        };
+        let category_buttons = categories
+            .iter()
+            .enumerate()
+            .map(|(ix, (title, icon, _))| {
+                let on = ix == selected;
+                div()
+                    .id(("settings-category", ix))
+                    .debug_selector(move || format!("settings-category:{ix}"))
+                    .flex_none()
+                    .a11y_lazy(gpui::Role::Tab, || title.to_string())
+                    .aria_selected(on)
+                    .relative()
+                    .h(theme::h_row())
+                    .px(theme::s_12())
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_12())
+                    .rounded(theme::r_8())
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(theme::selection()))
+                    .when(!on, |d| {
+                        d.text_color(theme::text_muted())
+                            .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                    })
+                    .when(compact, |d| d.tooltip(super::tooltip(title.to_string())))
+                    .child(
+                        svg()
+                            .path(icon.path())
+                            .flex_none()
+                            .size(theme::icon())
+                            .text_color(if on {
+                                theme::text()
+                            } else {
+                                theme::text_subtle()
+                            }),
+                    )
+                    .when(!compact, |d| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(theme::fs_14())
+                                .font_weight(theme::FW_STRONG)
+                                .child(title.to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings_panel {
+                            page.scroll_to_category(ix);
+                        }
+                        cx.notify();
+                    }))
+            })
+            .collect::<Vec<_>>();
         let nav = div()
             .id("settings-nav")
             .a11y(gpui::Role::TabList, t!("settings.title"))
@@ -1011,61 +1078,66 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(theme::s_2())
-            .children(
-                categories
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, (title, icon, _))| {
-                        let on = ix == selected;
-                        div()
-                            .id(("settings-category", ix))
-                            .a11y_lazy(gpui::Role::Tab, || title.to_string())
-                            .aria_selected(on)
-                            .relative()
-                            .h(theme::h_row())
-                            .px(theme::s_12())
-                            .flex()
-                            .items_center()
-                            .gap(theme::s_12())
-                            .rounded(theme::r_8())
-                            .cursor_pointer()
-                            .when(on, |d| d.bg(theme::selection()))
-                            .when(!on, |d| {
-                                d.text_color(theme::text_muted())
-                                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
-                            })
-                            .when(compact, |d| d.tooltip(super::tooltip(title.to_string())))
-                            .child(
-                                svg()
-                                    .path(icon.path())
-                                    .flex_none()
-                                    .size(theme::icon())
-                                    .text_color(if on {
-                                        theme::text()
-                                    } else {
-                                        theme::text_subtle()
-                                    }),
-                            )
-                            .when(!compact, |d| {
-                                d.child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(theme::fs_14())
-                                        .font_weight(theme::FW_STRONG)
-                                        .child(title.to_string()),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(page) = &mut this.settings_panel {
-                                    page.scroll_to_category(ix);
-                                }
-                                cx.notify();
-                            }))
+            .child(
+                div()
+                    .id("settings-categories")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s_2())
+                    .children(category_buttons),
+            )
+            .child(
+                div()
+                    .id("settings-advanced")
+                    .debug_selector(|| "settings-advanced".to_owned())
+                    .a11y_button(advanced_label.clone())
+                    .aria_toggled(crate::a11y::toggled(advanced))
+                    .h(theme::h_row())
+                    .flex_none()
+                    .px(theme::s_12())
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_8())
+                    .rounded(theme::r_8())
+                    .cursor_pointer()
+                    .text_color(theme::text_muted())
+                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                    .tooltip(super::tooltip(advanced_label.to_string()))
+                    .child(
+                        svg()
+                            .path(Icon::Settings.path())
+                            .size(theme::icon())
+                            .flex_none(),
+                    )
+                    .when(!compact, |d| d.child(
+                        div().flex_1().min_w_0().truncate().child(advanced_label.into_owned()),
+                    ))
+                    .when(!compact, |d| {
+                        d.child(
+                            svg()
+                                .path(Icon::ChevronRight.path())
+                                .size(theme::icon_sm())
+                                .flex_none()
+                                .when(advanced, |d| {
+                                    d.with_transformation(gpui::Transformation::rotate(
+                                        gpui::radians(90_f32.to_radians()),
+                                    ))
+                                }),
+                        )
                     })
-                    .collect::<Vec<_>>(),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.settings_panel {
+                            page.show_advanced = !page.show_advanced;
+                            if !page.show_advanced && page.category >= BASIC_SETTINGS_SECTIONS {
+                                page.scroll_to_category(0);
+                            }
+                            cx.notify();
+                        }
+                    })),
             );
         let last = categories.len().saturating_sub(1);
         let scroll = page.scroll.clone();
@@ -1149,7 +1221,6 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .child(top_bar)
-                .children(self.tab_strip_under_bar(window, cx))
                 .child(
                     // Same paper surface as the file list.
                     div()
@@ -1184,6 +1255,7 @@ impl Workspace {
 
     /// Settings top bar: title, drag area, caption buttons.
     fn render_settings_top_bar(
+        &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1212,7 +1284,9 @@ impl Workspace {
                             .child(t!("settings.title").into_owned()),
                     ),
             )
-            .child(super::drag_area("settings-drag", cx).flex_1().h_full())
+            .child(self.tab_strip_in_title(cx).unwrap_or_else(|| {
+                super::drag_area("settings-drag", cx).flex_1().h_full().into_any_element()
+            }))
             .child(crate::explorer::caption_buttons(window))
     }
 
@@ -1598,7 +1672,7 @@ impl Workspace {
             ),
             folder_views_card(s, cx),
         ];
-        let mut startup = vec![
+        let startup = vec![
             card(
                 Icon::WindowStart,
                 t!("settings.start_menu"),
@@ -1687,11 +1761,7 @@ impl Workspace {
                 }),
             ),
         ];
-        // The installer made its own Start menu shortcut; Gho's would only duplicate it.
-        if crate::update::installed_by_setup() {
-            startup.remove(0);
-        }
-        let search = search_page(s, cx);
+
         let update = super::update_page::update_card(s, page.expanded.contains("update"), cx);
         let report = super::report_page::report_card(
             page.expanded.contains("report"),
@@ -1749,52 +1819,72 @@ impl Workspace {
             ),
             super::uninstall_page::uninstall_card(cx),
         ];
-        // Theme and colors first; the last six are layout.
-        let layout = appearance.split_off(appearance.len() - 6);
-        let appearance = vec![
-            group(Some(t!("settings.group_colors")), appearance),
-            group(Some(t!("settings.group_layout")), layout),
-        ];
+        let mut appearance = regroup(
+            appearance,
+            &[
+                (None, &[0, 6, 3, 1, 2, 7, 8]),
+                (Some(t!("settings.group_colors")), &[4, 5]),
+                (Some(t!("settings.group_layout")), &[9]),
+            ],
+        );
         let mut files = regroup(
             files,
             &[
-                (Some(t!("settings.group_show")), &[0, 2, 1, 5, 6, 7, 8]),
-                (
-                    Some(t!("settings.group_behavior")),
-                    &[4, 3, 11, 12, 13, 14, 15],
-                ),
-                (Some(t!("settings.group_confirm")), &[9, 10]),
+                (None, &[0, 5, 6, 12, 9]),
+                (Some(t!("settings.group_show")), &[2, 1, 7, 8]),
+                (Some(t!("settings.group_behavior")), &[4, 3, 11, 13, 14, 15]),
+                (Some(t!("settings.group_confirm")), &[10]),
             ],
         );
-        files.push(group(Some(t!("settings.group_file_ops")), file_ops_rows(s)));
-        let sorting = regroup(
-            sorting,
-            &[
-                (Some(t!("settings.group_new_tabs")), &[4, 5, 6, 9]),
-                (Some(t!("settings.group_folder_views")), &[10]),
-                (Some(t!("settings.group_details")), &[0, 1, 2, 3, 7, 8]),
-            ],
-        );
-        let startup = regroup(startup, &[(None, &[3, 4, 5, 6, 7, 0, 1, 2])]);
-        let about = vec![about_header(), group(None, about)];
-        vec![
+        let mut startup = startup.into_iter();
+        let start_menu = startup.next();
+        let mut startup = regroup(startup.collect(), &[(None, &[2, 6]), (None, &[3, 4, 5, 0, 1])]);
+        let mut about = regroup(about, &[(None, &[1, 2]), (None, &[0, 3, 4, 5, 6])]);
+        if page.show_advanced {
+            files.push(group(Some(t!("settings.group_file_ops")), file_ops_rows(s)));
+            // The installer already creates its own Start menu shortcut.
+            if !crate::update::installed_by_setup() {
+                startup.extend(start_menu.map(|card| group(None, vec![card])));
+            }
+        } else {
+            appearance.truncate(1);
+            files.truncate(1);
+            startup.truncate(1);
+            about.truncate(1);
+        }
+        about.insert(0, about_header());
+        let mut sections = vec![
             (t!("settings.appearance"), Icon::Theme, appearance),
             (t!("settings.files"), Icon::FileExt, files),
-            (t!("settings.sorting"), Icon::Sort, sorting),
             (t!("settings.startup"), Icon::Power, startup),
-            (t!("settings.search"), Icon::Search, search),
-            (
-                t!("settings.context_menu"),
-                Icon::Menu,
-                super::menuprefs::menu_section(s, &page.app_input, window, cx),
-            ),
-            (
-                t!("settings.shortcuts"),
-                Icon::Bolt,
-                super::shortcuts::section(&s.shortcuts, &page.shortcuts, window, cx),
-            ),
             (t!("settings.about"), Icon::Info, about),
-        ]
+        ];
+        debug_assert_eq!(sections.len(), BASIC_SETTINGS_SECTIONS);
+        if page.show_advanced {
+            sections.extend([
+                (
+                    t!("settings.sorting"),
+                    Icon::Sort,
+                    regroup(sorting, &[
+                        (Some(t!("settings.group_new_tabs")), &[4, 5, 6, 9]),
+                        (Some(t!("settings.group_folder_views")), &[10]),
+                        (Some(t!("settings.group_details")), &[0, 1, 2, 3, 7, 8]),
+                    ]),
+                ),
+                (t!("settings.search"), Icon::Search, search_page(s, cx)),
+                (
+                    t!("settings.context_menu"),
+                    Icon::Menu,
+                    super::menuprefs::menu_section(s, &page.app_input, window, cx),
+                ),
+                (
+                    t!("settings.shortcuts"),
+                    Icon::Bolt,
+                    super::shortcuts::section(&s.shortcuts, &page.shortcuts, window, cx),
+                ),
+            ]);
+        }
+        sections
     }
 
     /// Checks again whether QuickLook is running or installed, in the background, and redraws if

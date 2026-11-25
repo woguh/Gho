@@ -566,7 +566,9 @@ impl Workspace {
                             .child(t!("whats_new.title").into_owned()),
                     ),
             )
-            .child(super::drag_area("whats-new-drag", cx).flex_1().h_full())
+            .child(self.tab_strip_in_title(cx).unwrap_or_else(|| {
+                super::drag_area("whats-new-drag", cx).flex_1().h_full().into_any_element()
+            }))
             .child(crate::explorer::caption_buttons(window));
         Some(
             div()
@@ -577,7 +579,6 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .child(top_bar)
-                .children(self.tab_strip_under_bar(window, cx))
                 .child(
                     div()
                         .relative()

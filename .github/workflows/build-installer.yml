@@ -48,6 +48,12 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Building Gho $version"
 
+      - name: Sync workspace package versions
+        shell: pwsh
+        run: |
+          cargo update --workspace
+          if ($LASTEXITCODE -ne 0) { throw 'Could not refresh the workspace versions in Cargo.lock' }
+
       - name: Install Windows installer compiler
         shell: pwsh
         run: |

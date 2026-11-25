@@ -280,6 +280,10 @@ settings.title:
   en: Settings
 settings.menu:
   en: Settings…
+settings.advanced:
+  en: Advanced settings
+settings.advanced_hide:
+  en: Hide advanced settings
 settings.appearance:
   en: Appearance
 settings.theme:

@@ -13,6 +13,6 @@ To check for a newer version in Gho, open **Settings → About → Updates → C
 
 Use this `Gho` directory as the GitHub repository root. Keep the source, license notices, and generated branding assets in Git. Publish the installer and portable executable as release assets with their matching `.sha256` files from `dist/`.
 
-`release.toml` points to `woguh/Gho`. Build the tagged version with `cargo xtask build stable --arch x64`, then upload the matching files under a tag such as `v0.8.13`. See the [publishing and update walkthrough](RELEASING.md).
+For a new release, change the `version` line under `[workspace.package]` in `Cargo.toml` and push it to `main`. GitHub builds the EXE and installer, then publishes the matching release tag. See the [publishing and update walkthrough](RELEASING.md).
 
-For the next icon update, edit `crates/app/assets/brand/gho.svg` and `crates/app/assets/brand/gho-small.svg`, then run `cargo run -p genicon` to regenerate the Windows and in-app icons before packaging.
+For the next icon update, replace `crates/app/assets/brand/gho.png`, then run `cargo run -p genicon` to regenerate the Windows and in-app icons before packaging.

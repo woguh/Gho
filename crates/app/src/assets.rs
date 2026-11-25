@@ -1,15 +1,15 @@
 //! Embedded UI icons (simple SVGs drawn for this project).
 //!
 //! Each SVG is a single-color shape; GPUI draws it as a mask and `theme` picks the color.
-//! Multi-color icons are stacked layers: folders and file pages (see `explorer::kind_icon`) and
-//! colored place icons, a tinted fill under the line (see [`tinted`]).
+//! File artwork uses full-color images. Colored place icons use a tinted fill under the line.
 
 use std::borrow::Cow;
+use std::sync::{Arc, LazyLock};
 
 use arke_core::filetype::FileKind;
 use gpui::{
-    AnyElement, AssetSource, Hsla, IntoElement, ParentElement, Pixels, Result, SharedString,
-    Styled, div, svg,
+    AnyElement, AssetSource, Hsla, Image, ImageFormat, IntoElement, ParentElement,
+    Pixels, Result, SharedString, Styled, div, svg,
 };
 
 use crate::theme;
@@ -77,8 +77,6 @@ icons![
     TabsTop => "tabs-top",
     TabsSide => "tabs-side",
     // File icon layers
-    FolderBack => "folder-back",
-    FolderFront => "folder-front",
     PageFill => "page-fill",
     PageLine => "page-line",
     // Type glyphs on the file page
@@ -122,11 +120,6 @@ icons![
     DriveFill => "drive-fill",
     NetDriveFill => "net-drive-fill",
     TerminalFill => "terminal-fill",
-    // Large folder art (grid, preview): back panel, paper, front flap, lit edge
-    FolderLgBack => "folder-lg-back",
-    FolderLgPaper => "folder-lg-paper",
-    FolderLgFront => "folder-lg-front",
-    FolderLgLip => "folder-lg-lip",
     // Custom window buttons
     WinMin => "win-min",
     WinMax => "win-max",
@@ -203,9 +196,43 @@ impl Icon {
     }
 }
 
+macro_rules! file_art {
+    ($format:ident, $name:literal) => {{
+        static IMAGE: LazyLock<Arc<Image>> = LazyLock::new(|| {
+            let bytes = include_bytes!(concat!("../assets/file-icons/", $name));
+            Arc::new(Image::from_bytes(ImageFormat::$format, bytes.to_vec()))
+        });
+        Arc::clone(&IMAGE)
+    }};
+}
+
+pub(crate) fn sculpted_file_art(kind: FileKind, extension: &str) -> Option<Arc<Image>> {
+    let source = match kind {
+        FileKind::Folder => file_art!(Svg, "folder.svg"),
+        FileKind::Archive if extension.is_empty() || extension == "zip" => file_art!(Svg, "zip-folder.svg"),
+        FileKind::Code if matches!(extension, "ini" | "cfg" | "conf") => {
+            file_art!(Svg, "settings.svg")
+        }
+        FileKind::Code => file_art!(Svg, "code.svg"),
+        FileKind::Executable => file_art!(Svg, "executable.svg"),
+        FileKind::Image if extension == "svg" => file_art!(Svg, "svg-file.svg"),
+        FileKind::Image => file_art!(Svg, "image.svg"),
+        FileKind::Audio => file_art!(Svg, "music.svg"),
+        FileKind::Pdf => file_art!(Svg, "pdf-document.svg"),
+        FileKind::Presentation => file_art!(Svg, "presentation.svg"),
+        FileKind::Spreadsheet => file_art!(Svg, "spreadsheet.svg"),
+        FileKind::Text => file_art!(Svg, "text-document.svg"),
+        FileKind::Video => file_art!(Svg, "video.svg"),
+        FileKind::Document => file_art!(Svg, "word-document.svg"),
+        FileKind::Other => file_art!(Svg, "generic-file.svg"),
+        FileKind::Archive | FileKind::Shortcut | FileKind::Font | FileKind::DiskImage => return None,
+    };
+    Some(source)
+}
+
 /// A place icon in its own color, like the known folders in File Explorer and Files: a soft
-/// tinted fill under the line, both from [`theme::place_tint`]. A plain folder is the amber
-/// folder; any other icon is a plain line in `color`. For the sidebar, Home and Ctrl+T; menus and
+/// tinted fill under the line, both from [`theme::place_tint`]. A plain folder uses the main
+/// folder artwork; any other icon is a plain line in `color`. For the sidebar, Home and Ctrl+T; menus and
 /// settings keep one-color line icons.
 pub(crate) fn tinted(icon: Icon, size: Pixels, color: impl Into<Hsla>) -> AnyElement {
     if icon == Icon::Folder {
@@ -306,6 +333,42 @@ impl AssetSource for Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplied_file_art_decodes_in_full_color() {
+        let renderer = gpui::SvgRenderer::new(Arc::new(Assets));
+        for (kind, extension) in [
+            (FileKind::Folder, ""),
+            (FileKind::Archive, "zip"),
+            (FileKind::Code, "ini"),
+            (FileKind::Code, "rs"),
+            (FileKind::Executable, "exe"),
+            (FileKind::Image, "png"),
+            (FileKind::Image, "svg"),
+            (FileKind::Audio, "mp3"),
+            (FileKind::Pdf, "pdf"),
+            (FileKind::Presentation, "pptx"),
+            (FileKind::Spreadsheet, "xlsx"),
+            (FileKind::Text, "txt"),
+            (FileKind::Video, "mp4"),
+            (FileKind::Document, "docx"),
+            (FileKind::Other, ""),
+        ] {
+            let asset = sculpted_file_art(kind, extension).expect("supplied icon");
+            let image = asset.to_image_data(renderer.clone()).expect(extension);
+            let pixels = image.as_bytes(0).unwrap();
+            assert!(pixels.chunks_exact(4).any(|p| p[3] == 0), "{kind:?} transparency");
+            assert!(
+                pixels.chunks_exact(4).any(|p| p[3] > 128 && p[0].abs_diff(p[2]) > 20),
+                "{kind:?} color"
+            );
+        }
+        assert!(sculpted_file_art(FileKind::Archive, "7z").is_none());
+        assert!(!Arc::ptr_eq(
+            &sculpted_file_art(FileKind::Image, "svg").unwrap(),
+            &sculpted_file_art(FileKind::Image, "png").unwrap(),
+        ));
+    }
 
     /// The progress ring's layers load for every length it can be drawn with, and nothing else.
     #[test]

@@ -102,7 +102,7 @@ pub(crate) use ops::{
 };
 #[cfg(test)]
 pub(crate) use ops::{changes_share_list, typing_problem};
-pub(crate) use view::{caption_buttons, error_toast, ghost_button, kind_icon, tooltip};
+pub(crate) use view::{caption_buttons, error_toast, ghost_button, kind_icon, kind_icon_for_extension, tooltip};
 
 use crate::bench::{Bench, BenchStep};
 use crate::media::MediaStore;

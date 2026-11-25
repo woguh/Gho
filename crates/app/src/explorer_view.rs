@@ -3040,12 +3040,18 @@ fn plain_visual(
             .object_fit(ObjectFit::Contain)
             .into_any_element();
     }
-    kind_icon(file_kind(entry), icon_size)
+    kind_icon_for_extension(file_kind(entry), entry.extension(), icon_size)
 }
 
-/// Layered kind icon: folders are two amber layers, files are white paper, outline and a colored
-/// glyph.
+/// The artwork for a file category when the extension is unavailable.
 pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
+    kind_icon_for_extension(kind, "", size)
+}
+
+pub(crate) fn kind_icon_for_extension(kind: FileKind, extension: &str, size: Pixels) -> AnyElement {
+    if let Some(art) = crate::assets::sculpted_file_art(kind, extension) {
+        return img(art).size(size).flex_none().object_fit(ObjectFit::Contain).into_any_element();
+    }
     let layer = |icon: Icon, color: gpui::Rgba| {
         svg()
             .absolute()
@@ -3057,24 +3063,6 @@ pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
     };
     let base = div().relative().size(size).flex_none();
     let small = size <= small_icon();
-    if kind == FileKind::Folder {
-        let (back, front) = theme::folder_colors();
-        if small {
-            return base
-                .child(layer(Icon::FolderBack, back))
-                .child(layer(Icon::FolderFront, front))
-                .into_any_element();
-        }
-        // Large: a deeper back panel, a sheet of paper peeking out and a lit front flap edge, so
-        // the folder has depth next to thumbnails instead of being a flat block.
-        let (deep, paper, lip) = theme::folder_depth_colors();
-        return base
-            .child(layer(Icon::FolderLgBack, deep))
-            .child(layer(Icon::FolderLgPaper, paper))
-            .child(layer(Icon::FolderLgFront, front))
-            .child(layer(Icon::FolderLgLip, lip))
-            .into_any_element();
-    }
     let glyph = theme::file_glyph(kind);
     if let Some((icon, color)) = glyph
         && let Some((detail, detail_color)) = theme::file_badge_detail(kind)

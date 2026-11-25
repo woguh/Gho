@@ -39,7 +39,7 @@ use sha2::{Digest, Sha256};
 
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::{Explorer, Services, caption_buttons, kind_icon, spawn_thread};
+use crate::explorer::{Explorer, Services, caption_buttons, kind_icon, kind_icon_for_extension, spawn_thread};
 use crate::settings::{PropertiesPlace, SettingsStore};
 use crate::shell::{ATTR_HIDDEN, ATTR_READONLY, FileDetails, FileOp, OpOutcome, Place};
 use crate::text_input::{InputEvent, TextInput};
@@ -1851,7 +1851,9 @@ impl Properties {
                 .size(px(56.))
                 .text_color(theme::text_muted())
                 .into_any_element(),
-            (None, Some(row)) => kind_icon(file_kind(&row.entry), px(60.)),
+            (None, Some(row)) => {
+                kind_icon_for_extension(file_kind(&row.entry), row.entry.extension(), px(60.))
+            }
             (None, None) => kind_icon(
                 if !self.rows().is_empty() && self.rows().iter().all(|r| r.entry.is_dir_like()) {
                     FileKind::Folder

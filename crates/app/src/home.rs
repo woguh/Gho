@@ -19,7 +19,7 @@ use arke_core::format::format_size;
 
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::{kind_icon, spawn_thread};
+use crate::explorer::{kind_icon_for_extension, spawn_thread};
 use crate::settings::SettingsStore;
 use crate::shell::{KnownFolder, Place, PlaceKind, Shell};
 use crate::text_input::TextInput;
@@ -392,7 +392,7 @@ impl HomePage {
                 .when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::wash()))
-                .child(kind_icon(kind_for_extension(&ext), theme::icon()))
+                .child(kind_icon_for_extension(kind_for_extension(&ext), &ext, theme::icon()))
                 .child(
                     div()
                         .flex_1()

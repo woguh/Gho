@@ -501,7 +501,7 @@ fn cmd_build(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
     let target_dir = root().join("target").join("dist");
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut command = Command::new(&cargo);
-    command.args(["build", "--release", "-p", "arke-app", "--bin", "gho"]);
+    command.args(["build", "--locked", "--release", "-p", "arke-app", "--bin", "gho"]);
     for arch in &arches {
         command.args(["--target", arch.target]);
     }

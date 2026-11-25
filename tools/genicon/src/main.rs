@@ -1,95 +1,69 @@
-//! Generates Gho's icons:
-//!
-//!   cargo run -p genicon
-//!
-//! Reads `crates/app/assets/brand/gho.svg` (large sizes, detailed) and `gho-small.svg` (40 px
-//! and below: solid, no gradients or shadows, aligned to a 32 px grid so the taskbar and
-//! notification area stay crisp), and writes
-//! - `crates/app/assets/brand/gho.ico`: the exe icon (taskbar, title bar, Explorer), multi-size
-//! - `crates/app/assets/brand/gho-32.png`: the sidebar mark (16 px at 2x, small design)
-//! - `crates/app/assets/brand/gho-96.png`: the About page mark (48 px at 2x)
-//!
-//! The outputs are committed; rerun only after changing the SVGs.
+//! Generates the Windows icon and in-app logo sizes from crates/app/assets/brand/gho.png.
+//! Run with cargo run -p genicon after replacing the source image.
 
 #![allow(
     clippy::print_stdout,
     clippy::expect_used,
-    clippy::unwrap_used,
     reason = "command-line tool: prints progress and stops on errors"
 )]
 
 use std::path::Path;
 
-use resvg::{tiny_skia, usvg};
+use image::{RgbaImage, imageops};
 
-/// Sizes Windows uses (16/24/32/48 at 100%-300% scaling, plus large icons).
+/// Sizes used by the Windows taskbar, notification area, and file icons.
 const ICO_SIZES: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
-/// Below this size the small variant is used.
-const SMALL_MAX: u32 = 40;
 
-fn render(tree: &usvg::Tree, size: u32) -> tiny_skia::Pixmap {
-    let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("pixmap");
-    let scale = size as f32 / tree.size().width().max(tree.size().height());
-    resvg::render(
-        tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
+fn render(source: &RgbaImage, size: u32) -> RgbaImage {
+    let available = size - 2 * (size / 32).max(1);
+    let longest = u64::from(source.width().max(source.height()));
+    let fit = |side: u32| {
+        u32::try_from((u64::from(available) * u64::from(side)).div_ceil(longest))
+            .expect("fitted dimension")
+    };
+    let scaled = imageops::resize(
+        source,
+        fit(source.width()),
+        fit(source.height()),
+        imageops::FilterType::Lanczos3,
     );
-    pixmap
-}
-
-/// tiny-skia uses premultiplied alpha; ico and PNG want straight RGBA.
-fn straight_rgba(pixmap: &tiny_skia::Pixmap) -> Vec<u8> {
-    pixmap
-        .pixels()
-        .iter()
-        .flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        })
-        .collect()
+    let mut canvas = RgbaImage::new(size, size);
+    imageops::replace(
+        &mut canvas,
+        &scaled,
+        i64::from((size - scaled.width()) / 2),
+        i64::from((size - scaled.height()) / 2),
+    );
+    canvas
 }
 
 fn main() {
-    // Preview: `cargo run -p genicon -- preview <svg> <out dir>` writes PNGs at a few taskbar
-    // sizes for comparing designs.
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("preview") && args.len() == 3 {
-        let svg = std::fs::read(&args[1]).expect("read SVG");
-        let tree = usvg::Tree::from_data(&svg, &usvg::Options::default()).expect("parse SVG");
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "preview") && args.len() == 3 {
+        let source = image::open(&args[1]).expect("read preview image").into_rgba8();
         let out = Path::new(&args[2]);
         for size in [16, 24, 32, 48, 256] {
-            let pixmap = render(&tree, size);
-            let image = ico::IconImage::from_rgba_data(size, size, straight_rgba(&pixmap));
-            let file = std::fs::File::create(out.join(format!("{size}.png"))).expect("write PNG");
-            image.write_png(file).expect("write PNG");
+            render(&source, size)
+                .save(out.join(format!("{size}.png")))
+                .expect("write preview PNG");
         }
         return;
     }
+
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/app/assets/brand");
-    let load = |name: &str| {
-        let svg = std::fs::read(root.join(name)).expect("read SVG");
-        usvg::Tree::from_data(&svg, &usvg::Options::default()).expect("parse SVG")
-    };
-    let tree = load("gho.svg");
-    let small = load("gho-small.svg");
+    let source = image::open(root.join("gho.png")).expect("read Gho PNG").into_rgba8();
 
     let mut dir = ico::IconDir::new(ico::ResourceType::Icon);
     for size in ICO_SIZES {
-        let pixmap = render(if size <= SMALL_MAX { &small } else { &tree }, size);
-        let image = ico::IconImage::from_rgba_data(size, size, straight_rgba(&pixmap));
+        let rgba = render(&source, size).into_raw();
+        let image = ico::IconImage::from_rgba_data(size, size, rgba);
         dir.add_entry(ico::IconDirEntry::encode(&image).expect("encode icon"));
     }
     let file = std::fs::File::create(root.join("gho.ico")).expect("write gho.ico");
     dir.write(file).expect("write gho.ico");
 
-    // In-app marks at 2x: the sidebar's 16 px mark uses the small design, the About page's 48 px
-    // mark the detailed one.
-    for (name, source, size) in [("gho-32.png", &small, 32), ("gho-96.png", &tree, 96)] {
-        let png = render(source, size);
-        let image = ico::IconImage::from_rgba_data(size, size, straight_rgba(&png));
-        let file = std::fs::File::create(root.join(name)).expect("write PNG");
-        image.write_png(file).expect("write PNG");
+    for (name, size) in [("gho-32.png", 32), ("gho-96.png", 96)] {
+        render(&source, size).save(root.join(name)).expect("write PNG");
     }
     println!("generated {}", root.display());
 }

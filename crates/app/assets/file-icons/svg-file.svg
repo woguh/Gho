@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="SVG vector graphics file">
+  <defs>
+    <linearGradient id="thickness" x1="0" y1="0" x2="0.8" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#e5eef3"/><stop offset=".5" stop-color="#aabfc9"/><stop offset="1" stop-color="#7f9eac"/>
+    </linearGradient>
+    <linearGradient id="paper" x1=".15" y1="0" x2=".8" y2="1">
+      <stop stop-color="#fff"/><stop offset=".34" stop-color="#f5fafc"/><stop offset=".7" stop-color="#e6f0f4"/><stop offset="1" stop-color="#c1d6de"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="0" x2=".9" y2="1">
+      <stop stop-color="#fff"/><stop offset=".38" stop-color="#f1f9fa"/><stop offset=".8" stop-color="#bbd4dd"/><stop offset="1" stop-color="#8fafbc"/>
+    </linearGradient>
+    <linearGradient id="foldShade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#7a9da9" stop-opacity=".28"/><stop offset="1" stop-color="#7a9da9" stop-opacity="0"/></linearGradient>
+    <radialGradient id="shine" cx=".15" cy=".05" r=".8"><stop stop-color="#fff" stop-opacity=".85"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="bevel" x1="0" y1="0" x2=".6" y2="1"><stop stop-color="#fff" stop-opacity=".95"/><stop offset=".58" stop-color="#fff" stop-opacity=".5"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#a2bec8" stop-opacity="0"/><stop offset="1" stop-color="#87aab6" stop-opacity=".35"/></linearGradient>
+    <clipPath id="pageClip"><path d="M58 13 H163 Q173 13 180 20 L212 52 Q219 59 219 69 V218 Q219 238 199 238 H58 Q38 238 38 218 V33 Q38 13 58 13Z"/></clipPath>
+  </defs>
+  <!-- Slim sculpted body, no perimeter stroke. -->
+  <path d="M58 13 H163 Q173 13 180 20 L212 52 Q219 59 219 69 V218 Q219 238 199 238 H58 Q38 238 38 218 V33 Q38 13 58 13Z" fill="url(#thickness)" transform="translate(-4 5)"/>
+  <path d="M58 13 H163 Q173 13 180 20 L212 52 Q219 59 219 69 V218 Q219 238 199 238 H58 Q38 238 38 218 V33 Q38 13 58 13Z" fill="url(#paper)"/>
+  <g clip-path="url(#pageClip)">
+    <rect x="38" y="13" width="181" height="225" fill="url(#shine)"/>
+    <rect x="38" y="203" width="181" height="35" fill="url(#base)"/>
+    <path d="M44 38 V33 Q44 19 58 19 H160" fill="none" stroke="url(#bevel)" stroke-width="5" stroke-linecap="round"/>
+    <path d="M163 15 L219 68 V83 H187 Q160 83 160 57Z" fill="url(#foldShade)"/>
+    <path d="M163 13 Q173 13 180 20 L212 52 Q219 59 219 69 Q214 65 205 65 H185 Q163 65 163 43Z" fill="url(#fold)"/>
+    <path d="M168 20 V43 Q168 59 185 59 H207" stroke="#fff" stroke-opacity=".72" stroke-width="3" stroke-linecap="round" fill="none"/>
+    <path d="M44 218 Q44 231 58 231 H199 Q212 231 212 218" stroke="#fff" stroke-opacity=".38" stroke-width="2" fill="none" stroke-linecap="round"/>
+  </g>
+<defs>
+<linearGradient id="orange" x1="0" y1="0" x2="0.3" y2="1"><stop stop-color="#fff0b0"/><stop offset=".25" stop-color="#ffbb5b"/><stop offset=".68" stop-color="#f78a30"/><stop offset="1" stop-color="#d96122"/></linearGradient>
+<linearGradient id="orangeSide" x2="0" y2="1"><stop stop-color="#eea257"/><stop offset="1" stop-color="#bd541f"/></linearGradient>
+<linearGradient id="teal" x2="0" y2="1"><stop stop-color="#baffed"/><stop offset=".45" stop-color="#00cc99"/><stop offset="1" stop-color="#078f7b"/></linearGradient>
+<linearGradient id="label" x2="0" y2="1"><stop stop-color="#fbac46"/><stop offset="1" stop-color="#d66b21"/></linearGradient>
+</defs>
+<!-- Vector drawing: editable Bezier curve, tangents and anchor points. -->
+<g stroke-linecap="round" stroke-linejoin="round" fill="none">
+<path d="M70 150 L70 106 M128 94 H95 M128 94 H161 M186 150 V106" stroke="#85b6b8" stroke-width="2.8" opacity=".85"/>
+<path d="M70 150 C70 106 95 94 128 94 S186 106 186 150" stroke="#ac632e" stroke-width="9" transform="translate(0 3)" opacity=".75"/>
+<path d="M70 150 C70 106 95 94 128 94 S186 106 186 150" stroke="url(#orange)" stroke-width="9"/>
+<path d="M70 147 C71 106 96 91 128 91 S185 104 186 147" stroke="#fff1c9" stroke-opacity=".7" stroke-width="1.6"/>
+</g>
+<g fill="url(#teal)" stroke="#effff9" stroke-width="1.4">
+<circle cx="70" cy="106" r="4.8"/><circle cx="95" cy="94" r="4.8"/><circle cx="161" cy="94" r="4.8"/><circle cx="186" cy="106" r="4.8"/>
+</g>
+<g fill="#117d6b" opacity=".65"><rect x="62" y="145" width="16" height="16" rx="3"/><rect x="120" y="89" width="16" height="16" rx="3"/><rect x="178" y="145" width="16" height="16" rx="3"/></g>
+<g fill="url(#teal)" stroke="#eafff8" stroke-width="1.6"><rect x="62" y="142" width="16" height="16" rx="3"/><rect x="120" y="86" width="16" height="16" rx="3"/><rect x="178" y="142" width="16" height="16" rx="3"/></g>
+<!-- Raised SVG lettering, converted to vector outlines. -->
+<g transform="translate(83.7561 225.3950) scale(1.06274 -1.06274)"><path d="M21.566 25.419 L21.566 19.862 Q19.406 20.829 17.348 21.319 Q15.294 21.814 13.466 21.814 Q11.042 21.814 9.877 21.144 Q8.719 20.481 8.719 19.074 Q8.719 18.017 9.501 17.426 Q10.282 16.841 12.341 16.419 L15.221 15.840 Q19.598 14.957 21.442 13.162 Q23.293 11.374 23.293 8.066 Q23.293 3.729 20.717 1.609 Q18.141 -0.512 12.848 -0.512 Q10.356 -0.512 7.841 -0.034 Q5.327 0.439 2.812 1.373 L2.812 7.082 Q5.327 5.749 7.672 5.068 Q10.018 4.393 12.201 4.393 Q14.417 4.393 15.592 5.130 Q16.768 5.872 16.768 7.245 Q16.768 8.471 15.969 9.141 Q15.171 9.810 12.780 10.339 L10.159 10.918 Q6.221 11.762 4.399 13.607 Q2.582 15.452 2.582 18.579 Q2.582 22.500 5.113 24.609 Q7.644 26.719 12.392 26.719 Q14.557 26.719 16.841 26.392 Q19.125 26.066 21.566 25.419 Z M26.102 26.246 L32.908 26.246 L39.866 6.874 L46.813 26.246 L53.614 26.246 L43.894 0.000 L35.822 0.000 L26.102 26.246 Z M80.682 1.952 Q78.151 0.720 75.428 0.101 Q72.706 -0.512 69.803 -0.512 Q63.245 -0.512 59.414 3.156 Q55.583 6.823 55.583 13.095 Q55.583 19.440 59.482 23.079 Q63.385 26.719 70.175 26.719 Q72.790 26.719 75.187 26.224 Q77.588 25.734 79.715 24.767 L79.715 19.339 Q77.521 20.582 75.350 21.195 Q73.178 21.814 70.996 21.814 Q66.957 21.814 64.769 19.552 Q62.581 17.297 62.581 13.095 Q62.581 8.932 64.690 6.660 Q66.800 4.393 70.681 4.393 Q71.738 4.393 72.644 4.522 Q73.550 4.657 74.270 4.939 L74.270 10.035 L70.135 10.035 L70.135 14.574 L80.682 14.574 L80.682 1.952 Z" fill="#b35a24" transform="translate(0 -2.5)"/><path d="M21.566 25.419 L21.566 19.862 Q19.406 20.829 17.348 21.319 Q15.294 21.814 13.466 21.814 Q11.042 21.814 9.877 21.144 Q8.719 20.481 8.719 19.074 Q8.719 18.017 9.501 17.426 Q10.282 16.841 12.341 16.419 L15.221 15.840 Q19.598 14.957 21.442 13.162 Q23.293 11.374 23.293 8.066 Q23.293 3.729 20.717 1.609 Q18.141 -0.512 12.848 -0.512 Q10.356 -0.512 7.841 -0.034 Q5.327 0.439 2.812 1.373 L2.812 7.082 Q5.327 5.749 7.672 5.068 Q10.018 4.393 12.201 4.393 Q14.417 4.393 15.592 5.130 Q16.768 5.872 16.768 7.245 Q16.768 8.471 15.969 9.141 Q15.171 9.810 12.780 10.339 L10.159 10.918 Q6.221 11.762 4.399 13.607 Q2.582 15.452 2.582 18.579 Q2.582 22.500 5.113 24.609 Q7.644 26.719 12.392 26.719 Q14.557 26.719 16.841 26.392 Q19.125 26.066 21.566 25.419 Z M26.102 26.246 L32.908 26.246 L39.866 6.874 L46.813 26.246 L53.614 26.246 L43.894 0.000 L35.822 0.000 L26.102 26.246 Z M80.682 1.952 Q78.151 0.720 75.428 0.101 Q72.706 -0.512 69.803 -0.512 Q63.245 -0.512 59.414 3.156 Q55.583 6.823 55.583 13.095 Q55.583 19.440 59.482 23.079 Q63.385 26.719 70.175 26.719 Q72.790 26.719 75.187 26.224 Q77.588 25.734 79.715 24.767 L79.715 19.339 Q77.521 20.582 75.350 21.195 Q73.178 21.814 70.996 21.814 Q66.957 21.814 64.769 19.552 Q62.581 17.297 62.581 13.095 Q62.581 8.932 64.690 6.660 Q66.800 4.393 70.681 4.393 Q71.738 4.393 72.644 4.522 Q73.550 4.657 74.270 4.939 L74.270 10.035 L70.135 10.035 L70.135 14.574 L80.682 14.574 L80.682 1.952 Z" fill="url(#label)"/></g>
+</svg>

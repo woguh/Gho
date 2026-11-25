@@ -1229,26 +1229,6 @@ pub(crate) fn elev_thumb() -> Vec<BoxShadow> {
 
 // --- File icons ---
 
-/// Two-tone folder colors (same in both themes).
-pub(crate) fn folder_colors() -> (Rgba, Rgba) {
-    static C: OnceLock<(Rgba, Rgba)> = OnceLock::new();
-    *C.get_or_init(|| (oklch(0.74, 0.14, 75.), oklch(0.85, 0.14, 87.)))
-}
-
-/// Large folder art (grid, preview), same in both themes: the back panel a little deeper than the
-/// small icon's so the front flap stands off it, the paper peeking out between them, and the lit
-/// top edge of the front flap.
-pub(crate) fn folder_depth_colors() -> (Rgba, Rgba, Rgba) {
-    static C: OnceLock<(Rgba, Rgba, Rgba)> = OnceLock::new();
-    *C.get_or_init(|| {
-        (
-            oklch(0.72, 0.14, 72.),
-            page_colors().0,
-            oklch(0.92, 0.09, 92.),
-        )
-    })
-}
-
 /// Line and soft fill of a colored place icon (known folders, OneDrive, drives) in the sidebar
 /// and on Home, or `None` for icons drawn in the text color. Same rule as the file types: this
 /// theme's fixed lightness and chroma with one hue per place, so no place shouts; devices are a

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="PDF document with signature">
+  <title>GHO PDF document</title>
+  <defs>
+    <linearGradient id="paper" x1=".12" y1="0" x2=".84" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#fffaf7"/><stop offset=".42" stop-color="#ffebe5"/><stop offset=".78" stop-color="#ffd7d0"/><stop offset="1" stop-color="#efb4ac"/>
+    </linearGradient>
+    <linearGradient id="thickness" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff4ef"/><stop offset="1" stop-color="#ecaba7"/>
+    </linearGradient>
+    <radialGradient id="softLight" cx=".06" cy=".02" r=".9"><stop stop-color="#fff" stop-opacity=".88"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="mintReflection" cx="1" cy="1" r=".52"><stop stop-color="#00cc99" stop-opacity=".19"/><stop offset="1" stop-color="#00cc99" stop-opacity="0"/></radialGradient>
+    <linearGradient id="fold" x1=".12" y1="0" x2=".8" y2="1"><stop stop-color="#fffdf9"/><stop offset=".46" stop-color="#ffe9e0"/><stop offset=".8" stop-color="#f9bcb1"/><stop offset="1" stop-color="#e99591"/></linearGradient>
+    <linearGradient id="foldShade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#b86463" stop-opacity=".26"/><stop offset="1" stop-color="#b86463" stop-opacity="0"/></linearGradient>
+    <linearGradient id="badge" x1=".17" y1="0" x2=".72" y2="1"><stop stop-color="#ffb8a4"/><stop offset=".20" stop-color="#ff8173"/><stop offset=".52" stop-color="#ec4a49"/><stop offset=".85" stop-color="#d33543"/><stop offset="1" stop-color="#b82c41"/></linearGradient>
+    <linearGradient id="badgeEdge" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffb9a8"/><stop offset=".65" stop-color="#c92f40"/><stop offset="1" stop-color="#a22438"/></linearGradient>
+    <linearGradient id="badgeShine" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".42"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="letters" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff"/><stop offset=".65" stop-color="#fff8f5"/><stop offset="1" stop-color="#f9d5d1"/></linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#58738a"/><stop offset=".6" stop-color="#29475e"/><stop offset="1" stop-color="#20394d"/></linearGradient>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#987b7b" stop-opacity=".66"/><stop offset="1" stop-color="#987b7b" stop-opacity=".4"/></linearGradient>
+    <path id="sheet" d="M52 10 H170 Q177 10 182 16 L213 47 Q219 53 219 61 V225 Q219 239 205 239 H52 Q37 239 37 224 V25 Q37 10 52 10Z"/>
+    <clipPath id="clip"><use xlink:href="#sheet"/></clipPath>
+    <filter id="soft" x="-25%" y="-40%" width="150%" height="200%"><feGaussianBlur stdDeviation="3"/></filter>
+    <path id="word" fill-rule="evenodd" d="M0 0 H16 C24 0 28 4.5 28 12 S23 24 16 24 H8 V36 H0Z M8 7 V17 H15 C18.5 17 20 15.2 20 12 S18.5 7 15 7Z M34 0 H47 C59 0 66 6.5 66 18 S59 36 47 36 H34Z M42 7 V29 H47 C54 29 58 25 58 18 S54 7 47 7Z M72 0 H97 V7 H80 V15 H95 V22 H80 V36 H72Z"/>
+  </defs>
+  <!-- Rounded paper, with no dark perimeter. -->
+  <use xlink:href="#sheet" fill="url(#thickness)" transform="translate(0 4)"/>
+  <use xlink:href="#sheet" fill="url(#paper)"/>
+  <g clip-path="url(#clip)">
+    <use xlink:href="#sheet" fill="url(#softLight)"/>
+    <use xlink:href="#sheet" fill="url(#mintReflection)"/>
+    <path d="M42 34 V26 Q42 15 54 15 H163" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" opacity=".84"/>
+    <path d="M44 223 Q44 233 55 233 H201 Q213 233 213 222" fill="none" stroke="#fff" stroke-width="1.6" opacity=".45" stroke-linecap="round"/>
+    <!-- Folded corner and local contact shadow -->
+    <path d="M169 17 V45 Q169 64 188 64 H219 V74 H183 Q162 74 162 52 V17Z" fill="url(#foldShade)" filter="url(#soft)"/>
+    <path d="M170 10 Q177 10 182 16 L213 47 Q219 53 219 61 Q215 56 207 56 H186 Q171 56 171 41 V18 Q171 13 170 10Z" fill="url(#fold)"/>
+    <path d="M176 18 V40 Q176 51 187 51 H207" fill="none" stroke="#fff" stroke-opacity=".81" stroke-width="2" stroke-linecap="round"/>
+    <path d="M182 19 L210 47" stroke="#fff" stroke-opacity=".67" stroke-width="1.4" stroke-linecap="round"/>
+    <!-- One raised, centered red badge -->
+    <rect x="55" y="76" width="146" height="63" rx="14" fill="#9d4651" opacity=".2" filter="url(#soft)"/>
+    <rect x="55" y="70" width="146" height="64" rx="14" fill="url(#badgeEdge)"/>
+    <rect x="55" y="65" width="146" height="64" rx="14" fill="url(#badge)"/>
+    <path d="M69 68 H187 Q198 68 198 79 V91 Q128 76 58 92 V79 Q58 68 69 68Z" fill="url(#badgeShine)"/>
+    <path d="M58 80 Q58 68 70 68 H186 Q198 68 198 80" fill="none" stroke="#ffe8dc" stroke-width="1.6" stroke-opacity=".88" stroke-linecap="round"/>
+    <path d="M63 122 Q65 126 73 126 H183 Q191 126 194 122" stroke="#ffac9f" stroke-width="1" fill="none" opacity=".54"/>
+    <!-- PDF lettering is outlined geometry, not font-dependent -->
+    <use xlink:href="#word" fill="#87273a" opacity=".48" transform="translate(79.5 81.5)"/>
+    <use xlink:href="#word" fill="url(#letters)" transform="translate(79.5 78.5)"/>
+    <!-- Handwritten signature, with a fine pen flourish and baseline -->
+    <path d="M65 198 H191" stroke="url(#rule)" stroke-width="2" stroke-linecap="round"/>
+    <path d="M68 199 H188" stroke="#fff" stroke-opacity=".65" stroke-width=".7" stroke-linecap="round"/>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M70 185 C80 179 92 162 101 150 C109 139 116 144 110 156 C103 171 86 191 83 191 C78 190 91 169 104 163 C113 159 115 164 110 172 C106 179 99 186 105 188 C111 190 122 173 125 171 C131 167 123 186 129 185 C134 184 138 174 142 174 C146 174 139 186 146 184 C151 182 155 171 159 174 C164 178 159 185 166 182 C172 180 179 173 185 174" stroke="#fff" opacity=".58" stroke-width="5.4" transform="translate(0 .8)"/>
+      <path d="M70 185 C80 179 92 162 101 150 C109 139 116 144 110 156 C103 171 86 191 83 191 C78 190 91 169 104 163 C113 159 115 164 110 172 C106 179 99 186 105 188 C111 190 122 173 125 171 C131 167 123 186 129 185 C134 184 138 174 142 174 C146 174 139 186 146 184 C151 182 155 171 159 174 C164 178 159 185 166 182 C172 180 179 173 185 174" stroke="url(#ink)" stroke-width="3.6"/>
+      <path d="M80 193 C109 187 155 186 185 187" stroke="#29475e" stroke-width="1.7"/>
+    </g>
+  </g>
+  <!-- GHO signature brand accent -->
+  <rect x="99" y="239.6" width="58" height="1.8" rx=".9" fill="#00CC99"/>
+</svg>

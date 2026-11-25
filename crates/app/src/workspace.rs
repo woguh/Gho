@@ -2383,7 +2383,8 @@ impl Workspace {
     fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = self.active_view().clone();
         let title = self.title_layout.clone();
-        let title_row = view.update(cx, |e, cx| e.render_title_row(&title, window, cx));
+        let tabs = self.tab_strip_in_title(cx);
+        let title_row = view.update(cx, |e, cx| e.render_title_row(&title, tabs, window, cx));
         div()
             .flex()
             .flex_col()
@@ -2391,7 +2392,6 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .child(title_row)
-            .children(self.tab_strip_under_bar(window, cx))
             .child(self.render_pane_area(cx))
             .into_any_element()
     }
@@ -2508,11 +2508,7 @@ impl Workspace {
             div()
                 .id("split-drop-zone")
                 .absolute()
-                .top(if Self::horizontal_tabs(cx) {
-                    theme::h_bar() + theme::h_bar()
-                } else {
-                    theme::h_bar()
-                })
+                .top(theme::h_bar())
                 .bottom(theme::s_8())
                 .right(theme::s_8())
                 .w((self.panes_width_hint() - theme::s_8()) / 2.)
@@ -2922,12 +2918,11 @@ impl Render for Workspace {
             .when(horizontal, |d| {
                 d.children(self.pin_drop_zone(cx).map(|zone| {
                     // An opaque card under the accent wash, since it covers the panes (and keeps
-                    // the drop from reaching what is under it). The strip is under the title row,
-                    // right of the sidebar.
+                    // the drop from reaching what is under it). The strip is right of the sidebar.
                     div()
                         .occlude()
                         .absolute()
-                        .top(theme::h_bar() * 2. + theme::s_4())
+                        .top(theme::h_bar() + theme::s_4())
                         .left(theme::sidebar_width() + theme::s_8())
                         .w(theme::sidebar_full_width() - theme::s_16())
                         .rounded(theme::r_8())
@@ -3099,17 +3094,12 @@ impl Workspace {
             .child(div().pr(theme::s_8()).child(Self::sidebar_toggle(cx)))
     }
 
-    /// Horizontal tabs: tabs on the top row like a browser, caption buttons on the far right.
-    /// Tabs on top: the strip under the title row (of the panes, or of the page shown instead).
-    pub(super) fn tab_strip_under_bar(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        Self::horizontal_tabs(cx).then(|| self.render_tab_strip(window, cx).into_any_element())
+    /// The tab strip shares the title row when tabs are on top.
+    pub(super) fn tab_strip_in_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Self::horizontal_tabs(cx).then(|| self.render_tab_strip(cx).into_any_element())
     }
 
-    fn render_tab_strip(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|ix| {
                 // Pinned tabs are narrow and don't shrink, like a browser's.
@@ -3164,10 +3154,11 @@ impl Workspace {
             .a11y(gpui::Role::TabList, t!("sidebar.tabs"))
             // Dropping a tab between tabs or on the empty space to the right moves it to the end.
             .on_drop(cx.listener(Self::drop_tab_at_end))
-            .h(theme::h_bar())
-            .pl(theme::s_12())
+            .h_full()
+            .pl(theme::s_8())
             .pr(theme::s_8())
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(theme::s_4())
@@ -3201,7 +3192,7 @@ impl Workspace {
             .child(
                 drag_area("strip-drag", cx)
                     .flex_1()
-                    .min_w(theme::s_32())
+                    .min_w_0()
                     .h_full(),
             )
             .child(Self::workspaces_button(cx))

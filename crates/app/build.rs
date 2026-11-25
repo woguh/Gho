@@ -7,7 +7,7 @@
 //!   - `GHO_CHANNEL`: `stable`, `rc`, `nightly`; defaults to `dev`
 //!   - `GHO_COMMIT`: short commit hash; defaults to asking git
 //!   - `GHO_RELEASES_REPO`: GitHub repo with releases (`owner/name`); empty disables update checks
-//! - Icon and file version info (`gho.rc` template). The icon is generated from SVG by
+//! - Icon and file version info (`gho.rc` template). The icon is generated from the logo PNG by
 //!   `cargo run -p genicon`.
 
 #![allow(

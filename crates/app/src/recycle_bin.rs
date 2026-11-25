@@ -27,7 +27,7 @@ use arke_core::{Entry, EntryKind};
 
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::{Explorer, Services, kind_icon, spawn_thread};
+use crate::explorer::{Explorer, Services, kind_icon_for_extension, spawn_thread};
 use crate::media::{MediaKey, MediaStore};
 use crate::op_center::OpCenter;
 use crate::scrollbar::ScrollbarDrag;
@@ -1002,14 +1002,14 @@ impl RecycleBin {
             .filter_map(|(offset, ix)| {
                 let item = self.items.get(ix)?;
                 let selected = self.selected.contains(&ix);
+                let ext = item
+                    .name
+                    .rsplit_once('.')
+                    .map_or("", |(_, ext)| ext)
+                    .to_ascii_lowercase();
                 let kind = if item.is_dir {
                     FileKind::Folder
                 } else {
-                    let ext = item
-                        .name
-                        .rsplit_once('.')
-                        .map_or("", |(_, ext)| ext)
-                        .to_lowercase();
                     kind_for_extension(&ext)
                 };
                 let deleted = item.deleted.map_or_else(String::new, |time| {
@@ -1028,7 +1028,7 @@ impl RecycleBin {
                 // (columns aligned with the header).
                 let label = || item_a11y_label(item, &deleted, &size);
                 let visual = thumbnails.get(offset).and_then(Clone::clone).map_or_else(
-                    || kind_icon(kind, if grid { tile.icon } else { theme::icon() }),
+                    || kind_icon_for_extension(kind, &ext, if grid { tile.icon } else { theme::icon() }),
                     |thumbnail| {
                         img(thumbnail)
                             .size(tile.image)

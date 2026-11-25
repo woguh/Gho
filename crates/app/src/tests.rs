@@ -1060,7 +1060,7 @@ impl gpui::Render for PaneHost {
         let title = self.title.clone();
         let row = self
             .view
-            .update(cx, |e, cx| e.render_title_row(&title, window, cx));
+            .update(cx, |e, cx| e.render_title_row(&title, None, window, cx));
         gpui::div()
             .size_full()
             .flex()
@@ -7462,6 +7462,35 @@ fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
 
 /// Settings › Search: while "Search this PC" is off, the settings that depend on it are covered
 /// and clicks don't reach them; once it is on they work.
+#[gpui::test]
+fn settings_starts_simple_and_advanced_can_be_shown_or_hidden(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\a", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\a"));
+    cx.simulate_resize(gpui::size(gpui::px(1250.), gpui::px(850.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    for id in ["settings-category:0", "settings-category:1", "settings-category:2", "settings-category:3"] {
+        assert!(cx.debug_bounds(id).is_some(), "{id} is visible");
+    }
+    assert!(cx.debug_bounds("settings-category:4").is_none());
+    let click = |cx: &mut VisualTestContext, id| {
+        let at = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, "settings-category:2");
+    assert!(cx.debug_bounds("start").is_some(), "startup location is basic");
+    click(cx, "settings-advanced");
+    assert!(cx.debug_bounds("settings-category:7").is_some());
+    click(cx, "settings-category:5");
+    click(cx, "settings-advanced");
+    assert!(cx.debug_bounds("settings-category:4").is_none());
+    assert!(cx.debug_bounds("theme").is_some(), "back to the basic page");
+}
+
 #[gpui::test]
 fn search_settings_need_search_this_pc(cx: &mut TestAppContext) {
     use crate::settings::SettingsStore;

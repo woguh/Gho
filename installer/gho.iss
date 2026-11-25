@@ -40,6 +40,7 @@ AppVersion={#AppVersion}
 AppVerName=Gho {#AppVersion}
 AppPublisher=Gho contributors
 VersionInfoVersion={#Copy(AppVersion, 1, Pos("-", AppVersion + "-") - 1)}
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoProductName=Gho
 VersionInfoDescription=Gho setup
 DefaultDirName={autopf}\Gho

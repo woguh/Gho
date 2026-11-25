@@ -16,7 +16,11 @@ Review `git status --short` and `git diff`. Commit the Gho source, branding, and
 
 ## Build and publish the installer
 
-1. Confirm the version in `Cargo.toml` and the matching notes in `CHANGELOG.md`. Build from the commit you plan to tag so the published installer and source archive correspond.
+Change only the `version` line under `[workspace.package]` in `Cargo.toml`. GitHub refreshes the generated `Cargo.lock` entries, builds both EXEs and their checksums, and publishes a matching tag when the version change reaches `main`. You can add release notes in `CHANGELOG.md`; this does not set the build version.
+
+To build and publish manually:
+
+1. Build from the commit you plan to tag so the published installer and source archive correspond.
 2. Use the pinned Rust toolchain, Windows MSVC build tools, `cargo-about`, and Inno Setup. The following PowerShell commands require an installer and remap local source paths before compilation.
 
    ```powershell
@@ -39,6 +43,6 @@ Versioned binaries belong on the release page. GitHub includes the tagged source
 
 `release.toml` points release builds at `woguh/Gho`. Gho reads published releases from that public repository and checks the asset and checksum for the installed architecture. User installations need no GitHub authentication. Keep automatic checks opt-in under **Settings → About → Updates**.
 
-For each later release, increment the version, build again, and publish with the new version in both the tag and filenames. From an earlier updater-enabled build, open **Settings → About → Updates → Check now** and confirm it offers the new version. GitHub drafts are for review and are not visible to ordinary update checks. [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#list-releases)
+From an earlier updater-enabled build, open **Settings → About → Updates → Check now** and confirm it offers the new version. GitHub drafts are for review and are not visible to ordinary update checks. [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#list-releases)
 
 For a public build, inspect the release inputs and confirm they contain no personal paths, local profiles, or credentials. The defaults in `crates/app/src/settings.rs` describe appearance and behavior using generic values.
