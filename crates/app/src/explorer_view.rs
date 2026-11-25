@@ -2473,18 +2473,6 @@ pub(crate) fn ghost_button(
     tip: impl std::fmt::Display,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    ghost_button_turned(id, icon, 0., enabled, tip, on_click)
-}
-
-/// [`ghost_button`] with its icon rotated by `turn` radians (a chevron pointing up or down).
-pub(crate) fn ghost_button_turned(
-    id: &'static str,
-    icon: Icon,
-    turn: f32,
-    enabled: bool,
-    tip: impl std::fmt::Display,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
     let tip = SharedString::from(tip.to_string());
     div()
         .id(id)
@@ -2505,7 +2493,6 @@ pub(crate) fn ghost_button_turned(
             svg()
                 .path(icon.path())
                 .size(theme::icon())
-                .with_transformation(gpui::Transformation::rotate(gpui::radians(turn)))
                 .text_color(if enabled {
                     theme::text_muted()
                 } else {

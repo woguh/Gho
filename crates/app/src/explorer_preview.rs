@@ -276,14 +276,7 @@ pub(crate) struct PdfView {
     pending: Option<(u32, (u32, u32))>,
     /// The pane's own pages, scrolled through
     pane: pdf_pane::PanePages,
-}
-
-#[cfg(test)]
-impl PdfView {
-    /// The page being turned to while it renders, else the one on screen.
-    pub(crate) fn turning_to(&self) -> u32 {
-        self.pending.map_or(self.page, |(page, _)| page)
-    }
+    quick_look: pdf_pane::PanePages,
 }
 
 /// Where Quick Look goes for a page key.
@@ -831,6 +824,7 @@ impl Explorer {
             // Same PDF, but Quick Look opened or closed or the window was resized: render the page
             // again for the new space (the current one stays up meanwhile).
             if let PreviewBody::Pdf(view) = &preview.body
+                && !(self.quick_look && view.render.pages > 1)
                 && view.pending.is_none()
                 && !close_enough(view.target, pdf_target)
             {
@@ -862,6 +856,7 @@ impl Explorer {
                         target: pdf_target,
                         pending: None,
                         pane: pdf_pane::PanePages::default(),
+                        quick_look: pdf_pane::PanePages::default(),
                     }),
                 }),
                 cx,
@@ -958,6 +953,7 @@ impl Explorer {
                 ..
             }) => {
                 view.pane.release(cx);
+                view.quick_look.release(cx);
                 crate::media::drop_image_later(view.render.image, cx);
             }
             Some(Preview {
@@ -1037,6 +1033,7 @@ impl Explorer {
                         target,
                         pending: None,
                         pane: pdf_pane::PanePages::default(),
+                        quick_look: pdf_pane::PanePages::default(),
                     })
                 }
                 PreviewData::Markdown(doc) => PreviewBody::Markdown(Arc::new(doc)),
@@ -1185,6 +1182,10 @@ impl Explorer {
     /// Quick Look is closed (and done fading): back to normal zoom, and drop the item unless the
     /// preview pane shows it.
     fn after_quick_look(&mut self, cx: &mut Context<Self>) {
+        if let Some(PreviewBody::Pdf(pdf)) = self.preview.as_mut().map(|preview| &mut preview.body)
+        {
+            pdf.quick_look.clear_images(cx);
+        }
         self.reset_zoom(cx);
         self.zoom.doc = DOC_ZOOM_NORMAL;
         self.zoom.wheel = 0.;
@@ -1357,9 +1358,11 @@ impl Explorer {
         if view.render.pages < 2 {
             return false;
         }
-        let from = view.pending.map_or(view.page, |(page, _)| page);
+        let from = view.quick_look.middle(self.look_pdf_list_frame(), view, self.doc_zoom());
         if let Some(page) = turned(from, view.render.pages, turn) {
-            self.request_pdf_page(page, cx);
+            self.look_scrollbar.wheel.cancel();
+            view.quick_look.jump_to(page);
+            cx.notify();
         }
         true
     }
@@ -2566,7 +2569,7 @@ impl Explorer {
                     .child({
                         if let PreviewBody::Pdf(view) = &preview.body {
                             if view.render.pages > 1 {
-                                self.pane_pdf_pages(view, shown, cx)
+                                self.pane_pdf_pages(pdf_pane::PdfList::Pane, view, shown, cx)
                             } else {
                                 Self::pdf_page_view(&view.render, shown, false)
                             }
@@ -2661,13 +2664,23 @@ impl Explorer {
             .text_color(theme::text())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(self.quick_look_header(preview, cx))
-            .child(if let Some(audio) = &self.audio_look {
-                audio.render()
-            } else {
-                self.quick_look_middle(preview, window, cx)
-                    .into_any_element()
-            })
-            .child(self.quick_look_footer(preview, size.width, cx));
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(if let Some(audio) = &self.audio_look {
+                        audio.render()
+                    } else {
+                        self.quick_look_middle(preview, window, cx)
+                            .into_any_element()
+                    })
+                    .children(self.quick_look_arrow(false, cx))
+                    .children(self.quick_look_arrow(true, cx)),
+            )
+            .child(self.quick_look_footer(preview, size.width));
         if let Some(id) = leaving {
             // Dismissed: veil and card fade out together. The veil lets clicks through to the list
             // at once; only the card is covered.
@@ -2718,6 +2731,63 @@ impl Explorer {
             )
             .with_priority(2)
             .into_any_element(),
+        )
+    }
+
+    fn quick_look_arrow(&self, forward: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cursor = self.current_cursor()?;
+        let available = if forward {
+            cursor + 1 < self.list_len()
+        } else {
+            cursor > 0
+        };
+        if !available {
+            return None;
+        }
+        let (id, label, rotation) = if forward {
+            ("ql-next-item", t!("preview.next_item"), 0.)
+        } else {
+            (
+                "ql-prev-item",
+                t!("preview.prev_item"),
+                std::f32::consts::PI,
+            )
+        };
+        Some(
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .absolute()
+                .top(gpui::relative(0.5))
+                .mt(-theme::h_ctl() / 2.)
+                .when(forward, |d| d.right(theme::s_8()))
+                .when(!forward, |d| d.left(theme::s_8()))
+                .size(theme::h_ctl())
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::R_FULL)
+                .bg(gpui::rgba(0xf6f6f6e6))
+                .border_1()
+                .border_color(gpui::rgba(0x10101470))
+                .shadow(theme::elev_float())
+                .cursor_pointer()
+                .hover(|d| d.bg(gpui::rgb(0xffffff)))
+                .a11y_button(label.clone())
+                .tooltip(super::tooltip(label.into_owned()))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.look_step(forward, cx);
+                }))
+                .child(
+                    gpui::svg()
+                        .path(crate::assets::Icon::ChevronRight.path())
+                        .size(theme::icon())
+                        .text_color(gpui::rgb(0x202026))
+                        .with_transformation(gpui::Transformation::rotate(gpui::radians(rotation))),
+                )
+                .into_any_element(),
         )
     }
 
@@ -2780,10 +2850,16 @@ impl Explorer {
         ))
     }
 
-    /// Quick Look's PDF page on the stage, with the page control. Zoomed past fitting, the page
-    /// sits in a scroll view: the wheel scrolls it, then turns the page.
+    /// Multi-page PDFs use the same continuous list at every zoom level.
     fn pdf_look(&self, view: &PdfView, cx: &mut Context<Self>) -> AnyElement {
-        let controls = (view.render.pages > 1).then(|| Self::page_controls(view, cx));
+        if view.render.pages > 1 {
+            let frame = self.look_pdf_list_frame();
+            return div()
+                .size_full()
+                .px(theme::s_12())
+                .child(self.pane_pdf_pages(pdf_pane::PdfList::QuickLook, view, frame, cx))
+                .into_any_element();
+        }
         if self.doc_zoom() <= 1. {
             return div()
                 .size_full()
@@ -2795,7 +2871,6 @@ impl Explorer {
                     self.look_pdf_area(),
                     true,
                 ))
-                .children(controls)
                 .into_any_element();
         }
         let page = fit_rect(
@@ -2838,28 +2913,7 @@ impl Explorer {
                 &self.look_scroll,
                 &self.look_scrollbar,
             ))
-            .children(controls)
             .into_any_element()
-    }
-
-    /// Floating page control over a multi-page PDF: previous, "Page 2 of 14", next.
-    fn page_controls(view: &PdfView, cx: &mut Context<Self>) -> AnyElement {
-        let page = view.pending.map_or(view.page, |(page, _)| page);
-        let pages = view.render.pages;
-        Self::page_pill(
-            t!(
-                "preview.page_of",
-                page = arke_core::format::format_count(page as usize + 1),
-                pages = arke_core::format::format_count(pages as usize)
-            )
-            .into_owned(),
-            (page > 0, page + 1 < pages),
-            [
-                ("ql-prev-page", t!("preview.prev_page").into_owned()),
-                ("ql-next-page", t!("preview.next_page").into_owned()),
-            ],
-            cx,
-        )
     }
 
     /// Floating previous / `label` / next pill at the bottom of the stage; the buttons turn pages
@@ -3046,8 +3100,7 @@ impl Explorer {
             )
     }
 
-    /// The details line under the name: kind, size and what matters for this kind (dimensions,
-    /// pages, item count, encoding), then the modified date.
+    /// The details under the name: type, document information, and modified date.
     fn look_meta(&self, preview: &Preview) -> String {
         let entry = &preview.entry;
         let mut parts = vec![type_label(entry)];
@@ -3057,30 +3110,22 @@ impl Explorer {
             }
             PreviewBody::Archive(listing) => parts.push(archive_summary(listing)),
             _ if entry.is_dir_like() => {}
-            body => {
-                parts.push(format_size(entry.size));
-                match body {
-                    PreviewBody::Image { width, height, .. }
-                        if file_kind(entry) != FileKind::Video =>
-                    {
-                        parts.push(format!("{width} × {height}"));
-                    }
-                    PreviewBody::Pdf(view) => {
-                        parts.push(tn!("preview.pages_n", view.render.pages as usize).into_owned());
-                    }
-                    PreviewBody::Slides(view) => {
-                        parts.push(tn!("preview.slides_n", view.deck.count).into_owned());
-                    }
-                    PreviewBody::Workbook(view) => {
-                        parts.push(tn!("preview.sheets_n", view.book.names.len()).into_owned());
-                    }
-                    PreviewBody::Text { encoding, .. } => parts.push(match encoding {
-                        TextEncoding::Legacy => t!("preview.encoding_legacy").into_owned(),
-                        other => other.label().to_owned(),
-                    }),
-                    _ => {}
+            body => match body {
+                PreviewBody::Pdf(view) => {
+                    parts.push(tn!("preview.pages_n", view.render.pages as usize).into_owned());
                 }
-            }
+                PreviewBody::Slides(view) => {
+                    parts.push(tn!("preview.slides_n", view.deck.count).into_owned());
+                }
+                PreviewBody::Workbook(view) => {
+                    parts.push(tn!("preview.sheets_n", view.book.names.len()).into_owned());
+                }
+                PreviewBody::Text { encoding, .. } => parts.push(match encoding {
+                    TextEncoding::Legacy => t!("preview.encoding_legacy").into_owned(),
+                    other => other.label().to_owned(),
+                }),
+                _ => {}
+            },
         }
         if let Some(time) = entry.modified {
             parts.push(self.services.shell.format_time(time));
@@ -3088,16 +3133,22 @@ impl Explorer {
         parts.join(" · ")
     }
 
-    /// Quick Look bottom bar: key hints on the left (when there's room), the item's position with
-    /// previous / next on the right.
-    fn quick_look_footer(
-        &self,
-        preview: &Preview,
-        width: Pixels,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let total = self.list_len();
-        let index = self.current_cursor();
+    /// Keep file metadata centered, even when the optional hints or item counter change width.
+    fn quick_look_footer(&self, preview: &Preview, width: Pixels) -> impl IntoElement {
+        let entry = &preview.entry;
+        let details = if entry.is_dir_like() {
+            None
+        } else {
+            let size = format_size(entry.size);
+            Some(match &preview.body {
+                PreviewBody::Image { width, height, .. }
+                    if file_kind(entry) != FileKind::Video && entry.extension() != "svg" =>
+                {
+                    format!("{size}  ·  {width} × {height}")
+                }
+                _ => size,
+            })
+        };
         let pages = match &preview.body {
             PreviewBody::Pdf(view) => view.render.pages > 1,
             PreviewBody::Slides(view) => view.deck.slides.len() > 1,
@@ -3112,70 +3163,64 @@ impl Explorer {
                 .children(keys.iter().copied().map(key_cap))
                 .child(div().ml(theme::s_2()).child(label))
         };
-        let up = -std::f32::consts::FRAC_PI_2;
         div()
             .h(theme::h_ctx())
             .flex_none()
             .flex()
             .items_center()
-            .gap(theme::s_16())
-            .pl(theme::s_16())
-            .pr(theme::s_8())
+            .gap(theme::s_8())
+            .px(theme::s_16())
             .text_size(theme::fs_12())
             .text_color(theme::text_subtle_raised())
-            .when(width >= look_hints_min_w(), |d| {
-                d.child(hint(&["↑", "↓"], t!("preview.ql_key_move").into_owned()))
-                    .when(pages, |d| {
-                        d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
-                    })
-                    .child(if self.audio_look.is_some() {
-                        hint(&["Space"], "Play / pause".to_owned())
-                    } else {
-                        hint(&["Enter"], t!("menu.open").into_owned())
-                    })
-                    .child(hint(&["Esc"], t!("toast.close").into_owned()))
-            })
-            .child(div().flex_1())
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .flex_none()
                     .items_center()
-                    .gap(theme::s_2())
-                    .child(super::view::ghost_button_turned(
-                        "ql-prev-item",
-                        crate::assets::Icon::ChevronRight,
-                        up,
-                        index.is_some_and(|i| i > 0),
-                        format!("{} (↑)", t!("preview.prev_item")),
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.look_step(false, cx)),
-                    ))
+                    .gap(theme::s_8())
+                    .overflow_hidden()
+                    .when(width >= look_hints_min_w() + theme::scaled_px(120.), |d| {
+                        d.child(hint(&["↑", "↓"], t!("preview.ql_key_move").into_owned()))
+                            .when(pages, |d| {
+                                d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
+                            })
+                            .child(if self.audio_look.is_some() {
+                                hint(&["Space"], "Play / pause".to_owned())
+                            } else {
+                                hint(&["Enter"], t!("menu.open").into_owned())
+                            })
+                            .child(hint(&["Esc"], t!("toast.close").into_owned()))
+                    }),
+            )
+            .children(details.map(|details| {
+                div()
+                    .id("ql-file-details")
+                    .debug_selector(|| "ql-file-details".into())
+                    .max_w(width / 2.)
+                    .truncate()
+                    .text_color(theme::text_muted())
+                    .child(details)
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_end()
+                    .overflow_hidden()
                     .child(
-                        div()
-                            .min_w(crate::theme::scaled_px(56.))
-                            .flex()
-                            .justify_center()
-                            .text_color(theme::text_muted())
-                            .child(
-                                t!(
-                                    "preview.position",
-                                    index =
-                                        arke_core::format::format_count(index.map_or(0, |i| i + 1)),
-                                    total = arke_core::format::format_count(total)
-                                )
-                                .into_owned(),
-                            ),
-                    )
-                    .child(div().debug_selector(|| "ql-next-item".into()).child(
-                        super::view::ghost_button_turned(
-                            "ql-next-item",
-                            crate::assets::Icon::ChevronRight,
-                            -up,
-                            index.is_some_and(|i| i + 1 < total),
-                            format!("{} (↓)", t!("preview.next_item")),
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.look_step(true, cx)),
+                        div().truncate().child(
+                            t!(
+                                "preview.position",
+                                index = arke_core::format::format_count(
+                                    self.current_cursor().map_or(0, |i| i + 1)
+                                ),
+                                total = arke_core::format::format_count(self.list_len()),
+                            )
+                            .into_owned(),
                         ),
-                    )),
+                    ),
             )
     }
 
@@ -3805,6 +3850,14 @@ impl Explorer {
         look_stage(self.screen.0)
     }
 
+    fn look_pdf_list_frame(&self) -> gpui::Size<Pixels> {
+        let stage = self.look_area();
+        gpui::size(
+            (stage.width - theme::s_12() * 2.).max(px(1.)),
+            (stage.height - px(2.)).max(px(1.)),
+        )
+    }
+
     /// Box a PDF page fits in on the stage (inside the room around it).
     fn look_page_area(&self) -> gpui::Size<Pixels> {
         let stage = self.look_area();
@@ -3869,8 +3922,7 @@ impl Explorer {
             .saturating_add_signed(steps as isize)
             .min(last);
         if next != self.zoom.doc {
-            self.zoom.doc = next;
-            cx.notify();
+            self.apply_doc_zoom(next, cx);
         }
     }
 
@@ -3907,39 +3959,40 @@ impl Explorer {
     /// Document zoom back to 100%.
     fn reset_doc_zoom(&mut self, cx: &mut Context<Self>) {
         if self.zoom.doc != DOC_ZOOM_NORMAL {
-            self.zoom.doc = DOC_ZOOM_NORMAL;
-            cx.notify();
+            self.apply_doc_zoom(DOC_ZOOM_NORMAL, cx);
         }
     }
 
-    /// Plain wheel over a PDF or slides in Quick Look: scrolls the page while it can (zoomed in),
-    /// then turns to the next or previous one, landing on its top or bottom so reading flows on.
-    /// Returns whether the wheel was used for a page turn.
-    fn look_wheel_pages(&mut self, delta: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let (pages, scrolls) = match self.preview.as_ref().map(|p| &p.body) {
-            // The fitted page isn't in a scroll view; only a zoomed one is.
-            Some(PreviewBody::Pdf(view)) => (view.render.pages, self.doc_zoom() > 1.),
-            Some(PreviewBody::Slides(view)) => (
-                u32::try_from(view.deck.slides.len()).unwrap_or(u32::MAX),
-                true,
-            ),
-            _ => return false,
+    fn apply_doc_zoom(&mut self, zoom: usize, cx: &mut Context<Self>) {
+        if let Some(PreviewBody::Pdf(view)) = self.preview.as_ref().map(|p| &p.body)
+            && view.render.pages > 1
+        {
+            let page = view.quick_look.middle(self.look_pdf_list_frame(), view, self.doc_zoom());
+            self.look_scrollbar.wheel.cancel();
+            view.quick_look.jump_to(page);
+        }
+        self.zoom.doc = zoom;
+        cx.notify();
+    }
+
+    /// Turns a slide with the wheel when it reaches a scroll edge.
+    fn look_wheel_slides(&mut self, delta: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(PreviewBody::Slides(view)) = self.preview.as_ref().map(|p| &p.body) else {
+            return false;
         };
-        if pages < 2 || delta.y == px(0.) {
+        if view.deck.slides.len() < 2 || delta.y == px(0.) {
             return false;
         }
         let down = delta.y < px(0.);
-        if scrolls {
-            let (offset, max) = (self.look_scroll.offset().y, self.look_scroll.max_offset().y);
-            let at_edge = if down {
-                offset <= -max + px(0.5)
-            } else {
-                offset >= px(-0.5)
-            };
-            if !at_edge {
-                self.zoom.wheel = 0.;
-                return false;
-            }
+        let (offset, max) = (self.look_scroll.offset().y, self.look_scroll.max_offset().y);
+        let at_edge = if down {
+            offset <= -max + px(0.5)
+        } else {
+            offset >= px(-0.5)
+        };
+        if !at_edge {
+            self.zoom.wheel = 0.;
+            return false;
         }
         let line = crate::theme::scaled_px(20.);
         self.zoom.wheel += delta.y / (line * 3.);
@@ -3949,10 +4002,9 @@ impl Explorer {
         self.zoom.wheel = 0.;
         let turn = if down { PageTurn::Next } else { PageTurn::Prev };
         let x = self.look_scroll.offset().x;
-        let before = self.look_page();
-        self.turn_pdf_page(turn, cx);
-        // At the first or last page nothing turns and the page stays where it is.
-        if self.look_page() != before {
+        let before = view.page;
+        self.turn_slide(turn, cx);
+        if matches!(self.preview.as_ref().map(|p| &p.body), Some(PreviewBody::Slides(view)) if view.page != before) {
             self.look_scroll.set_offset(point(x, px(0.)));
             if !down {
                 // Going back lands at the page's end.
@@ -3962,19 +4014,21 @@ impl Explorer {
         true
     }
 
-    /// The PDF page or slide Quick Look shows (or is about to).
-    fn look_page(&self) -> Option<usize> {
-        match self.preview.as_ref().map(|p| &p.body) {
-            Some(PreviewBody::Pdf(view)) => {
-                Some(view.pending.map_or(view.page, |(page, _)| page) as usize)
-            }
-            Some(PreviewBody::Slides(view)) => Some(view.page),
-            _ => None,
-        }
+    #[cfg(test)]
+    pub(crate) fn quick_look_pdf_page_for_test(&self) -> Option<u32> {
+        let PreviewBody::Pdf(view) = &self.preview.as_ref()?.body else {
+            return None;
+        };
+        Some(
+            if self.quick_look && view.render.pages > 1 {
+                view.quick_look.middle(self.look_pdf_list_frame(), view, self.doc_zoom())
+            } else {
+                view.page
+            },
+        )
     }
 
-    /// Invisible layer over Quick Look's stage taking Ctrl+wheel (zoom) and, on PDFs and slides,
-    /// the wheel at a page's end (page turns) before the content scrolls (capture phase).
+    /// Captures Ctrl+wheel for zoom and wheel input at the end of a slide.
     fn look_wheel_capture(cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
         canvas(
@@ -3995,7 +4049,7 @@ impl Explorer {
                             this.look_zoom_wheel(e.position, delta.y / (line * 3.), scale, cx);
                             return true;
                         }
-                        this.look_wheel_pages(delta, cx)
+                        this.look_wheel_slides(delta, cx)
                     });
                     if used {
                         cx.stop_propagation();

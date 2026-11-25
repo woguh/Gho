@@ -117,18 +117,9 @@ fn ctrl_wheel_zooms_text_in_quick_look(cx: &mut TestAppContext) {
     assert!(!view.update(cx, |v, _| v.quick_look));
 }
 
-/// Page and page count of the PDF on screen.
-fn pdf_page(v: &Explorer) -> Option<u32> {
-    match v.preview.as_ref().map(|p| &p.body) {
-        Some(PreviewBody::Pdf(view)) if view.render.pages == 5 => Some(view.page),
-        _ => None,
-    }
-}
-
-/// On a PDF the wheel turns pages; zoomed in, it first scrolls the page, then turns to the next
-/// one at its top.
+/// Zoomed pages remain in the same continuous PDF list.
 #[gpui::test]
-fn wheel_turns_pdf_pages_after_scrolling_them(cx: &mut TestAppContext) {
+fn zoomed_pdf_scrolls_across_page_breaks(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
     let shell = Arc::new(FakeShell::default());
@@ -136,64 +127,27 @@ fn wheel_turns_pdf_pages_after_scrolling_them(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\p"));
     cx.simulate_resize(gpui::size(px(1200.), px(800.)));
     cx.simulate_keystrokes("down space");
-    wait_until(cx, &view, "page 0", |v| pdf_page(v) == Some(0));
+    wait_until(cx, &view, "first PDF page", |v| {
+        v.quick_look_pdf_page_for_test() == Some(0)
+    });
     cx.run_until_parked();
 
-    wheel(cx, -3., Modifiers::none());
-    wait_until(cx, &view, "page 1", |v| pdf_page(v) == Some(1));
-    wheel(cx, 3., Modifiers::none());
-    wait_until(cx, &view, "back to page 0", |v| pdf_page(v) == Some(0));
-
-    // Zoomed in, the page is taller than the stage and is rendered for the larger box.
-    let fitted = shell
-        .pdf_renders
-        .lock()
-        .last()
-        .map(|r| r.2)
-        .expect("rendered");
+    let fitted = cx.debug_bounds("ql-pdf-page-1").expect("fitted first page");
     wheel(cx, 3., ctrl());
-    wheel(cx, 3., ctrl());
-    wheel(cx, 3., ctrl());
-    // The larger render runs in the background.
-    let rendered_larger = || {
-        shell
-            .pdf_renders
-            .lock()
-            .last()
-            .is_some_and(|r| r.2.1 > fitted.1)
-    };
-    wait_until(cx, &view, "zoomed page rendered larger", |_| {
-        rendered_larger()
+    let list = cx.debug_bounds("ql-pdf-pages").expect("continuous PDF list");
+    let zoomed = cx.debug_bounds("ql-pdf-page-1").expect("zoomed first page");
+    assert!(zoomed.size.height > fitted.size.height);
+    cx.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), -zoomed.size.height + list.size.height / 2.)),
+        ..ScrollEvent::default()
     });
-    assert_eq!(view.update(cx, |v, _| pdf_page(v)), Some(0));
-    assert!(view.update(cx, |v, _| v.look_scroll.max_offset().y) > px(0.));
+    cx.run_until_parked();
 
-    wheel(cx, -1., Modifiers::none());
-    assert!(
-        view.update(cx, |v, _| v.look_scroll.offset().y) < px(0.),
-        "the first notch scrolls the page"
-    );
-    assert_eq!(view.update(cx, |v, _| pdf_page(v)), Some(0));
-    // Stop once the turn is asked for: the page renders in the background, and more notches
-    // before it lands would scroll the new page.
-    let turning_to = |v: &Explorer| match v.preview.as_ref().map(|p| &p.body) {
-        Some(PreviewBody::Pdf(view)) => Some(view.turning_to()),
-        _ => None,
-    };
-    for _ in 0..60 {
-        if view.update(cx, |v, _| turning_to(v)) == Some(1) {
-            break;
-        }
-        wheel(cx, -3., Modifiers::none());
-    }
-    wait_until(cx, &view, "page 1 after scrolling", |v| {
-        pdf_page(v) == Some(1)
-    });
-    assert_eq!(
-        view.update(cx, |v, _| v.look_scroll.offset().y),
-        px(0.),
-        "the next page starts at its top"
-    );
+    let first = cx.debug_bounds("ql-pdf-page-1").expect("end of page one");
+    let second = cx.debug_bounds("ql-pdf-page-2").expect("start of page two");
+    assert!(first.top() < list.top() && first.bottom() > list.top());
+    assert!(second.top() > list.top() && second.top() < list.bottom());
 }
 
 fn quicklook_on(cx: &mut VisualTestContext, on: bool) {

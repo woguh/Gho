@@ -13,7 +13,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, Pixels, UniformListScrollHandle, div, prelude::*, px, uniform_list,
+    AnyElement, App, Context, ListHorizontalSizingBehavior, Pixels, UniformListScrollHandle, div,
+    prelude::*, px, size, uniform_list,
 };
 use rust_i18n::t;
 
@@ -35,7 +36,36 @@ fn gap() -> gpui::Pixels {
     theme::s_8()
 }
 
-/// The pane's pages of the PDF on screen.
+#[derive(Clone, Copy)]
+pub(super) enum PdfList {
+    Pane,
+    QuickLook,
+}
+
+impl PdfList {
+    fn pages(self, view: &PdfView) -> &PanePages {
+        match self {
+            Self::Pane => &view.pane,
+            Self::QuickLook => &view.quick_look,
+        }
+    }
+
+    fn pages_mut(self, view: &mut PdfView) -> &mut PanePages {
+        match self {
+            Self::Pane => &mut view.pane,
+            Self::QuickLook => &mut view.quick_look,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Pane => "pane-pdf",
+            Self::QuickLook => "ql-pdf",
+        }
+    }
+}
+
+/// The visible pages of a PDF in one surface.
 #[derive(Default)]
 pub(crate) struct PanePages {
     scroll: UniformListScrollHandle,
@@ -55,8 +85,39 @@ pub(crate) struct PanePages {
 }
 
 impl PanePages {
+    pub(super) fn jump_to(&self, page: u32) {
+        self.scroll
+            .scroll_to_item_strict(page as usize, gpui::ScrollStrategy::Top);
+    }
+
+    fn visible(&self, frame: gpui::Size<Pixels>, slot: Pixels, pages: u32) -> Range<u32> {
+        let top = -self.scroll.0.borrow().base_handle.offset().y;
+        in_view(top, frame.height, slot + gap(), pages)
+    }
+
+    pub(super) fn middle(&self, frame: gpui::Size<Pixels>, view: &PdfView, zoom: f32) -> u32 {
+        let pages = view.render.pages;
+        let slot = slot_h(
+            frame.width,
+            frame.height,
+            self.aspect.unwrap_or_else(|| aspect_of(&view.render)),
+        ) * zoom;
+        let base = self.scroll.0.borrow().base_handle.clone();
+        let top = -base.offset().y;
+        if top > px(0.) && top + frame.height + px(1.) >= (slot + gap()) * pages as f32 {
+            pages.saturating_sub(1)
+        } else {
+            in_view(top + frame.height / 2., px(0.), slot + gap(), pages)
+                .start
+                .min(pages.saturating_sub(1))
+        }
+    }
+
     /// Pages worth keeping: the ones in view and [`NEAR`] on each side.
     fn keep(&self, pages: u32) -> Range<u32> {
+        if self.visible.is_empty() {
+            return 0..0;
+        }
         self.visible.start.saturating_sub(NEAR)..(self.visible.end + NEAR).min(pages)
     }
 
@@ -81,15 +142,15 @@ impl PanePages {
 
     /// Frees every page. Deferred: this runs while a window draws (the preview changes during
     /// render), and `drop_image` skips the window being drawn.
-    pub(super) fn release(self, cx: &mut App) {
-        if self.kept.is_empty() {
-            return;
+    pub(super) fn clear_images(&mut self, cx: &mut App) {
+        self.visible = 0..0;
+        for (_, _, page) in self.kept.drain(..) {
+            crate::media::drop_image_later(page.image, cx);
         }
-        cx.defer(move |cx| {
-            for (_, _, page) in self.kept {
-                crate::media::drop_image_later(page.image, cx);
-            }
-        });
+    }
+
+    pub(super) fn release(mut self, cx: &mut App) {
+        self.clear_images(cx);
     }
 
     /// Pages kept now (tests).
@@ -105,6 +166,7 @@ impl PanePages {
 /// A page rendered for the pane's list, on its way to the UI thread.
 pub(crate) struct RenderedPage {
     generation: u64,
+    surface: PdfList,
     page: u32,
     /// Box it was rendered for
     target: (u32, u32),
@@ -173,44 +235,61 @@ impl Explorer {
     /// in the middle of the frame named at the bottom.
     pub(super) fn pane_pdf_pages(
         &self,
+        surface: PdfList,
         view: &PdfView,
         frame: gpui::Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let aspect = view.pane.aspect.unwrap_or_else(|| aspect_of(&view.render));
-        let slot = slot_h(frame.width, frame.height, aspect);
-        let pages = view.render.pages;
-        let base = view.pane.scroll.0.borrow().base_handle.clone();
-        // From the scroll offset, not the range the list asks to build: it also builds the first
-        // row on every frame to measure it, which would keep the first pages wanted.
-        let top = -base.offset().y;
-        let visible = in_view(top, frame.height, slot + gap(), pages);
-        // The page in the middle; at the end the last one, which may never get there.
-        let at_end = top > px(0.) && top + frame.height + px(1.) >= (slot + gap()) * pages as f32;
-        let middle = if at_end {
-            pages.saturating_sub(1)
-        } else {
-            in_view(top + frame.height / 2., px(0.), slot + gap(), pages).start
+        let state = surface.pages(view);
+        let aspect = state.aspect.unwrap_or_else(|| aspect_of(&view.render));
+        let zoom = match surface {
+            PdfList::Pane => 1.,
+            PdfList::QuickLook => self.doc_zoom(),
         };
-        let width = frame.width;
+        let slot = slot_h(frame.width, frame.height, aspect) * zoom;
+        let width = frame.width.max((slot / aspect).min(frame.width * zoom));
+        let area = size(width, slot);
+        let pages = view.render.pages;
+        let base = state.scroll.0.borrow().base_handle.clone();
+        let middle = state.middle(frame, view, zoom);
+        let id = surface.id();
         let list = uniform_list(
-            "pane-pdf-pages",
+            id,
             pages as usize,
             cx.processor(move |this, range: Range<usize>, _window, cx| {
-                this.pane_pdf_rows(range, visible.clone(), width, slot, cx)
+                this.pane_pdf_rows(surface, range, frame, area, cx)
             }),
         )
-        .track_scroll(&view.pane.scroll)
-        .size_full();
+        .track_scroll(&state.scroll)
+        .w_full()
+        .h(frame.height);
+        let pans = width > frame.width;
+        let list = list.when(pans, |list| {
+            list.with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        });
+        let scrollbar = match surface {
+            PdfList::Pane => &self.preview_scrollbar,
+            PdfList::QuickLook => &self.look_scrollbar,
+        };
         div()
             .relative()
-            .size_full()
-            .debug_selector(|| "pane-pdf-pages".into())
-            .child(self.preview_scrollbar.wheel.attach(list, base.clone()))
+            .w_full()
+            .h(frame.height)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .debug_selector(move || format!("{id}-pages"))
+            .child(scrollbar.wheel.attach(list, base.clone()))
             .child(crate::scrollbar::scrollbar(
-                base,
-                std::rc::Rc::clone(&self.preview_scrollbar),
+                base.clone(),
+                std::rc::Rc::clone(scrollbar),
             ))
+            .when(pans, |d| {
+                d.child(crate::scrollbar::hscrollbar(
+                    base,
+                    std::rc::Rc::clone(&self.look_hscrollbar),
+                ))
+            })
             .child(
                 div()
                     .absolute()
@@ -247,14 +326,17 @@ impl Explorer {
     /// neighbors.
     fn pane_pdf_rows(
         &mut self,
+        surface: PdfList,
         range: Range<usize>,
-        visible: Range<u32>,
-        width: Pixels,
-        slot: Pixels,
+        frame: gpui::Size<Pixels>,
+        area: gpui::Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let width = area.width;
+        let slot = area.height;
         let scale = self.screen.1;
-        let target = (device(width, scale), device(slot, scale));
+        let shrink = (super::PDF_ZOOM_SIDE / (f32::from(width.max(slot)) * scale).max(1.)).min(1.);
+        let target = (device(width * shrink, scale), device(slot * shrink, scale));
         let generation = self.preview_gen;
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
@@ -270,7 +352,8 @@ impl Explorer {
             && fills((view.render.width, view.render.height), target))
         .then_some(view.page);
         let first = view.render.clone();
-        let list = &mut view.pane;
+        let list = surface.pages_mut(view);
+        let visible = list.visible(frame, slot, pages);
         list.aspect.get_or_insert_with(|| aspect_of(&first));
         list.target = target;
         let (start, end) = (visible.start, visible.end);
@@ -297,6 +380,7 @@ impl Explorer {
                 let render = render_page(shell.as_ref(), &path, page, target);
                 let _ = tx.send(AppEvent::PanePdfPage(RenderedPage {
                     generation,
+                    surface,
                     page,
                     target,
                     render,
@@ -308,9 +392,8 @@ impl Explorer {
         if stray {
             // Not now: `drop_image` skips the window being drawn, which would keep the pixels.
             let this = cx.entity();
-            cx.defer(move |cx| this.update(cx, Self::evict_pane_pages));
+            cx.defer(move |cx| this.update(cx, |this, cx| this.evict_pane_pages(surface, cx)));
         }
-        let area = gpui::size(width, slot);
         range
             .map(|ix| {
                 let page = u32::try_from(ix).unwrap_or(u32::MAX);
@@ -324,7 +407,7 @@ impl Explorer {
                     .w(width)
                     .h(slot + gap())
                     .pb(gap())
-                    .debug_selector(move || format!("pane-pdf-page-{}", page + 1))
+                    .debug_selector(move || format!("{}-page-{}", surface.id(), page + 1))
                     .child(if let Some(render) = image {
                         Self::pdf_page_view(render, area, false)
                     } else {
@@ -341,10 +424,7 @@ impl Explorer {
                         } else {
                             super::pulsing(
                                 sheet,
-                                gpui::ElementId::NamedInteger(
-                                    "pane-pdf-wait".into(),
-                                    u64::from(page),
-                                ),
+                                gpui::ElementId::NamedInteger(surface.id().into(), u64::from(page)),
                             )
                         }
                     })
@@ -357,6 +437,7 @@ impl Explorer {
     pub(crate) fn handle_pane_pdf_page(&mut self, rendered: RenderedPage, cx: &mut Context<Self>) {
         let RenderedPage {
             generation,
+            surface,
             page,
             target,
             render,
@@ -369,7 +450,7 @@ impl Explorer {
             return;
         };
         let pages = view.render.pages;
-        let list = &mut view.pane;
+        let list = surface.pages_mut(view);
         list.pending.retain(|&(p, t)| (p, t) != (page, target));
         match render {
             None => list.failed.push(page),
@@ -386,12 +467,12 @@ impl Explorer {
     }
 
     /// Frees the pages scrolled away from, and the farthest ones over [`MAX_KEPT`].
-    fn evict_pane_pages(&mut self, cx: &mut Context<Self>) {
+    fn evict_pane_pages(&mut self, surface: PdfList, cx: &mut Context<Self>) {
         let Some(PreviewBody::Pdf(view)) = self.preview.as_mut().map(|p| &mut p.body) else {
             return;
         };
         let pages = view.render.pages;
-        let list = &mut view.pane;
+        let list = surface.pages_mut(view);
         let keep = list.keep(pages);
         let mut gone: Vec<PdfPage> = list
             .kept

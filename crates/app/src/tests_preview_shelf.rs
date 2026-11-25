@@ -10,7 +10,9 @@ use std::sync::Arc;
 /// Page and page count of the PDF on screen.
 fn pdf_page(v: &Explorer) -> Option<(u32, u32)> {
     match v.preview.as_ref().map(|p| &p.body) {
-        Some(PreviewBody::Pdf(view)) => Some((view.page, view.render.pages)),
+        Some(PreviewBody::Pdf(view)) => {
+            Some((v.quick_look_pdf_page_for_test()?, view.render.pages))
+        }
         _ => None,
     }
 }
@@ -28,11 +30,41 @@ fn quick_look_turns_pdf_pages(cx: &mut TestAppContext) {
     fs.set_content(Path::new(r"C:\p\b.txt"), b"hello".to_vec());
     let shell = Arc::new(FakeShell::default());
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(780.)));
     wait_until(cx, &view, "load", loaded(r"C:\p"));
     cx.simulate_keystrokes("down space");
     assert!(view.update(cx, |v, _| v.quick_look));
     wait_page(cx, &view, 0);
-    // Left/Right, Page Up/Down, Home/End turn pages and stop at the ends.
+    let list = cx
+        .debug_bounds("ql-pdf-pages")
+        .expect("continuous PDF list");
+    let scroll = |cx: &mut VisualTestContext, dy| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), dy)),
+            ..gpui::ScrollEvent::default()
+        });
+        cx.run_until_parked();
+    };
+    let page = cx
+        .debug_bounds("ql-pdf-page-1")
+        .expect("first page is drawn");
+    scroll(cx, -page.size.height * 0.4);
+    let first = cx.debug_bounds("ql-pdf-page-1").unwrap_or_else(|| {
+        panic!(
+            "page one remains in view, initially {page:?}, viewport {list:?}, next {:?}",
+            cx.debug_bounds("ql-pdf-page-2")
+        )
+    });
+    let second = cx
+        .debug_bounds("ql-pdf-page-2")
+        .expect("page two scrolls into view");
+    assert!(first.top() < list.top() && first.bottom() > list.top());
+    assert!(second.top() > list.top() && second.top() < list.bottom());
+    scroll(cx, list.size.height);
+    wait_page(cx, &view, 0);
+
+    // Left/Right, Page Up/Down, Home/End jump through the continuous list.
     cx.simulate_keystrokes("right");
     wait_page(cx, &view, 1);
     cx.simulate_keystrokes("pagedown");
@@ -48,15 +80,18 @@ fn quick_look_turns_pdf_pages(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(view.update(cx, |v, _| pdf_page(v)), Some((0, 5)));
     assert_eq!(view.update(cx, |v, _| selected_names(v)), ["a.pdf"]);
-    // Every page was rendered off the UI thread for Quick Look's box; page 0 came from the cache
-    // the second time.
-    let renders = shell.pdf_renders.lock().clone();
-    let pages: Vec<u32> = renders.iter().map(|(_, page, _)| *page).collect();
-    assert_eq!(pages, [0, 1, 2, 4]);
-    assert!(
-        renders
+    wait_until(cx, &view, "background page rendering", |_| {
+        let renders = shell.pdf_renders.lock();
+        [0, 1, 2, 4]
             .iter()
-            .all(|(path, _, (w, h))| { path == Path::new(r"C:\p\a.pdf") && *w > 100 && *h > 100 })
+            .all(|wanted| renders.iter().any(|(_, page, _)| page == wanted))
+    });
+    assert!(
+        shell
+            .pdf_renders
+            .lock()
+            .iter()
+            .all(|(path, _, (w, h))| path == Path::new(r"C:\p\a.pdf") && *w > 100 && *h > 100)
     );
     // Up and Down still move between files.
     cx.simulate_keystrokes("down");
@@ -69,11 +104,7 @@ fn quick_look_turns_pdf_pages(cx: &mut TestAppContext) {
     assert_eq!(view.update(cx, |v, _| selected_names(v)), ["b.txt"]);
     cx.simulate_keystrokes("up");
     wait_page(cx, &view, 0);
-    assert_eq!(
-        shell.pdf_renders.lock().len(),
-        4,
-        "the first page was cached"
-    );
+    assert!(cx.debug_bounds("ql-pdf-page-1").is_some());
 }
 
 /// An online-only PDF is never rendered (that would download it).

@@ -6113,7 +6113,9 @@ fn quick_look_buttons_move_and_open(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("ql-empty-open").is_some());
-    cx.simulate_keystrokes("up up");
+    click(cx, "ql-prev-item");
+    wait_until(cx, &view, "previous item", previewing("a.txt"));
+    click(cx, "ql-prev-item");
     wait_until(cx, &view, "back on the folder", previewing("sub"));
     click(cx, "ql-open");
     wait_until(cx, &view, "entered", loaded(r"C:\q\sub"));
