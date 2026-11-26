@@ -16,6 +16,8 @@ pub(crate) const THIRD_PARTY_LICENSES: &str = concat!(
     include_str!("../../../THIRD_PARTY_LICENSES.md"),
     "\n\n## Allo\n\n",
     include_str!("../assets/fonts/Allo-OFL.txt"),
+    "\n\n## Inter\n\n",
+    include_str!("../assets/fonts/Inter-OFL.txt"),
 );
 
 /// Release channel, ordered from most stable to newest.

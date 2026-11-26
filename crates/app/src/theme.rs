@@ -24,28 +24,86 @@ use crate::assets::Icon;
 
 const WINDOWS_UI_FONT: &str = "Segoe UI Variable Text";
 static DEFAULT_UI_FONT: OnceLock<&'static str> = OnceLock::new();
+pub(crate) const DEFAULT_ALLO_LABEL: &str = "Allo Medium";
+const BUNDLED_FONTS: [(&str, &str, FontWeight, &[u8]); 5] = [
+    (
+        "Allo Medium",
+        "Allo",
+        FontWeight::MEDIUM,
+        include_bytes!("../assets/fonts/Allo-Medium.otf"),
+    ),
+    (
+        "Allo SemiBold",
+        "Allo",
+        FontWeight::SEMIBOLD,
+        include_bytes!("../assets/fonts/Allo-SemiBold.otf"),
+    ),
+    (
+        "Inter Regular",
+        "Inter",
+        FontWeight::NORMAL,
+        include_bytes!("../assets/fonts/Inter-Regular.otf"),
+    ),
+    (
+        "Inter Medium",
+        "Inter",
+        FontWeight::MEDIUM,
+        include_bytes!("../assets/fonts/Inter-Medium.otf"),
+    ),
+    (
+        "Inter SemiBold",
+        "Inter",
+        FontWeight::SEMIBOLD,
+        include_bytes!("../assets/fonts/Inter-SemiBold.otf"),
+    ),
+];
 
-/// Loads Gho's bundled Allo faces into the app's private font collection.
+pub(crate) fn bundled_font_labels() -> impl Iterator<Item = &'static str> {
+    BUNDLED_FONTS.iter().map(|(label, _, _, _)| *label)
+}
+
+pub(crate) fn ui_font_label(label: &str) -> &str {
+    match label {
+        "" | "Allo" | "Allo Thin" | "Allo Extra Light" | "Allo Light" | "Allo Regular" => {
+            DEFAULT_ALLO_LABEL
+        }
+        "Allo Bold" | "Allo Extra Bold" | "Allo Black" => "Allo SemiBold",
+        _ => label,
+    }
+}
+
+pub(crate) fn ui_font_choice(label: &str) -> (&str, FontWeight) {
+    let label = ui_font_label(label);
+    BUNDLED_FONTS
+        .iter()
+        .find(|(name, _, _, _)| name.eq_ignore_ascii_case(label))
+        .map_or((label, FontWeight::NORMAL), |(_, family, weight, _)| {
+            let family = if *family == "Allo" { default_ui_font() } else { family };
+            (family, *weight)
+        })
+}
+
+/// Loads Gho's bundled UI faces into the app's private font collection.
 pub(crate) fn register_ui_fonts(cx: &gpui::App) {
     let text = cx.text_system();
-    let faces: Vec<Cow<'static, [u8]>> = vec![
-        Cow::Borrowed(include_bytes!("../assets/fonts/Allo-Medium.otf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Allo-SemiBold.otf")),
-    ];
+    let faces = BUNDLED_FONTS
+        .iter()
+        .map(|(_, _, _, bytes)| Cow::Borrowed(*bytes))
+        .collect();
     DEFAULT_UI_FONT.get_or_init(|| {
         if let Err(error) = text.add_fonts(faces) {
-            log::warn!("Could not load Allo: {error:#}");
+            log::warn!("Could not load bundled UI fonts: {error:#}");
             return WINDOWS_UI_FONT;
         }
-        // DirectWrite may expose the typographic family or individual legacy families.
-        let family = ["Allo", "Allo Medium"]
-            .into_iter()
-            .find(|family| {
-                let font = gpui::font(*family);
-                text.get_font_for_id(text.resolve_font(&font))
-                    .is_some_and(|resolved| resolved.family == *family)
-            })
-            .unwrap_or(WINDOWS_UI_FONT);
+        let font = gpui::font("Allo");
+        let family = if text
+            .get_font_for_id(text.resolve_font(&font))
+            .is_some_and(|resolved| resolved.family == "Allo")
+        {
+            "Allo"
+        } else {
+            WINDOWS_UI_FONT
+        };
         log::info!("Default interface font: {family}");
         family
     });
@@ -59,10 +117,10 @@ pub(crate) fn default_ui_font() -> &'static str {
 static FONT: parking_lot::RwLock<Option<gpui::SharedString>> = parking_lot::RwLock::new(None);
 
 /// UI font.
-pub(crate) fn ui_font() -> gpui::SharedString {
-    FONT.read()
-        .clone()
-        .unwrap_or_else(|| default_ui_font().into())
+fn selected_ui_font() -> (gpui::SharedString, FontWeight) {
+    let selected = FONT.read();
+    let (family, weight) = ui_font_choice(selected.as_deref().unwrap_or_default());
+    (family.to_owned().into(), weight)
 }
 
 /// Sets the UI font (empty string means default). Returns whether it changed.
@@ -85,7 +143,11 @@ pub(crate) trait UiFont: gpui::Styled + Sized {
     #[must_use]
     fn ui_font(mut self) -> Self {
         let style = self.text_style();
-        style.font_family = Some(ui_font());
+        let (family, weight) = selected_ui_font();
+        style.font_family = Some(family);
+        if style.font_weight.is_none() {
+            style.font_weight = Some(weight);
+        }
         self
     }
 }
@@ -94,11 +156,12 @@ impl<T: gpui::Styled> UiFont for T {}
 
 /// The UI font at `weight`, for measuring text before layout.
 pub(crate) fn ui_font_at(weight: FontWeight) -> gpui::Font {
+    let (family, base_weight) = selected_ui_font();
     gpui::Font {
-        family: ui_font(),
+        family,
         features: gpui::FontFeatures::default(),
         fallbacks: None,
-        weight,
+        weight: if weight == FontWeight::NORMAL { base_weight } else { weight },
         style: gpui::FontStyle::Normal,
     }
 }

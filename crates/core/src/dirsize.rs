@@ -45,21 +45,24 @@ pub struct SubSize {
 
 type SubDir = (PathBuf, Option<SystemTime>);
 
-/// Adds one directory's files to `total` and returns its subfolders. `None` if unreadable.
-fn scan(fs: &dyn Fs, dir: &Path, total: &mut DirSize) -> Option<Vec<SubDir>> {
-    let mut dirs = Vec::new();
+/// Adds one directory's files to `total` and hands its subfolders to the caller.
+fn scan(
+    fs: &dyn Fs,
+    dir: &Path,
+    total: &mut DirSize,
+    mut subdir: impl FnMut(SubDir),
+) -> Option<()> {
     fs.scan_sizes(dir, &mut |item| match item {
         SizeItem::File(bytes) => {
             total.bytes += bytes;
             total.files += 1;
         }
-        SizeItem::Dir { name, modified } => dirs.push((dir.join(name), modified)),
+        SizeItem::Dir { name, modified } => subdir((dir.join(name), modified)),
         SizeItem::Unreadable => total.partial = true,
         // Links are skipped; the target is counted wherever it lives.
         SizeItem::Link | SizeItem::Skip => {}
     })
-    .ok()?;
-    Some(dirs)
+    .ok()
 }
 
 /// Total size of all files under `path`. `None` if cancelled or `path` itself is unreadable.
@@ -72,10 +75,14 @@ pub fn dir_size(fs: &dyn Fs, path: &Path, cancel: &AtomicBool) -> Option<DirSize
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        match scan(fs, &dir, &mut total) {
-            Some(dirs) => stack.extend(dirs.into_iter().map(|(path, _)| path)),
+        let siblings = stack.len();
+        match scan(fs, &dir, &mut total, |(path, _)| stack.push(path)) {
+            Some(()) => {}
             None if first => return None,
-            None => total.partial = true,
+            None => {
+                stack.truncate(siblings);
+                total.partial = true;
+            }
         }
         first = false;
     }
@@ -100,7 +107,8 @@ pub fn dir_size_tree(
         return None;
     }
     let mut total = DirSize::default();
-    let dirs = scan(fs, path, &mut total)?;
+    let mut dirs = Vec::new();
+    scan(fs, path, &mut total, |dir| dirs.push(dir))?;
     for (dir, modified) in dirs {
         match dir_size_tree(fs, &dir, depth - 1, cancel, found) {
             Some(size) => {

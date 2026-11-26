@@ -439,6 +439,7 @@ impl Workspace {
         let search_sub = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Changed) {
                 if let Some(page) = &this.settings_panel {
+                    page.wheel.cancel();
                     page.search_scroll
                         .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
                 }
@@ -1024,8 +1025,9 @@ impl Workspace {
             .as_ref()
             .filter(|p| self.shows(&p.owner))?;
         let s = SettingsStore::global(cx).read(cx).settings.clone();
-        let top_bar = self.render_settings_top_bar(window, cx);
+        let top_bar = self.render_settings_top_bar(window, page, cx);
         let compact = self.last_viewport_width < nav_compact_below();
+        let section_padding = if compact { theme::s_12() } else { theme::s_24() };
         let query = page.search.read(cx).text().trim().to_owned();
         let searching = !query.is_empty();
         let (categories, results) =
@@ -1195,7 +1197,7 @@ impl Workspace {
                                     .flex_none()
                                     .w_full()
                                     .when(index == last, |d| d.min_h_full())
-                                    .px(theme::s_24())
+                                    .px(section_padding)
                                     .pt(theme::s_16())
                                     .pb(theme::s_24())
                                     .flex()
@@ -1226,7 +1228,7 @@ impl Workspace {
                 );
         let body = page.wheel.attach(body, page.scroll.clone());
         let body = if searching {
-            setting_search::results(page, &query, results, cx)
+            setting_search::results(page, &query, results, section_padding, cx)
         } else {
             body.into_any_element()
         };
@@ -1294,7 +1296,7 @@ impl Workspace {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .child(setting_search::bar(page, searching, cx))
+                                    .child(setting_search::bar(page, searching, section_padding, cx))
                                     .child(
                                         div()
                                             .flex()
@@ -1306,14 +1308,11 @@ impl Workspace {
                                     ),
                             ),
                         )
-                        .when(!searching, |d| {
-                            d.child(crate::scrollbar::scrollbar(
-                                page.scroll.clone(),
-                                Rc::clone(&page.scrollbar_drag),
-                            ))
-                            .child(follow_scroll)
-                            .children(jump)
-                        })
+                        .child(crate::scrollbar::scrollbar(
+                            if searching { page.search_scroll.clone() } else { page.scroll.clone() },
+                            Rc::clone(&page.scrollbar_drag),
+                        ))
+                        .when(!searching, |d| d.child(follow_scroll).children(jump))
                         .children(self.render_uninstall_dialog(cx)),
                 )
                 .into_any_element(),
@@ -1324,15 +1323,18 @@ impl Workspace {
     fn render_settings_top_bar(
         &self,
         window: &Window,
+        page: &SettingsPage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let tabs = self.tab_strip_in_title(cx);
+        let show_title = tabs.is_none() || !page.owner.own_tab();
         div()
             .h(theme::h_bar())
             .flex_none()
             .flex()
             .items_center()
             .gap(theme::s_2())
-            .child(
+            .when(show_title, |d| d.child(
                 div()
                     .flex()
                     .flex_none()
@@ -1350,8 +1352,8 @@ impl Workspace {
                             .font_weight(theme::FW_STRONG)
                             .child(t!("settings.title").into_owned()),
                     ),
-            )
-            .child(self.tab_strip_in_title(cx).unwrap_or_else(|| {
+            ))
+            .child(tabs.unwrap_or_else(|| {
                 super::drag_area("settings-drag", cx)
                     .flex_1()
                     .h_full()
@@ -3273,21 +3275,19 @@ fn tint_body(s: &Settings) -> AnyElement {
 
 /// The short font list contains the built-ins and fonts the user has saved.
 fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement {
-    let family = if s.font.is_empty() {
-        theme::default_ui_font()
-    } else {
-        &s.font
-    };
+    let current = theme::ui_font_label(&s.font);
+    let (family, weight) = theme::ui_font_choice(current);
     let sample = div()
         .text_size(theme::fs_13())
         .text_color(theme::text_muted())
         .font_family(family.to_owned())
+        .font_weight(weight)
         .child(t!("settings.font_sample").into_owned())
         .into_any_element();
     let workspace = ui.workspace.clone();
     let toggle = div()
         .id("font")
-        .a11y_combo(family.to_owned(), page.font_picker_open)
+        .a11y_combo(current.to_owned(), page.font_picker_open)
         .flex()
         .items_center()
         .justify_between()
@@ -3299,7 +3299,7 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
         .bg(theme::wash())
         .hover(|d| d.bg(theme::wash_strong()))
         .cursor_pointer()
-        .child(family.to_owned())
+        .child(current.to_owned())
         .child(
             svg()
                 .path(Icon::ChevronRight.path())
@@ -3331,7 +3331,8 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
         return header;
     }
 
-    let mut saved = vec!["Allo".to_owned(), "Arial".to_owned()];
+    let mut saved: Vec<_> = theme::bundled_font_labels().map(str::to_owned).collect();
+    saved.push("Arial".to_owned());
     for name in &s.added_fonts {
         if !saved.iter().any(|item| item.eq_ignore_ascii_case(name)) {
             saved.push(name.clone());
@@ -3353,16 +3354,14 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
     let count = options.len();
     let browsing = page.browsing_fonts;
     let workspace = ui.workspace.clone();
-    let current = if s.font.is_empty() {
-        "Allo".to_owned()
-    } else {
-        s.font.clone()
-    };
+    let current = current.to_owned();
     let rows = uniform_list("font-choices", count, move |range, _, _| {
         range
             .map(|ix| {
                 let name = options[ix].clone();
-                let on = name == current;
+                let on = name.eq_ignore_ascii_case(&current);
+                let (family, weight) = theme::ui_font_choice(&name);
+                let family = family.to_owned();
                 let workspace = workspace.clone();
                 div()
                     .id(("font-choice", ix))
@@ -3378,7 +3377,7 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
                     .cursor_pointer()
                     .when(on, |d| d.bg(theme::wash_strong()))
                     .hover(|d| d.bg(theme::wash_strong()))
-                    .child(div().truncate().child(name.clone()))
+                    .child(div().truncate().font_family(family).font_weight(weight).child(name.clone()))
                     .children(on.then(|| {
                         svg()
                             .path(Icon::Check.path())
@@ -3388,8 +3387,8 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
                     .on_click(move |_, window, cx| {
                         set(cx, |settings| {
                             if browsing
-                                && !["Allo", "Arial"]
-                                    .iter()
+                                && !theme::bundled_font_labels()
+                                    .chain(["Allo", "Arial"])
                                     .any(|old| old.eq_ignore_ascii_case(&name))
                                 && !settings
                                     .added_fonts
@@ -3398,7 +3397,7 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
                             {
                                 settings.added_fonts.push(name.clone());
                             }
-                            settings.font = if name == "Allo" {
+                            settings.font = if name.eq_ignore_ascii_case("Allo") || name == theme::DEFAULT_ALLO_LABEL {
                                 String::new()
                             } else {
                                 name.clone()

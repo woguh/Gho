@@ -728,8 +728,15 @@ impl Workspace {
         let pinned = settings.pinned.clone();
         let recycle_pinned = settings.recycle_pinned;
         let favorites = self.favorites(cx);
-        // Up to 6 favorites use 3 large tiles per row; more shrink to 4 per row, like Arc.
         let large = favorites.len() <= FAVORITES_LARGE;
+        let width = theme::sidebar_full_width();
+        let columns = if width < theme::scaled_px(224.) {
+            2
+        } else if large || width < theme::scaled_px(300.) {
+            3
+        } else {
+            4
+        };
         let tile_count = favorites.len();
         let tiles: Vec<AnyElement> = favorites
             .into_iter()
@@ -789,7 +796,7 @@ impl Workspace {
                 .id("pin-tiles")
                 .debug_selector(|| "pin-tiles".to_owned())
                 .grid()
-                .grid_cols(if large { 3 } else { 4 })
+                .grid_cols(columns)
                 .gap(theme::s_4())
                 .rounded(theme::r_8())
                 .when(add_slot.is_some(), |d| d.bg(theme::signal_wash()))
@@ -1269,7 +1276,7 @@ impl Workspace {
                     theme::text_muted()
                 },
             ))
-            .child(div().max_w_full().px(theme::s_4()).truncate().child(label))
+            .child(div().max_w_full().px(theme::s_2()).truncate().child(label.clone()))
             .with_file_drop(path.to_path_buf(), cx)
             // Drag to reorder (live, see `tile_drag_shell`) or onto the list below.
             .on_drag(dragged, move |dragged, _, _, cx| {
@@ -1321,7 +1328,7 @@ impl Workspace {
                 }),
             )
             .tooltip(tooltip_text(
-                t!("sidebar.tile_tooltip", path = path.display()).to_string(),
+                t!("sidebar.tile_tooltip", label = label, path = path.display()).to_string(),
             ))
     }
 
@@ -2429,7 +2436,19 @@ impl Workspace {
             .relative()
             // The active tab shares the paper surface with the list.
             .when(active && !top_tab, |d| d.child(here_layer()).text_color(theme::text()))
-            .when(active && top_tab, |d| d.bg(theme::paper()).text_color(theme::text()))
+            .when(active, |d| d.font_weight(theme::FW_STRONG))
+            .when(active && top_tab, |d| {
+                d.bg(theme::paper()).text_color(theme::text()).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(theme::s_12())
+                        .w(theme::s_20())
+                        .h(theme::s_2())
+                        .rounded(theme::R_FULL)
+                        .bg(theme::signal()),
+                )
+            })
             // Asked for again in the background (middle click): fades out from the accent color.
             .when_some(self.tab_flash(ix), |d, serial| {
                 d.child(
@@ -2487,7 +2506,8 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let row = row
             .a11y(gpui::Role::Tab, drag_title.clone())
-            .aria_selected(active);
+            .aria_selected(active)
+            .tooltip(tooltip_text(drag_title.to_string()));
         let row = row.on_drag(
             DraggedTab {
                 ix,
@@ -2655,53 +2675,48 @@ impl Workspace {
 /// Tree row label. Drives add their free space on the right and a usage bar under both, which
 /// starts at the label's left edge and fits inside the row (its height matches the other rows).
 fn tree_label(label: String, space: Option<DriveSpace>) -> impl IntoElement {
-    let Some(space) = space else {
-        return div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .pl(theme::s_4())
-            .child(label);
-    };
     div()
         .flex_1()
         .min_w_0()
         .pl(theme::s_4())
         .flex()
         .flex_col()
-        .gap(theme::s_2())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(theme::s_8())
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(space.free),
-                ),
-        )
-        .child(
-            div()
-                .h(usage_bar_h())
-                .rounded(theme::R_FULL)
-                .bg(theme::line())
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(space.used))
-                        .rounded(theme::R_FULL)
-                        .bg(if space.used > USAGE_DANGER {
-                            theme::danger()
-                        } else {
-                            theme::text_subtle()
-                        }),
-                ),
-        )
+        .child(div().truncate().child(label))
+        .when_some(space, |d, space| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_6())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(usage_bar_h())
+                            .rounded(theme::R_FULL)
+                            .bg(theme::line())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(space.used))
+                                    .rounded(theme::R_FULL)
+                                    .bg(if space.used > USAGE_DANGER {
+                                        theme::danger()
+                                    } else {
+                                        theme::text_subtle()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(theme::fs_11())
+                            .text_color(theme::text_muted())
+                            .child(space.free),
+                    ),
+            )
+        })
 }
 
 /// Highlight for the current location (favorite tile, tab): a paper surface. Background and border

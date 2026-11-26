@@ -1245,11 +1245,39 @@ impl Explorer {
         // Background results are handled in order on this foreground task; awaiting doesn't block
         // the UI thread.
         let event_loop = cx.spawn(async move |this, cx| {
-            while let Ok(event) = events_rx.recv_async().await {
-                if this
-                    .update(cx, |this, cx| this.handle_event(event, cx))
-                    .is_err()
-                {
+            let mut next = None;
+            loop {
+                let event = match next.take() {
+                    Some(event) => event,
+                    None => match events_rx.recv_async().await {
+                        Ok(event) => event,
+                        Err(_) => break,
+                    },
+                };
+                let handled = if let AppEvent::FolderSize { generation, name, bytes } = event {
+                    // Coalesce ready results without delaying the first one or reordering other events.
+                    let mut sizes = Vec::new();
+                    let first = (name, bytes);
+                    for _ in 1..64 {
+                        match events_rx.try_recv() {
+                            Ok(AppEvent::FolderSize {
+                                generation: following,
+                                name,
+                                bytes,
+                            }) if following == generation => sizes.push((name, bytes)),
+                            Ok(event) => {
+                                next = Some(event);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let results = std::iter::once(first).chain(sizes);
+                    this.update(cx, |this, cx| this.handle_folder_sizes(generation, results, cx))
+                } else {
+                    this.update(cx, |this, cx| this.handle_event(event, cx))
+                };
+                if handled.is_err() {
                     break;
                 }
             }
@@ -1917,12 +1945,8 @@ impl Explorer {
                 cx.notify();
             }
             AppEvent::ExtractProgress(p) => self.handle_extract_progress(p, cx),
-            AppEvent::FolderSize {
-                generation,
-                name,
-                bytes,
-            } => {
-                self.handle_folder_size(generation, name, bytes, cx);
+            AppEvent::FolderSize { generation, name, bytes } => {
+                self.handle_folder_sizes(generation, std::iter::once((name, bytes)), cx);
             }
             AppEvent::CompressDone { result, name, dest } => {
                 self.handle_compress_done(result, name, dest, cx);

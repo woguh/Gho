@@ -1386,17 +1386,22 @@ impl Explorer {
             .items_center()
             .justify_center()
             .gap(theme::s_8())
-            .child(div().opacity(0.7).child(icon))
+            .px(theme::s_16())
+            .child(div().opacity(0.85).child(icon))
             .child(
                 div()
                     .text_size(theme::fs_15())
-                    .text_color(theme::text_muted())
+                    .text_color(theme::text())
+                    .font_weight(theme::FW_STRONG)
+                    .text_center()
                     .child(title),
             )
             .children(hint.map(|h| {
                 div()
+                    .max_w(theme::scaled_px(360.))
                     .text_size(theme::fs_12())
-                    .text_color(theme::text_subtle())
+                    .text_color(theme::text_muted())
+                    .text_center()
                     .child(h)
             }))
             .children(extra)
@@ -1429,6 +1434,7 @@ impl Explorer {
                 div()
                     .text_size(theme::fs_15())
                     .font_weight(theme::FW_STRONG)
+                    .text_center()
                     .child(t!("list.failed_title", name = name).into_owned()),
             )
             .child(
@@ -1450,6 +1456,8 @@ impl Explorer {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .justify_center()
                     .gap(theme::s_8())
                     .mt(theme::s_8())
                     .child(outline_button(

@@ -81,6 +81,7 @@ Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "Gho.exe"; Flags: ignorevers
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\crates\app\assets\fonts\Allo-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\crates\app\assets\fonts\Inter-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Gho"; Filename: "{app}\gho.exe"

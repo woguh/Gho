@@ -16,6 +16,7 @@ pub(crate) struct WheelScroll(Rc<WheelState>);
 struct WheelState {
     motion: Cell<Option<WheelMotion>>,
     frame_pending: Cell<bool>,
+    generation: Cell<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -28,6 +29,9 @@ struct WheelMotion {
 impl WheelScroll {
     pub(crate) fn cancel(&self) {
         self.0.motion.set(None);
+        if self.0.frame_pending.replace(false) {
+            self.0.generation.set(self.0.generation.get().wrapping_add(1));
+        }
     }
 
     /// Capture the offset before GPUI scrolls, then ease toward its new offset. This keeps normal
@@ -120,7 +124,9 @@ impl WheelScroll {
         if step == px(0.) {
             return;
         }
-        let motion = self.0.motion.get();
+        let motion = self.0.motion.get().filter(|motion| {
+            (motion.position - from).abs() <= px(0.5)
+        });
         let pending = motion.map(|motion| motion.target).filter(|target| {
             (*target - from > px(0.)) == (step > px(0.))
         });
@@ -139,7 +145,11 @@ impl WheelScroll {
             return;
         }
         let wheel = self.clone();
+        let generation = self.0.generation.get();
         window.on_next_frame(move |window, cx| {
+            if wheel.0.generation.get() != generation {
+                return;
+            }
             wheel.0.frame_pending.set(false);
             let Some(mut motion) = wheel.0.motion.get() else {
                 return;
@@ -154,7 +164,7 @@ impl WheelScroll {
             let seconds = now.duration_since(motion.last_frame).as_secs_f32().min(0.05);
             motion.last_frame = now;
             motion.target = motion.target.clamp(-scroll.max_offset().along(axis), px(0.));
-            motion.position += (motion.target - motion.position) * (1. - (-seconds / 0.048).exp());
+            motion.position += (motion.target - motion.position) * (1. - (-seconds / 0.040).exp());
             let done = (motion.target - motion.position).abs() <= px(0.5);
             if done {
                 motion.position = motion.target;

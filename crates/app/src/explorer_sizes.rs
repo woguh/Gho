@@ -7,6 +7,7 @@
 //! - Only subfolders that are needed are computed: the ones drawn on screen (scrolling computes
 //!   more), the selected ones (for the selection total), or all of them when sorting by size. A
 //!   home folder whose big subfolders are further down no longer walks them all on opening.
+//!   Newly visible folders move ahead of older queued rows when scrolling.
 //! - Results go in an app-wide cache ([`SharedSizes`]). A folder computed in the last
 //!   [`REUSE_FOR`] whose modified time is unchanged is not walked again: going back to a folder,
 //!   or opening the same one in another tab, shows its sizes right away. Older values are shown
@@ -136,6 +137,9 @@ impl SharedSizes {
             }
             self.walk_done
                 .wait_for(&mut walking, Duration::from_millis(250));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
         }
         *walking += 1;
         drop(walking);
@@ -437,7 +441,8 @@ impl Explorer {
         if self.folder_sizes.waiting.is_empty() {
             return;
         }
-        let names: Vec<Arc<str>> = if self.sort.uses(arke_core::SortColumn::Size) {
+        let sorting = self.sort.uses(arke_core::SortColumn::Size);
+        let names: Vec<Arc<str>> = if sorting {
             self.model.as_ref().map_or_else(Vec::new, |model| {
                 model
                     .entries
@@ -453,7 +458,7 @@ impl Explorer {
                 .cloned()
                 .collect()
         };
-        self.request_sizes(names, cx);
+        self.request_sizes(names, !sorting, cx);
     }
 
     /// The list is drawing rows `range` of `entries`: subfolders among them that are still
@@ -482,12 +487,15 @@ impl Explorer {
         // Not while drawing: the worker's results come back as events anyway.
         let this = cx.entity().downgrade();
         cx.defer(move |cx| {
-            let _ = this.update(cx, |this, cx| this.request_sizes(shown, cx));
+            let _ = this.update(cx, |this, cx| {
+                let prioritize = !this.sort.uses(arke_core::SortColumn::Size);
+                this.request_sizes(shown, prioritize, cx);
+            });
         });
     }
 
     /// Moves `names` from waiting to the worker's queue, starting the worker if it is idle.
-    fn request_sizes(&mut self, names: Vec<Arc<str>>, cx: &mut App) {
+    fn request_sizes(&mut self, names: Vec<Arc<str>>, prioritize: bool, cx: &mut App) {
         let mut todo: Subfolders = Vec::new();
         for name in names {
             if let Some(modified) = self.folder_sizes.waiting.remove(&name) {
@@ -498,16 +506,22 @@ impl Explorer {
         if todo.is_empty() {
             return;
         }
-        self.enqueue_sizes(todo, cx);
+        self.enqueue_sizes(todo, prioritize, cx);
     }
 
-    fn enqueue_sizes(&mut self, todo: Subfolders, cx: &mut App) {
+    fn enqueue_sizes(&mut self, todo: Subfolders, prioritize: bool, cx: &mut App) {
         let Some(queue) = self.folder_sizes.queue.clone() else {
             return;
         };
         let start = {
             let mut guard = queue.todo.lock();
-            guard.0.extend(todo);
+            if prioritize {
+                for item in todo.into_iter().rev() {
+                    guard.0.push_front(item);
+                }
+            } else {
+                guard.0.extend(todo);
+            }
             !std::mem::replace(&mut guard.1, true)
         };
         if start {
@@ -598,26 +612,26 @@ impl Explorer {
         });
     }
 
-    pub(super) fn handle_folder_size(
+    pub(super) fn handle_folder_sizes(
         &mut self,
         generation: u64,
-        name: Arc<str>,
-        bytes: Option<u64>,
+        results: impl IntoIterator<Item = (Arc<str>, Option<u64>)>,
         cx: &mut Context<Self>,
     ) {
         if self.folder_sizes.queue.is_none() || self.folder_sizes.generation != generation {
             return;
         }
-        self.folder_sizes.pending.remove(&name);
-        let before = self.folder_sizes.sizes.get(&name).copied();
-        if before != bytes {
-            // Same as the last value: leave it so no re-sort is needed.
-            let sizes = Arc::make_mut(&mut self.folder_sizes.sizes);
-            match bytes {
-                Some(bytes) => sizes.insert(Arc::clone(&name), bytes),
-                None => sizes.remove(&name),
-            };
-            self.folder_sizes.rev += 1;
+        for (name, bytes) in results {
+            self.folder_sizes.pending.remove(&name);
+            let before = self.folder_sizes.sizes.get(&name).copied();
+            if before != bytes {
+                let sizes = Arc::make_mut(&mut self.folder_sizes.sizes);
+                match bytes {
+                    Some(bytes) => sizes.insert(name, bytes),
+                    None => sizes.remove(&name),
+                };
+                self.folder_sizes.rev += 1;
+            }
         }
         // Re-sort when sorting by size (always once when everything is done).
         self.ensure_sorted(cx);

@@ -31,6 +31,12 @@ Copyright (c) 2019–2024 The Bootstrap Authors.
 Bootstrap Icons is distributed under its [MIT license](https://github.com/twbs/icons/blob/main/LICENSE).
 The GitHub mark identifies the destination.
 
+## Bundled interface fonts
+
+Gho distributes [Allo](https://github.com/joshpuckett/allo) and
+[Inter](https://github.com/rsms/inter) under the SIL Open Font License 1.1.
+Their original notices are in `crates/app/assets/fonts/` and ship with the installer.
+
 ## Other dependencies
 
 `image`, `zip`, `tar`, `flate2`, `sevenz-rust2`, `notify`, `flume`, `windows`, `russh` and

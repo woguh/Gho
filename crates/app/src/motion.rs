@@ -5,9 +5,9 @@
 //! - [`FAST`] (120 ms): a control changing state in place (switch thumb).
 //! - [`MENU`] (80 ms): a context menu or submenu appearing. A short fade in place, no slide, like
 //!   Windows 11 menus: a menu is opened to pick from right away, so it shouldn't travel.
-//! - [`BASE`] (180 ms): a surface entering or moving: flyouts, dialogs, toasts, Quick Look,
+//! - [`BASE`] (160 ms): a surface entering or moving: flyouts, dialogs, toasts, Quick Look,
 //!   panels, the view switch crossfade, tabs and tiles sliding after a reorder.
-//! - [`EXIT`] (120 ms): a surface leaving after it was dismissed. Shorter than entering, so closing
+//! - [`EXIT`] (100 ms): a surface leaving after it was dismissed. Shorter than entering, so closing
 //!   never feels like waiting.
 //! - [`FLASH`] (1600 ms): a one-off highlight fading out (a folder that was just pinned).
 //!
@@ -43,9 +43,9 @@ pub(crate) const FAST: Duration = Duration::from_millis(120);
 /// A context menu appearing.
 pub(crate) const MENU: Duration = Duration::from_millis(80);
 /// A surface entering or moving.
-pub(crate) const BASE: Duration = Duration::from_millis(180);
+pub(crate) const BASE: Duration = Duration::from_millis(160);
 /// A dismissed surface leaving.
-pub(crate) const EXIT: Duration = Duration::from_millis(120);
+pub(crate) const EXIT: Duration = Duration::from_millis(100);
 /// A one-off highlight fading out.
 pub(crate) const FLASH: Duration = Duration::from_millis(1600);
 
@@ -54,7 +54,7 @@ pub(crate) const NUDGE: f32 = 4.;
 /// Entrance offset for menus, the palette and dialogs.
 pub(crate) const SLIDE: f32 = 8.;
 /// Entrance offset for large surfaces (Quick Look card, preview pane).
-pub(crate) const SLIDE_LG: f32 = 12.;
+pub(crate) const SLIDE_LG: f32 = 8.;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 

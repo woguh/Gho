@@ -25,7 +25,7 @@ sidebar.tabs:
 sidebar.new_tab:
   en: New tab
 sidebar.tile_tooltip:
-  en: "%{path} (middle-click opens a new tab)"
+  en: "%{label}\n%{path}\nMiddle-click to open in a new tab"
 
 # ─── Known folders and drives (win::load_places)
 place.profile:

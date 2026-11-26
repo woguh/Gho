@@ -3185,12 +3185,14 @@ impl Explorer {
                             .when(pages, |d| {
                                 d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
                             })
-                            .child(if self.audio_look.is_some() {
-                                hint(&["Space"], "Play / pause".to_owned())
-                            } else {
-                                hint(&["Enter"], t!("menu.open").into_owned())
-                            })
-                            .child(hint(&["Esc"], t!("toast.close").into_owned()))
+                    })
+                    .when(width >= theme::scaled_px(640.), |d| {
+                        d.child(if self.audio_look.is_some() {
+                            hint(&["Space"], "Play / pause".to_owned())
+                        } else {
+                            hint(&["Enter"], t!("menu.open").into_owned())
+                        })
+                        .child(hint(&["Esc"], t!("toast.close").into_owned()))
                     }),
             )
             .children(details.map(|details| {

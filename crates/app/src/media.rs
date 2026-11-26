@@ -148,11 +148,19 @@ impl MediaKey {
     /// Like [`Self::for_entry`], with thumbnails decoded at `thumbnail_px` (`None`: no
     /// thumbnails). `entry.name` may be a nested tree row's relative path.
     pub(crate) fn sized(dir: &Path, entry: &Entry, thumbnail_px: Option<u32>) -> Option<Self> {
-        Self::at(dir.join(&*entry.name), entry, thumbnail_px)
+        Self::with_path(|| dir.join(&*entry.name), entry, thumbnail_px)
     }
 
     /// Key for the file at `path` (whose listing entry is `entry`).
     pub(crate) fn at(path: PathBuf, entry: &Entry, thumbnail_px: Option<u32>) -> Option<Self> {
+        Self::with_path(|| path, entry, thumbnail_px)
+    }
+
+    fn with_path(
+        path: impl FnOnce() -> PathBuf,
+        entry: &Entry,
+        thumbnail_px: Option<u32>,
+    ) -> Option<Self> {
         if wants_type_icon(entry)
             && !entry.is_cloud_placeholder()
             && icon_is_per_file(entry.extension())
@@ -160,7 +168,7 @@ impl MediaKey {
             // The registered icon is the file's own (`%1`): ask for this file, like `.ico`. Not
             // for an online-only cloud file: reading it would download it.
             return Some(Self {
-                path,
+                path: path(),
                 modified: entry.modified,
                 size: entry.size,
                 kind: MediaKind::SystemIcon,
@@ -183,7 +191,7 @@ impl MediaKey {
             )
         };
         Some(Self {
-            path,
+            path: path(),
             modified: entry.modified,
             size: entry.size,
             kind,
@@ -624,10 +632,12 @@ impl MediaStore {
     }
 
     fn apply_wanted(&mut self) {
+        let mut seen = HashSet::new();
         let keys: Vec<MediaKey> = self
             .main_wanted
             .iter()
             .chain(self.side_wanted.iter())
+            .filter(|&key| seen.insert(key))
             .cloned()
             .collect();
         if keys == self.last_wanted {

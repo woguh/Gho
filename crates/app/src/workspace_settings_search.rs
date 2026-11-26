@@ -290,9 +290,14 @@ fn highlighted(text: &str, query: &str) -> AnyElement {
     line.into_any_element()
 }
 
-pub(super) fn bar(page: &SettingsPage, searching: bool, cx: &mut Context<Workspace>) -> AnyElement {
+pub(super) fn bar(
+    page: &SettingsPage,
+    searching: bool,
+    padding: gpui::Pixels,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     div()
-        .px(theme::s_24())
+        .px(padding)
         .pt(theme::s_12())
         .flex_none()
         .child(
@@ -344,6 +349,7 @@ pub(super) fn results(
     page: &SettingsPage,
     query: &str,
     rows: Vec<ResultRow>,
+    padding: gpui::Pixels,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let query = query.to_lowercase();
@@ -352,7 +358,7 @@ pub(super) fn results(
         .size_full()
         .overflow_y_scroll()
         .track_scroll(&page.search_scroll)
-        .px(theme::s_24())
+        .px(padding)
         .py(theme::s_12())
         .flex()
         .flex_col()
@@ -420,12 +426,40 @@ pub(super) fn results(
     if !found {
         list = list.child(
             div()
-                .pt(theme::s_24())
-                .text_color(theme::text_muted())
-                .child("No settings match your search."),
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(theme::s_12())
+                .child(
+                    div()
+                        .font_weight(theme::FW_STRONG)
+                        .child("No settings match your search."),
+                )
+                .child(
+                    div()
+                        .id("settings-search-clear")
+                        .a11y_button("Clear search")
+                        .px(theme::s_12())
+                        .h(theme::h_ctl())
+                        .flex()
+                        .items_center()
+                        .rounded(theme::r_8())
+                        .bg(theme::wash())
+                        .hover(|style| style.bg(theme::wash_strong()))
+                        .cursor_pointer()
+                        .child("Clear search")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(page) = &this.settings_panel {
+                                page.search.update(cx, |input, cx| input.set_text("", cx));
+                                window.focus(&page.search.focus_handle(cx), cx);
+                            }
+                        })),
+                ),
         );
     }
-    list.into_any_element()
+    page.wheel.attach(list, page.search_scroll.clone()).into_any_element()
 }
 
 #[cfg(test)]
