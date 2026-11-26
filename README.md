@@ -1,18 +1,25 @@
 # Gho
 
-Gho is a native Rust file explorer for Windows, based on [Arke 0.7.3](https://github.com/Koimsurai/Arke/tree/v0.7.3) and GPUI. It includes tabs, split panes, file previews, and smooth wheel scrolling through folders, Settings, and the sidebar.
+A native Windows file explorer written in Rust. Open folders in tabs, compare two folders side by side, and preview files without leaving the app.
 
-## Download
+**[Download Gho for Windows](https://github.com/woguh/Gho/releases/latest)** · [See what’s new](CHANGELOG.md)
 
-Get the Windows x64 installer from the [latest GitHub release](https://github.com/woguh/Gho/releases/latest). Choose the file ending in `-setup.exe`. The release also includes a portable executable and SHA-256 checksums.
+![Gho browsing a demo folder in icon view with an image preview on the right](docs/screenshots/file-browser.jpg)
 
-To check for a newer version in Gho, open **Settings → About → Updates → Check now**. Automatic checks are off by default. Gho checks for releases on GitHub without signing in or sending analytics, and verifies the checksum before installing an update. GitHub receives the usual connection information, such as your IP address.
+## Get started
 
+1. On the latest release, download the file ending in **`-setup.exe`** and run it. The release also has a portable EXE.
+2. Press **Ctrl+F** to search, or select a file and press **Space** to open Quick Look.
+3. Open **Settings → About → Updates** to check for a new release. Automatic checks are off by default.
 
-## GitHub releases
+## What you can do
 
-Use this `Gho` directory as the GitHub repository root. Keep the source, license notices, and generated branding assets in Git. Publish the installer and portable executable as release assets with their matching `.sha256` files from `dist/`.
+- Browse with top or side tabs, split panes, and pinned favorites.
+- Preview images, audio, documents, and PDFs. Scroll through PDF pages in Quick Look.
+- Switch between details and large icons, and adjust icon size, fonts, and themes.
 
-For a new release, change the `version` line under `[workspace.package]` in `Cargo.toml` and push it to `main`. GitHub builds the EXE and installer, then publishes the matching release tag. See the [publishing and update walkthrough](RELEASING.md).
+![Gho Quick Look showing artwork with navigation arrows, file size, and image dimensions](docs/screenshots/quick-look.jpg)
 
-For the next icon update, replace `crates/app/assets/brand/gho.png`, then run `cargo run -p genicon` to regenerate the Windows and in-app icons before packaging.
+## Source and license
+
+Gho builds on [Arke](https://github.com/Koimsurai/Arke/tree/v0.7.3) and GPUI. See the [build and release guide](RELEASING.md), [AGPL-3.0 license](LICENSE), and [third-party notices](THIRD_PARTY_NOTICES.md).
