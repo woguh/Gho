@@ -26,7 +26,7 @@ use arke_core::index_query::{
 };
 use gpui::{
     AnimationExt as _, AnyElement, Bounds, ClickEvent, Context, Focusable as _, MouseButton,
-    MouseDownEvent, Pixels, Window, canvas, div, prelude::*, px, svg,
+    MouseDownEvent, Pixels, Point, Window, canvas, div, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
@@ -83,6 +83,10 @@ enum Measured {
 }
 
 impl PanelGeometry {
+    pub(super) fn contains(&self, position: &Point<Pixels>) -> bool {
+        self.panel.is_some_and(|panel| panel.contains(position))
+    }
+
     /// Records `bounds`; true when they moved (redraw so the menu follows).
     fn set(&mut self, what: Measured, bounds: Bounds<Pixels>) -> bool {
         let slot = match what {

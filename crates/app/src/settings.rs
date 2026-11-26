@@ -166,13 +166,16 @@ impl From<Tint> for String {
     }
 }
 
-/// Background of the dark theme: near-black (since 0.5) or the gray of Gho 0.4 and earlier.
+/// Palette used whenever the window is in dark mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DarkShade {
     #[default]
     Black,
     Gray,
+    Midnight,
+    Pine,
+    Plum,
 }
 
 /// Where a new window opens when no path is given.
@@ -495,6 +498,7 @@ pub(crate) struct Settings {
     pub(crate) window_transparency: u8,
     #[serde(deserialize_with = "deserialize_window_blur")]
     pub(crate) window_blur: u8,
+    pub(crate) window_blur_color: Option<u32>,
     /// UI font name; empty means default.
     pub(crate) font: String,
     /// Fonts explicitly added to the short font picker.
@@ -683,6 +687,7 @@ impl Default for Settings {
             tint: Tint::default(),
             window_transparency: 20,
             window_blur: DEFAULT_WINDOW_BLUR,
+            window_blur_color: None,
             dark_shade: DarkShade::Gray,
             sidebar_collapsed: false,
             font: String::new(),

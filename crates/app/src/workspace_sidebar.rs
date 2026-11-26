@@ -2367,6 +2367,7 @@ impl Workspace {
         div()
             .id(("tab-close", ix))
             .a11y_button(t!("sidebar.close_tab"))
+            .tooltip(tooltip_text(t!("sidebar.close_tab").into_owned()))
             .size(theme::s_20())
             .flex()
             .flex_none()

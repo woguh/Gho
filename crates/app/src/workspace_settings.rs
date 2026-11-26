@@ -1399,6 +1399,20 @@ impl Workspace {
         )];
         appearance.push(transparency_card(s, page));
         appearance.push(blur_card(s, page));
+        let (color, label) = s.window_blur_color.map_or_else(
+            || (theme::frame_solid(), t!("tint.none").into_owned()),
+            |rgb| (theme::accent_preview(rgb), color_label(rgb)),
+        );
+        appearance.push(expander(
+            "blur-color",
+            Icon::Accent,
+            t!("settings.blur_color"),
+            t!("settings.blur_color_desc"),
+            look_summary(color, label),
+            page.expanded.contains("blur-color"),
+            blur_color_body(s),
+            cx,
+        ));
         appearance.extend([
             expander(
                 "accent",
@@ -1900,9 +1914,9 @@ impl Workspace {
         let mut appearance = regroup(
             appearance,
             &[
-                (None, &[0, 6, 3, 1, 2, 7, 8]),
-                (Some(t!("settings.group_colors")), &[4, 5]),
-                (Some(t!("settings.group_layout")), &[9]),
+                (None, &[0, 7, 4, 1, 2, 3, 8, 9]),
+                (Some(t!("settings.group_colors")), &[5, 6]),
+                (Some(t!("settings.group_layout")), &[10]),
             ],
         );
         let mut files = regroup(
@@ -2858,8 +2872,8 @@ impl TileLook {
     }
 
     /// The light or dark theme, whatever the current one is.
-    fn mode(dark: bool, gray: bool) -> Self {
-        let look = theme::mode_preview(dark, gray);
+    fn mode(shade: Option<DarkShade>) -> Self {
+        let look = theme::mode_preview(shade);
         Self {
             frame: look.frame,
             paper: look.paper,
@@ -3016,7 +3030,7 @@ fn tile(
 /// Theme options: light, dark, and follow Windows (half light, half dark).
 fn theme_body(s: &Settings) -> AnyElement {
     let (width, height) = THEME_TILE;
-    let window = |dark: bool, gray: bool| mini_window(TileLook::mode(dark, gray), width);
+    let window = |shade| mini_window(TileLook::mode(shade), width);
     // The dark half shows the right side of the same window, so the two halves line up.
     let half = width / 2.;
     let system = div()
@@ -3026,7 +3040,7 @@ fn theme_body(s: &Settings) -> AnyElement {
                 .w(px(half))
                 .h_full()
                 .overflow_hidden()
-                .child(window(false, false)),
+                .child(window(None)),
         )
         .child(
             div()
@@ -3040,32 +3054,32 @@ fn theme_body(s: &Settings) -> AnyElement {
                         .top_0()
                         .bottom_0()
                         .left(px(-half))
-                        .child(window(true, s.dark_shade == DarkShade::Gray)),
+                        .child(window(Some(s.dark_shade))),
                 ),
         )
         .into_any_element();
-    // Dark gray is the dark theme with Gho 0.4's gray; System uses whichever dark was picked last.
     let options = [
-        (
-            ThemeMode::Light,
-            None,
-            t!("settings.theme_light"),
-            window(false, false).into_any_element(),
-        ),
-        (
-            ThemeMode::Dark,
-            Some(DarkShade::Black),
-            t!("settings.theme_dark"),
-            window(true, false).into_any_element(),
-        ),
-        (
-            ThemeMode::Dark,
-            Some(DarkShade::Gray),
-            t!("settings.theme_gray"),
-            window(true, true).into_any_element(),
-        ),
-        (ThemeMode::System, None, t!("settings.theme_system"), system),
-    ];
+        (ThemeMode::System, None, system),
+        (ThemeMode::Light, None, window(None).into_any_element()),
+    ]
+    .into_iter()
+    .chain(
+        [
+            DarkShade::Black,
+            DarkShade::Gray,
+            DarkShade::Midnight,
+            DarkShade::Pine,
+            DarkShade::Plum,
+        ]
+        .into_iter()
+        .map(|shade| {
+            (
+                ThemeMode::Dark,
+                Some(shade),
+                window(Some(shade)).into_any_element(),
+            )
+        }),
+    );
     div()
         .flex()
         .flex_wrap()
@@ -3074,12 +3088,12 @@ fn theme_body(s: &Settings) -> AnyElement {
             options
                 .into_iter()
                 .enumerate()
-                .map(|(ix, (mode, shade, label, preview))| {
+                .map(|(ix, (mode, shade, preview))| {
                     let selected =
                         s.theme == mode && shade.is_none_or(|shade| s.dark_shade == shade);
                     tile(
                         ("theme", ix),
-                        label.into_owned(),
+                        theme_label(mode, shade.unwrap_or_default()),
                         selected,
                         (width, height),
                         preview,
@@ -3102,6 +3116,9 @@ fn theme_label(mode: ThemeMode, shade: DarkShade) -> String {
         (ThemeMode::Light, _) => t!("settings.theme_light"),
         (ThemeMode::Dark, DarkShade::Black) => t!("settings.theme_dark"),
         (ThemeMode::Dark, DarkShade::Gray) => t!("settings.theme_gray"),
+        (ThemeMode::Dark, DarkShade::Midnight) => t!("settings.theme_midnight"),
+        (ThemeMode::Dark, DarkShade::Pine) => t!("settings.theme_pine"),
+        (ThemeMode::Dark, DarkShade::Plum) => t!("settings.theme_plum"),
     }
     .into_owned()
 }
@@ -3839,7 +3856,8 @@ fn transparency_card(s: &Settings, page: &SettingsPage) -> AnyElement {
             .child(slider)
             .child(
                 div()
-                    .w(theme::s_32())
+                    .w(theme::scaled_px(46.))
+                    .whitespace_nowrap()
                     .text_right()
                     .child(format!("{value}%")),
             )
@@ -3872,9 +3890,63 @@ fn blur_card(s: &Settings, page: &SettingsPage) -> AnyElement {
             .items_center()
             .gap(theme::s_8())
             .child(slider)
-            .child(div().w(theme::s_32()).text_right().child(label))
+            .child(
+                div()
+                    .w(theme::scaled_px(46.))
+                    .whitespace_nowrap()
+                    .text_right()
+                    .child(label),
+            )
             .into_any_element(),
     )
+}
+
+fn blur_color_body(settings: &Settings) -> AnyElement {
+    let options = [(None, t!("tint.none"))].into_iter().chain(
+        theme::ACCENT_PRESETS
+            .iter()
+            .map(|&(name, rgb)| (Some(rgb), accent_name(name))),
+    );
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(theme::s_8())
+        .children(options.enumerate().map(|(index, (color, label))| {
+            let selected = color == settings.window_blur_color;
+            let label = label.into_owned();
+            div()
+                .id(("blur-color-option", index))
+                .a11y_lazy(gpui::Role::RadioButton, || label.clone())
+                .aria_toggled(crate::a11y::toggled(selected))
+                .h(theme::h_ctl_sm())
+                .px(theme::s_8())
+                .flex()
+                .items_center()
+                .gap(theme::s_6())
+                .rounded(theme::r_8())
+                .border_1()
+                .border_color(if selected {
+                    theme::signal_line()
+                } else {
+                    theme::line()
+                })
+                .when(selected, |d| d.bg(theme::signal_wash()))
+                .hover(|style| style.bg(theme::wash()))
+                .cursor_pointer()
+                .text_size(theme::fs_12())
+                .when_some(color, |d, rgb| {
+                    d.child(
+                        div()
+                            .w(theme::s_12())
+                            .h(theme::s_12())
+                            .rounded(theme::R_FULL)
+                            .bg(theme::accent_preview(rgb)),
+                    )
+                })
+                .child(label)
+                .on_click(move |_, _, cx| set(cx, |s| s.window_blur_color = color))
+        }))
+        .into_any_element()
 }
 
 /// Visible columns: independently toggled chips (accent colored when on). The header's right-click

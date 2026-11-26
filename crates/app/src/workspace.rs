@@ -677,7 +677,7 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
     let look = SettingsStore::global(cx).read(cx).settings.clone();
     let accent = chosen_accent(look.accent);
     // Before the accent and tint: they are worked out against the dark palette.
-    theme::set_dark_gray(look.dark_shade == crate::settings::DarkShade::Gray);
+    theme::set_dark_shade(look.dark_shade);
     theme::set_sidebar_collapsed(look.sidebar_collapsed);
     theme::set_accent(accent);
     theme::set_tint(match look.tint {
@@ -701,14 +701,10 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
     } else {
         look.window_blur.min(100)
     };
-    theme::set_window_blur(blur > 0);
+    window.set_background_appearance(theme::window_background());
     let adjustable =
         Explorer::owner_from(window).is_some_and(|handle| crate::win_blur::apply(handle, blur));
-    window.set_background_appearance(if adjustable && blur > 0 {
-        gpui::WindowBackgroundAppearance::Transparent
-    } else {
-        theme::window_background()
-    });
+    theme::set_blur_color(look.window_blur_color, if adjustable { blur } else { 0 });
     let chosen = match SettingsStore::global(cx).read(cx).settings.theme {
         crate::settings::ThemeMode::Light => Some(false),
         crate::settings::ThemeMode::Dark => Some(true),

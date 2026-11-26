@@ -181,10 +181,7 @@ impl Explorer {
             // Not while the box's edit menu is open (right-click on the empty box): the menu is
             // what was asked for.
             .when(
-                focused
-                    && !self.panel_dismissed
-                    && (self.query.is_empty() || self.scope_strip_open)
-                    && !self.filter_input.read(cx).menu_open(),
+                focused && self.search_panel_open(cx),
                 |d| d.child(self.render_scope_strip(width, window, cx)),
             )
     }
@@ -194,7 +191,8 @@ impl Explorer {
         div()
             .id("filter-clear")
             .a11y_button(t!("a11y.clear_filter"))
-            .size(theme::s_20())
+            .tooltip_below(t!("a11y.clear_filter"))
+            .size(theme::s_24())
             .flex()
             .flex_none()
             .items_center()
@@ -209,6 +207,7 @@ impl Explorer {
                     .text_color(theme::text_muted()),
             )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
                 this.reset_filter(cx);
                 window.focus(&this.list_focus, cx);
                 cx.notify();
@@ -1785,10 +1784,20 @@ impl Explorer {
                         None,
                     )
                 }
-                Some(model) if view_len == Some(0) && model.complete => Self::empty_state(
+                Some(model) if view_len == Some(0) && model.complete => Self::empty_state_with(
                     kind_icon(FileKind::Folder, crate::theme::scaled_px(40.)),
                     t!("list.empty").into_owned(),
-                    Some(t!("list.empty_hint").into_owned()),
+                    None,
+                    Some(
+                        outline_button(
+                            "empty-new-folder",
+                            t!("ctx.new_folder"),
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.new_folder(&NewFolder, window, cx);
+                            }),
+                        )
+                        .into_any_element(),
+                    ),
                 ),
                 Some(_) if view_len == Some(0) => message(t!("info.loading").to_string().into()),
                 Some(_) if self.view_mode == ViewMode::Icons => {

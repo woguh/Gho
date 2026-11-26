@@ -9,8 +9,8 @@ use gpui::{Bounds, Focusable as _, Modifiers, MouseButton, Pixels, Point, point,
 use super::*;
 use crate::theme;
 
-const DEEP: &str = r"C:\top1\projects\clients\acme\reports";
-const OTHER: &str = r"C:\other";
+const DEEP: &str = r"C:\gho-fixture\level-a\level-b\level-c\samples";
+const OTHER: &str = r"C:\gho-fixture-other";
 
 fn settle(cx: &mut VisualTestContext) {
     for _ in 0..4 {
@@ -95,8 +95,28 @@ fn press(cx: &mut VisualTestContext, at: Point<Pixels>) {
     settle(cx);
 }
 
-const LONG_QUERY: &str = "quarterly budget review summary for the acme corporation account \
-     with every attachment, draft and note from this year, and then some more words";
+#[gpui::test]
+fn scope_clicks_keep_the_floating_search_panel_open(cx: &mut TestAppContext) {
+    use crate::explorer::scope::Scope;
+
+    let (_ws, view, cx) = open_deep(cx, 1100.);
+    cx.dispatch_action(FocusFilter);
+    settle(cx);
+    for (selector, expected) in [
+        ("scope-subfolders", Scope::Subfolders),
+        ("scope-computer", Scope::Computer),
+        ("scope-here", Scope::Here),
+    ] {
+        let segment = bounds(cx, selector);
+        press(cx, segment.center());
+        assert_eq!(view.update(cx, |view, _| view.scope()), expected);
+        assert!(searching(cx, &view));
+        assert!(cx.debug_bounds("search-panel").is_some());
+    }
+}
+
+const LONG_QUERY: &str = "synthetic search fixture with repeating letters and sample words \
+     with additional test characters to exercise overflow in the search field";
 
 #[gpui::test]
 fn the_search_box_sits_centered_with_sidebar_tabs(cx: &mut TestAppContext) {
@@ -236,7 +256,9 @@ fn a_click_in_the_preview_pane_leaves_the_search_box(cx: &mut TestAppContext) {
     cx.dispatch_action(FocusFilter);
     settle(cx);
     assert!(searching(cx, &view));
-    let preview = bounds(cx, "preview-pane").center();
+    let preview = bounds(cx, "preview-pane");
+    let preview = point(preview.center().x, preview.bottom() - px(16.));
+    assert!(!bounds(cx, "search-panel").contains(&preview));
     press(cx, preview);
     assert!(!searching(cx, &view));
 }
@@ -326,12 +348,12 @@ fn a_narrow_search_box_shows_the_short_placeholder(cx: &mut TestAppContext) {
     });
     settle(cx);
     let wide = placeholder(cx, &view);
-    assert!(wide.contains("reports"), "{wide}");
+    assert!(wide.contains("samples"), "{wide}");
     cx.simulate_resize(size(px(800.), px(650.)));
     settle(cx);
     let narrow = placeholder(cx, &view);
     assert_eq!(narrow, t!("filter.placeholder_short").into_owned());
-    assert!(!narrow.contains("reports"));
+    assert!(!narrow.contains("samples"));
     cx.simulate_resize(size(px(1600.), px(650.)));
     settle(cx);
     assert_eq!(placeholder(cx, &view), wide);
@@ -356,7 +378,9 @@ fn a_click_in_the_shared_preview_leaves_the_search_box(cx: &mut TestAppContext) 
     let active = ws.update(cx, |ws, _| ws.active_view().clone());
     assert_eq!(active, right);
     assert!(searching(cx, &active));
-    let preview = bounds(cx, "shared-preview").center();
+    let preview = bounds(cx, "shared-preview");
+    let preview = point(preview.center().x, preview.bottom() - px(16.));
+    assert!(!bounds(cx, "search-panel").contains(&preview));
     press(cx, preview);
     assert!(!searching(cx, &active));
 }
@@ -397,6 +421,11 @@ fn the_selection_actions_share_the_pane_row(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext) {
     let (ws, left, cx) = open_deep(cx, 1200.);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|settings| settings.selection_bottom_right = false, cx);
+        });
+    });
     cx.simulate_keystrokes("ctrl-a");
     settle(cx);
     assert!(
@@ -416,11 +445,10 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
         .clone();
     assert!(view.update(cx, |v, _| v.selection_folds()));
     let actions = bounds(cx, "selection-actions");
-    assert!(
-        actions.size.width < px(100.),
-        "only the count and ⋯: {actions:?}"
-    );
-    assert!(bounds(cx, "sel-count").size.width > px(0.));
+    let count = bounds(cx, "sel-count");
+    let more = bounds(cx, "sel-more");
+    assert!(actions.contains(&count.center()));
+    assert!(actions.contains(&more.center()));
     // Both panes may hold a selection: whichever "⋯" is pressed opens its own pane's menu.
     let menus = |cx: &mut VisualTestContext| {
         [&left, &right]
@@ -461,7 +489,7 @@ fn horizontal_tabs_share_the_title_row_with_search(cx: &mut TestAppContext) {
     assert!(path.top() >= title.bottom() && path.top() < title.bottom() + theme::s_16());
 
     // More tabs than fit: the strip scrolls, and the active tab is scrolled into view.
-    let paths: Vec<String> = (0..14).map(|i| format!(r"C:\tabs\tab{i}")).collect();
+    let paths: Vec<String> = (0..14).map(|i| format!(r"C:\gho-fixture-tabs\tab{i}")).collect();
     for path in &paths {
         ws.update_in(cx, |ws, window, cx| {
             let at = ws.tab_views().count();

@@ -318,7 +318,10 @@ impl Explorer {
             .flex_none()
             .when(state == SearchBox::Typing, |d| {
                 d.on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    if event.button == MouseButton::Left {
+                    if event.button == MouseButton::Left
+                        && !(this.search_panel_open(cx)
+                            && this.panel_geometry.borrow().contains(&event.position))
+                    {
                         this.cancel_path_edit(window, cx);
                     }
                 }))

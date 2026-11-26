@@ -881,14 +881,22 @@ impl Explorer {
         )
     }
 
+    pub(super) fn search_panel_open(&self, cx: &App) -> bool {
+        !self.panel_dismissed
+            && (self.query.is_empty() || self.scope_strip_open)
+            && !self.filter_input.read(cx).menu_open()
+    }
+
     /// One segment of the scope row; `at`: the keyboard is on it.
     fn scope_segment(scope: Scope, on: bool, at: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id = match scope {
+            Scope::Here => "scope-here",
+            Scope::Subfolders => "scope-subfolders",
+            Scope::Computer => "scope-computer",
+        };
         div()
-            .id(match scope {
-                Scope::Here => "scope-here",
-                Scope::Subfolders => "scope-subfolders",
-                Scope::Computer => "scope-computer",
-            })
+            .id(id)
+            .debug_selector(move || id.to_owned())
             .a11y_lazy(gpui::Role::RadioButton, || scope.label().to_string())
             .aria_toggled(crate::a11y::toggled(on))
             .when(at, gpui::StatefulInteractiveElement::aria_active_descendant)
@@ -936,6 +944,8 @@ impl Explorer {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.set_scope(scope, cx);
                 this.panel_cursor = PanelItem::Scope(scope);
+                this.scope_strip_open = true;
+                this.panel_dismissed = false;
                 if !this.panel_focus.is_focused(window) {
                     this.keep_filter_focus(window, cx);
                 }
@@ -970,7 +980,7 @@ impl Explorer {
             .items_center()
             .gap(theme::s_8())
             .text_size(theme::fs_12())
-            .text_color(theme::text_subtle())
+            .text_color(theme::text_muted())
             .child(div().flex_1().min_w_0().child(match current {
                 Scope::Here => t!("scope.here_hint").to_string(),
                 Scope::Subfolders => self.search_in_name().map_or_else(
@@ -996,6 +1006,7 @@ impl Explorer {
             });
         let panel = div()
             .id("search-panel")
+            .debug_selector(|| "search-panel".to_owned())
             .key_context(PANEL_CONTEXT)
             .track_focus(&self.panel_focus)
             .a11y(gpui::Role::Group, t!("search.panel"))

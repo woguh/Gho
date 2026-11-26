@@ -330,12 +330,22 @@ tint.accent:
   en: Match accent
 settings.theme_gray:
   en: Dark gray
+settings.theme_midnight:
+  en: Midnight
+settings.theme_pine:
+  en: Pine
+settings.theme_plum:
+  en: Plum
 settings.window_transparency:
   en: "Background transparency"
 settings.window_blur:
   en: Background blur
 settings.window_blur_desc:
-  en: Blur behind the transparent outer frame
+  en: Softens the desktop through the outer frame. Increase transparency to see the effect.
+settings.blur_color:
+  en: Blur color
+settings.blur_color_desc:
+  en: Add a color to the blurred backdrop.
 settings.window_transparency_desc:
   en: "Only the outer frame, sidebar, and top bar"
 settings.scale_toast:

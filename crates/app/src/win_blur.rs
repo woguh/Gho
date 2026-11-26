@@ -185,7 +185,17 @@ impl Backdrop {
     }
 }
 
-/// The native fixed blur remains the fallback when the custom compositor is unavailable.
+/// Fade in the host brush near zero, then adjust only the radius. Keeping a sharp
+/// layer mixed in at normal strengths would leave background text readable even
+/// through a large Gaussian blur.
+fn blur_parameters(percent: u8) -> (f32, f32) {
+    let percent = f32::from(percent.min(100));
+    let fade = (percent / 15.).min(1.);
+    let opacity = fade * fade * (3. - 2. * fade);
+    (percent * 0.48, opacity)
+}
+
+/// Returns whether this window supports adjustable blur. Clear transparency is the fallback.
 pub(crate) fn apply(handle: isize, amount: u8) -> bool {
     let hwnd = HWND(handle as *mut _);
     BACKDROPS.with_borrow_mut(|backdrops| {
@@ -209,8 +219,7 @@ pub(crate) fn apply(handle: isize, amount: u8) -> bool {
         if backdrop.percent.get() == Some(amount) {
             return true;
         }
-        let fraction = f32::from(amount) / 100.;
-        let weight = (fraction / 0.30).min(1.);
+        let (radius, weight) = blur_parameters(amount);
         let result = if amount == 0 {
             backdrop.visual.SetIsVisible(false)
         } else {
@@ -218,7 +227,7 @@ pub(crate) fn apply(handle: isize, amount: u8) -> bool {
             // background so a tiny radius cannot reveal the full effect all at once.
             backdrop
                 .properties
-                .InsertScalar(&HSTRING::from("Blur.Amount"), fraction * 60.)
+                .InsertScalar(&HSTRING::from("Blur.Amount"), radius)
                 .and_then(|()| backdrop.visual.SetOpacity(weight))
                 .and_then(|()| backdrop.visual.SetIsVisible(true))
         };
@@ -232,6 +241,20 @@ pub(crate) fn apply(handle: isize, amount: u8) -> bool {
         log::debug!("Adjustable backdrop set to {amount}% (layer opacity {weight:.2})");
         true
     })
+}
+
+#[cfg(test)]
+#[test]
+fn blur_strength_scales_across_the_full_range() {
+    assert_eq!(blur_parameters(0), (0., 0.));
+    let (radius, weight) = blur_parameters(1);
+    assert!(radius > 0. && radius <= 0.5);
+    assert!(weight > 0. && weight < 0.02);
+    assert!(blur_parameters(5).1 > weight);
+    assert_eq!(blur_parameters(15).1, 1.);
+    assert_eq!(blur_parameters(30).1, 1.);
+    assert!((blur_parameters(50).0 - 24.).abs() < f32::EPSILON * 16.);
+    assert_eq!(blur_parameters(100).1, 1.);
 }
 
 pub(crate) fn resize(handle: isize) {

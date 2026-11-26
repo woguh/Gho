@@ -19,6 +19,7 @@ use arke_core::filetype::FileKind;
 use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Rgba, point, px};
 
 use crate::assets::Icon;
+use crate::settings::DarkShade;
 
 // --- Type ---
 
@@ -548,18 +549,43 @@ pub(crate) const GRAY: Palette = Palette {
     ..DARK
 };
 
-/// What differs between the two dark shades besides the palette.
-struct DarkShade {
-    /// Neutral selection strength.
-    selection: f32,
-}
+const MIDNIGHT: Palette = Palette {
+    ground: hex(0x121923),
+    surface: hex(0x1b2431),
+    overlay: hex(0x273447),
+    ink: hex(0xe2ecfa),
+    signal: hex(0x8abaff),
+    on_signal: hex(0x101a2c),
+    ..DARK
+};
 
-const BLACK_SHADE: DarkShade = DarkShade { selection: 0.11 };
-const GRAY_SHADE: DarkShade = DarkShade { selection: 0.13 };
+const PINE: Palette = Palette {
+    ground: hex(0x101b18),
+    surface: hex(0x182722),
+    overlay: hex(0x24362e),
+    ink: hex(0xe0eee6),
+    signal: hex(0x73d9ad),
+    on_signal: hex(0x0d2017),
+    ..DARK
+};
+
+const PLUM: Palette = Palette {
+    ground: hex(0x1b1520),
+    surface: hex(0x26202d),
+    overlay: hex(0x352b40),
+    ink: hex(0xece3f4),
+    signal: hex(0xd1a7f2),
+    on_signal: hex(0x22162e),
+    ..DARK
+};
+
+const DARK_PALETTES: [Palette; 5] = [DARK, GRAY, MIDNIGHT, PINE, PLUM];
+const DARK_SELECTION: f32 = 0.11;
+const GRAY_SELECTION: f32 = 0.13;
 
 static IS_DARK: AtomicBool = AtomicBool::new(false);
-/// The dark theme uses the gray shade ([`GRAY`]) instead of the near-black one ([`DARK`]).
-static DARK_GRAY: AtomicBool = AtomicBool::new(false);
+static DARK_SHADE: AtomicU32 = AtomicU32::new(DarkShade::Black as u32);
+static BLUR_TINT: AtomicU32 = AtomicU32::new(0);
 static TRANSPARENCY: AtomicU32 = AtomicU32::new(0);
 /// Bumped on every mode or accent change. Each window remembers the version it drew and repaints fully on mismatch.
 static LOOK: AtomicU32 = AtomicU32::new(0);
@@ -754,17 +780,18 @@ pub(crate) fn set_transparency(percent: u8) {
     }
 }
 
-static WINDOW_BLUR: AtomicBool = AtomicBool::new(true);
-
-pub(crate) fn set_window_blur(enabled: bool) {
-    WINDOW_BLUR.store(enabled, Ordering::Relaxed);
+pub(crate) fn set_blur_color(color: Option<u32>, amount: u8) {
+    let value = color.map_or(0, |rgb| {
+        (u32::from(amount.min(100)) << 24) | (rgb & 0x00ff_ffff)
+    });
+    if BLUR_TINT.swap(value, Ordering::Relaxed) != value {
+        touch();
+    }
 }
 
 pub(crate) fn window_background() -> gpui::WindowBackgroundAppearance {
     if TRANSPARENCY.load(Ordering::Relaxed) == 0 {
         gpui::WindowBackgroundAppearance::Opaque
-    } else if WINDOW_BLUR.load(Ordering::Relaxed) {
-        gpui::WindowBackgroundAppearance::Blurred
     } else {
         gpui::WindowBackgroundAppearance::Transparent
     }
@@ -847,17 +874,11 @@ pub(crate) struct ModePreview {
     pub(crate) accent: Rgba,
 }
 
-/// Colors for a theme tile: light, or dark in the near-black or `gray` shade. The stored tint and
-/// accent are worked out for the shade in use, so the other dark tile shows its plain palette
-/// with the accent.
-pub(crate) fn mode_preview(dark: bool, gray: bool) -> ModePreview {
-    let palette = match (dark, gray) {
-        (false, _) => &LIGHT,
-        (true, false) => &DARK,
-        (true, true) => &GRAY,
-    };
-    let slot = usize::from(dark);
-    let in_use = !dark || gray == DARK_GRAY.load(Ordering::Relaxed);
+/// Other presets show their own palette. The active shade also previews custom overrides.
+pub(crate) fn mode_preview(shade: Option<DarkShade>) -> ModePreview {
+    let palette = shade.map_or(&LIGHT, |shade| &DARK_PALETTES[shade as usize]);
+    let slot = usize::from(shade.is_some());
+    let in_use = shade.is_none_or(|shade| shade as u32 == DARK_SHADE.load(Ordering::Relaxed));
     let stored = |value: u32| (value != NO_ACCENT).then(|| hex(value));
     let tinted = |value: u32| stored(value).filter(|_| in_use);
     ModePreview {
@@ -865,7 +886,7 @@ pub(crate) fn mode_preview(dark: bool, gray: bool) -> ModePreview {
         paper: tinted(PAPER_TINT[slot].load(Ordering::Relaxed)).unwrap_or(palette.surface),
         ink: alpha(palette.ink, palette.a_muted),
         ink_faint: alpha(palette.ink, palette.a_disabled),
-        accent: stored(ACCENT[slot * 2].load(Ordering::Relaxed)).unwrap_or(palette.signal),
+        accent: tinted(ACCENT[slot * 2].load(Ordering::Relaxed)).unwrap_or(palette.signal),
     }
 }
 
@@ -907,30 +928,15 @@ pub(crate) fn is_dark() -> bool {
     IS_DARK.load(Ordering::Relaxed)
 }
 
-/// Picks the dark theme's shade: gray (Gho 0.4's) or near-black. Returns whether it changed;
-/// set it before the accent and tint, which are worked out against the palette.
-pub(crate) fn set_dark_gray(gray: bool) -> bool {
-    let changed = DARK_GRAY.swap(gray, Ordering::Relaxed) != gray;
-    if changed {
-        LOOK.fetch_add(1, Ordering::Relaxed);
+/// Set before deriving the accent and background tint for this palette.
+pub(crate) fn set_dark_shade(shade: DarkShade) {
+    if DARK_SHADE.swap(shade as u32, Ordering::Relaxed) != shade as u32 {
+        touch();
     }
-    changed
 }
 
 fn dark_palette() -> &'static Palette {
-    if DARK_GRAY.load(Ordering::Relaxed) {
-        &GRAY
-    } else {
-        &DARK
-    }
-}
-
-fn dark_shade() -> &'static DarkShade {
-    if DARK_GRAY.load(Ordering::Relaxed) {
-        &GRAY_SHADE
-    } else {
-        &BLACK_SHADE
-    }
+    &DARK_PALETTES[DARK_SHADE.load(Ordering::Relaxed) as usize]
 }
 
 fn p() -> &'static Palette {
@@ -965,7 +971,18 @@ fn mix(base: Rgba, other: Rgba, t: f32) -> Rgba {
 
 /// Frame behind the sidebar and top bar.
 pub(crate) fn frame() -> Rgba {
-    alpha(frame_solid(), background_opacity())
+    let base = frame_solid();
+    let opacity = background_opacity();
+    let tint = BLUR_TINT.load(Ordering::Relaxed);
+    let strength = tint >> 24;
+    if strength == 0 || opacity == 1. {
+        return alpha(base, opacity);
+    }
+    let color = tint_like(hex(tint & 0x00ff_ffff), base, 0.12);
+    // Composite a thin color layer over the portion of desktop visible through the frame.
+    let tint_alpha = (1. - opacity) * 0.30 * (strength as f32 / 100.);
+    let combined = opacity + tint_alpha;
+    alpha(mix(base, color, tint_alpha / combined), combined)
 }
 
 /// A light backing under sidebar text when the desktop would otherwise show through.
@@ -989,7 +1006,11 @@ pub(crate) fn selection() -> Rgba {
     alpha(
         p().ink,
         if is_dark() {
-            dark_shade().selection
+            if DARK_SHADE.load(Ordering::Relaxed) == DarkShade::Gray as u32 {
+                GRAY_SELECTION
+            } else {
+                DARK_SELECTION
+            }
         } else {
             0.10
         },
@@ -1494,8 +1515,11 @@ mod tests {
         // Read the palettes directly instead of the global mode and accent, which other tests change concurrently.
         let shades = [
             (false, &LIGHT, 0.10),
-            (true, &DARK, BLACK_SHADE.selection),
-            (true, &GRAY, GRAY_SHADE.selection),
+            (true, &DARK, DARK_SELECTION),
+            (true, &GRAY, GRAY_SELECTION),
+            (true, &MIDNIGHT, DARK_SELECTION),
+            (true, &PINE, DARK_SELECTION),
+            (true, &PLUM, DARK_SELECTION),
         ];
         for (dark, p, selection) in shades {
             for bg in [p.surface, p.ground] {
