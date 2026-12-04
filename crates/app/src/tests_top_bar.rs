@@ -65,7 +65,10 @@ fn caption_buttons_fill_the_top_right_corner(cx: &mut TestAppContext) {
     let close = bounds(cx, "win-close");
     for button in [min, max, close] {
         assert!(near(button.top(), px(0.), 1.), "{button:?}");
-        assert!(near(button.size.height, theme::scaled_px(36.), 1.), "{button:?}");
+        assert!(
+            near(button.size.height, theme::scaled_px(36.), 1.),
+            "{button:?}"
+        );
         assert!(button.bottom() < title.bottom(), "{button:?}");
     }
     assert!(near(min.right(), max.left(), 1.));
@@ -117,34 +120,6 @@ fn scope_clicks_keep_the_floating_search_panel_open(cx: &mut TestAppContext) {
 
 const LONG_QUERY: &str = "synthetic search fixture with repeating letters and sample words \
      with additional test characters to exercise overflow in the search field";
-
-#[gpui::test]
-fn the_search_box_sits_centered_with_sidebar_tabs(cx: &mut TestAppContext) {
-    let (_ws, _view, cx) = open_deep(cx, 1600.);
-    cx.update(|_, cx| {
-        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
-            store.update(|st| st.tab_layout = crate::settings::TabLayout::Vertical, cx);
-        });
-    });
-    settle(cx);
-    let title = bounds(cx, "title-row");
-    let search = bounds(cx, "filter-box");
-    assert!(
-        near(search.center().x, title.center().x, 2.),
-        "{search:?} centered in {title:?}"
-    );
-    let share = search.size.width / title.size.width;
-    assert!((0.4..=0.5).contains(&share), "rests at {share} of the row");
-    // The pane's own row, below: Up, the path bar, then the view buttons.
-    let row = bounds(cx, "pane-row");
-    let path = bounds(cx, "path-bar");
-    assert!(row.top() >= title.bottom());
-    assert!(path.top() >= row.top() && path.bottom() <= row.bottom());
-    assert!(
-        path.size.width > px(600.),
-        "the path bar fills the pane row"
-    );
-}
 
 #[gpui::test]
 fn long_text_grows_the_search_box_but_never_over_the_buttons(cx: &mut TestAppContext) {
@@ -341,11 +316,6 @@ fn a_narrow_search_box_shows_the_short_placeholder(cx: &mut TestAppContext) {
         })
     };
     let (_ws, view, cx) = open_deep(cx, 1600.);
-    cx.update(|_, cx| {
-        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
-            store.update(|st| st.tab_layout = crate::settings::TabLayout::Vertical, cx);
-        });
-    });
     settle(cx);
     let wide = placeholder(cx, &view);
     assert!(wide.contains("samples"), "{wide}");
@@ -466,14 +436,6 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
 #[gpui::test]
 fn horizontal_tabs_share_the_title_row_with_search(cx: &mut TestAppContext) {
     let (ws, _view, cx) = open_deep(cx, 1000.);
-    cx.update(|_, cx| {
-        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(
-                |st| st.tab_layout = crate::settings::TabLayout::Horizontal,
-                cx,
-            );
-        });
-    });
     settle(cx);
     let title = bounds(cx, "title-row");
     let strip = bounds(cx, "tab-strip");
@@ -489,7 +451,9 @@ fn horizontal_tabs_share_the_title_row_with_search(cx: &mut TestAppContext) {
     assert!(path.top() >= title.bottom() && path.top() < title.bottom() + theme::s_16());
 
     // More tabs than fit: the strip scrolls, and the active tab is scrolled into view.
-    let paths: Vec<String> = (0..14).map(|i| format!(r"C:\gho-fixture-tabs\tab{i}")).collect();
+    let paths: Vec<String> = (0..14)
+        .map(|i| format!(r"C:\gho-fixture-tabs\tab{i}"))
+        .collect();
     for path in &paths {
         ws.update_in(cx, |ws, window, cx| {
             let at = ws.tab_views().count();

@@ -42,34 +42,23 @@ impl MovedTab {
     }
 }
 
-/// The parts of the window's tab area, recorded where they are drawn.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum AreaPart {
-    /// The "Tabs" heading of the vertical list.
-    ListHead,
-    /// The empty space under the last tab of the vertical list.
-    ListEnd,
-    /// The horizontal tab strip.
-    Strip,
-}
-
 /// Where each tab and the tab area were drawn in the last frame, in window coordinates.
 #[derive(Default)]
 pub(super) struct TabLayoutCache {
     slots: HashMap<u64, Bounds<Pixels>>,
-    area: HashMap<AreaPart, Bounds<Pixels>>,
+    area: Option<Bounds<Pixels>>,
 }
 
 impl TabLayoutCache {
     /// Forgets the last frame; the next one records what it draws.
     pub(super) fn clear(&mut self) {
         self.slots.clear();
-        self.area.clear();
+        self.area = None;
     }
 
-    /// The tab area: the strip, or the vertical list from its heading to the bottom.
+    /// The bounds of the title strip.
     pub(super) fn area(&self) -> Option<Bounds<Pixels>> {
-        self.area.values().copied().reduce(|a, b| a.union(&b))
+        self.area
     }
 }
 
@@ -92,17 +81,8 @@ fn recorder(
 
 /// Where a tab dropped at `at` goes among tabs drawn at `slots` (in tab order): before the first
 /// one whose middle is past the cursor.
-fn insert_index(slots: &[Bounds<Pixels>], at: Point<Pixels>, horizontal: bool) -> usize {
-    slots
-        .iter()
-        .filter(|b| {
-            if horizontal {
-                at.x > b.center().x
-            } else {
-                at.y > b.center().y
-            }
-        })
-        .count()
+fn insert_index(slots: &[Bounds<Pixels>], at: Point<Pixels>) -> usize {
+    slots.iter().filter(|b| at.x > b.center().x).count()
 }
 
 /// Where a window torn off at `screen` (the cursor) goes: `grab` is where its first tab will be
@@ -137,9 +117,9 @@ impl Workspace {
     }
 
     /// Records where a part of the tab area is drawn (inside it; it must be `relative`).
-    pub(super) fn tab_area_recorder(&self, part: AreaPart) -> AnyElement {
+    pub(super) fn tab_area_recorder(&self) -> AnyElement {
         recorder(&self.tab_layout, move |cache, bounds| {
-            cache.area.insert(part, bounds);
+            cache.area = Some(bounds);
         })
     }
 
@@ -232,7 +212,7 @@ impl Workspace {
             let landed = match (target, bounds) {
                 (Some((handle, local)), _) => handle
                     .update(cx, |ws, window, cx| {
-                        let at = ws.drop_index(local, cx);
+                        let at = ws.drop_index(local);
                         ws.adopt_tab(moved, at, window, cx);
                         window.activate_window();
                     })
@@ -317,7 +297,7 @@ impl Workspace {
 
     /// Where a tab dropped at `local` from another window goes: between the tabs under it, or at
     /// the end when it isn't over the tabs.
-    pub(super) fn drop_index(&self, local: Point<Pixels>, cx: &App) -> usize {
+    pub(super) fn drop_index(&self, local: Point<Pixels>) -> usize {
         let layout = self.tab_layout.borrow();
         if !layout.area().is_some_and(|a| a.contains(&local)) {
             return self.tabs.len();
@@ -330,7 +310,7 @@ impl Workspace {
         if slots.len() != self.tabs.len() {
             return self.tabs.len();
         }
-        insert_index(&slots, local, Self::horizontal_tabs(cx))
+        insert_index(&slots, local)
     }
 
     /// Tab `ix` as it would move to another window. `None` when no pane shows a folder.
@@ -478,19 +458,9 @@ mod tests {
     #[test]
     fn a_dropped_tab_goes_before_the_first_tab_past_the_cursor() {
         // Vertical: three rows 30 tall, 2 apart.
-        let rows = [
-            slot(0., 0., 200., 30.),
-            slot(0., 32., 200., 30.),
-            slot(0., 64., 200., 30.),
-        ];
-        assert_eq!(insert_index(&rows, point(px(50.), px(5.)), false), 0);
-        assert_eq!(insert_index(&rows, point(px(50.), px(20.)), false), 1);
-        assert_eq!(insert_index(&rows, point(px(50.), px(50.)), false), 2);
-        assert_eq!(insert_index(&rows, point(px(50.), px(300.)), false), 3);
-        // Horizontal: the x position counts.
         let strip = [slot(0., 0., 100., 30.), slot(104., 0., 100., 30.)];
-        assert_eq!(insert_index(&strip, point(px(120.), px(10.)), true), 1);
-        assert_eq!(insert_index(&strip, point(px(170.), px(10.)), true), 2);
+        assert_eq!(insert_index(&strip, point(px(120.), px(10.))), 1);
+        assert_eq!(insert_index(&strip, point(px(170.), px(10.))), 2);
     }
 
     #[test]

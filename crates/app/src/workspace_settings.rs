@@ -6,7 +6,7 @@
 //! expander for choices that need a preview.
 //!
 //! Every change applies immediately and autosaves (`SettingsStore`); there is no Apply button.
-//! Toggles found elsewhere (tab layout, density, preview pane, whole-PC search) are mirrored here.
+//! Toggles found elsewhere (density, preview pane, whole-PC search) are mirrored here.
 //!
 //! Switching tabs or navigating from the sidebar closes the page.
 
@@ -30,7 +30,7 @@ use crate::explorer::ViewMode;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{
     Accent, DarkShade, Density, FolderOrder, NavScope, NewTabAction, Settings, SettingsStore,
-    SortBy, StartLocation, TabLayout, ThemeMode, Tint,
+    SortBy, StartLocation, ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
@@ -38,6 +38,9 @@ use crate::wheel_scroll::WheelScroll;
 
 #[path = "workspace_settings_search.rs"]
 pub(super) mod setting_search;
+#[path = "workspace_theme_picker.rs"]
+mod theme_picker;
+use theme_picker::ThemePicker;
 
 actions!(
     workspace,
@@ -89,6 +92,10 @@ pub(super) struct SettingsPage {
     /// Accent hex input (`#RRGGBB`).
     accent_input: Entity<TextInput>,
     _accent_input: Subscription,
+    theme_color_input: Entity<TextInput>,
+    theme_picker: ThemePicker,
+    _theme_color_input: Subscription,
+    theme_color_error: bool,
     /// Expanded cards.
     pub(super) expanded: HashSet<&'static str>,
     /// Background image path input.
@@ -320,7 +327,7 @@ fn nav_compact_below() -> gpui::Pixels {
     crate::theme::scaled_px(1040.)
 }
 fn nav_w() -> gpui::Pixels {
-    crate::theme::scaled_px(208.)
+    crate::theme::scaled_px(228.)
 }
 fn nav_w_compact() -> gpui::Pixels {
     crate::theme::scaled_px(56.)
@@ -408,6 +415,19 @@ impl Workspace {
             input
         });
         let accent_sub = cx.subscribe_in(&accent_input, window, Self::on_accent_input);
+        let look = &SettingsStore::global(cx).read(cx).settings;
+        let saved = look.custom_theme_color.or(match look.tint {
+            Tint::Color(rgb) => Some(rgb),
+            _ => None,
+        });
+        let theme_picker = ThemePicker::new(saved);
+        let theme_color_input = cx.new(|cx| {
+            let mut input = TextInput::new("#408080 or 64, 128, 128", cx);
+            input.set_text(Accent::hex(theme_picker.rgb()), cx);
+            input
+        });
+        let theme_color_sub =
+            cx.subscribe_in(&theme_color_input, window, Self::on_theme_color_input);
         let image = SettingsStore::global(cx)
             .read(cx)
             .settings
@@ -480,6 +500,10 @@ impl Workspace {
             report_scrollbar: ScrollbarDrag::default(),
             accent_input,
             _accent_input: accent_sub,
+            theme_color_input,
+            theme_picker,
+            _theme_color_input: theme_color_sub,
+            theme_color_error: false,
             image_input,
             _image_input: image_sub,
             fonts: std::rc::Rc::default(),
@@ -657,6 +681,59 @@ impl Workspace {
             window.focus(&page.focus, cx);
             self.sync_accent_input(window, cx);
         }
+    }
+
+    fn on_theme_color_input(
+        &mut self,
+        input: &Entity<TextInput>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Confirm => self.apply_theme_color(window, cx),
+            InputEvent::Cancel => {
+                if let Some(page) = self.settings_panel.as_mut() {
+                    page.theme_color_error = false;
+                    input.update(cx, |input, cx| {
+                        input.set_text(Accent::hex(page.theme_picker.rgb()), cx);
+                    });
+                    window.focus(&page.focus, cx);
+                    cx.notify();
+                }
+            }
+            InputEvent::Changed => {
+                if let Some(page) = self.settings_panel.as_mut() {
+                    page.theme_color_error = false;
+                    if let Some(rgb) = parse_theme_color(&input.read(cx).committed_text()) {
+                        page.theme_picker.set_rgb(rgb);
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn apply_theme_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.settings_panel.as_mut() else {
+            return;
+        };
+        let value = page.theme_color_input.read(cx).committed_text();
+        let Some(color) = parse_theme_color(&value) else {
+            page.theme_color_error = true;
+            cx.notify();
+            return;
+        };
+        page.theme_color_error = false;
+        window.focus(&page.focus, cx);
+        page.theme_picker.set_rgb(color);
+        page.theme_color_input
+            .update(cx, |input, cx| input.set_text(Accent::hex(color), cx));
+        set(cx, |s| {
+            s.custom_theme_color = Some(color);
+            s.theme = ThemeMode::Custom;
+        });
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -1027,7 +1104,11 @@ impl Workspace {
         let s = SettingsStore::global(cx).read(cx).settings.clone();
         let top_bar = self.render_settings_top_bar(window, page, cx);
         let compact = self.last_viewport_width < nav_compact_below();
-        let section_padding = if compact { theme::s_12() } else { theme::s_24() };
+        let section_padding = if compact {
+            theme::s_12()
+        } else {
+            theme::s_24()
+        };
         let query = page.search.read(cx).text().trim().to_owned();
         let searching = !query.is_empty();
         let (categories, results) =
@@ -1128,10 +1209,11 @@ impl Workspace {
                     .aria_toggled(crate::a11y::toggled(advanced))
                     .h(theme::h_row())
                     .flex_none()
-                    .px(theme::s_12())
                     .flex()
                     .items_center()
-                    .gap(theme::s_8())
+                    .when(compact, gpui::Styled::justify_center)
+                    .when(!compact, |d| d.px(theme::s_8()).gap(theme::s_8()))
+                    .text_size(theme::fs_13())
                     .rounded(theme::r_8())
                     .cursor_pointer()
                     .text_color(theme::text_muted())
@@ -1296,7 +1378,12 @@ impl Workspace {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .child(setting_search::bar(page, searching, section_padding, cx))
+                                    .child(setting_search::bar(
+                                        page,
+                                        searching,
+                                        section_padding,
+                                        cx,
+                                    ))
                                     .child(
                                         div()
                                             .flex()
@@ -1309,7 +1396,11 @@ impl Workspace {
                             ),
                         )
                         .child(crate::scrollbar::scrollbar(
-                            if searching { page.search_scroll.clone() } else { page.scroll.clone() },
+                            if searching {
+                                page.search_scroll.clone()
+                            } else {
+                                page.scroll.clone()
+                            },
                             Rc::clone(&page.scrollbar_drag),
                         ))
                         .when(!searching, |d| d.child(follow_scroll).children(jump))
@@ -1326,39 +1417,36 @@ impl Workspace {
         page: &SettingsPage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let tabs = self.tab_strip_in_title(cx);
-        let show_title = tabs.is_none() || !page.owner.own_tab();
+        let tabs = self.render_tab_strip(window, cx);
+        let show_title = !page.owner.own_tab();
         div()
             .h(theme::h_bar())
             .flex_none()
             .flex()
             .items_center()
             .gap(theme::s_2())
-            .when(show_title, |d| d.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(theme::s_8())
-                    .px(theme::s_8())
-                    .child(
-                        svg()
-                            .path(Icon::Settings.path())
-                            .size(theme::icon())
-                            .text_color(theme::text_muted()),
-                    )
-                    .child(
-                        div()
-                            .font_weight(theme::FW_STRONG)
-                            .child(t!("settings.title").into_owned()),
-                    ),
-            ))
-            .child(tabs.unwrap_or_else(|| {
-                super::drag_area("settings-drag", cx)
-                    .flex_1()
-                    .h_full()
-                    .into_any_element()
-            }))
+            .when(show_title, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(theme::s_8())
+                        .px(theme::s_8())
+                        .child(
+                            svg()
+                                .path(Icon::Settings.path())
+                                .size(theme::icon())
+                                .text_color(theme::text_muted()),
+                        )
+                        .child(
+                            div()
+                                .font_weight(theme::FW_STRONG)
+                                .child(t!("settings.title").into_owned()),
+                        ),
+                )
+            })
+            .child(tabs)
             .child(crate::explorer::caption_buttons(window))
     }
 
@@ -1394,11 +1482,9 @@ impl Workspace {
             t!("settings.theme_desc"),
             text_summary(theme_label(s.theme, s.dark_shade)),
             page.expanded.contains("theme"),
-            theme_body(s),
+            theme_body(s, page, window, cx),
             cx,
         )];
-        appearance.push(transparency_card(s, page));
-        appearance.push(blur_card(s, page));
         let (color, label) = s.window_blur_color.map_or_else(
             || (theme::frame_solid(), t!("tint.none").into_owned()),
             |rgb| (theme::accent_preview(rgb), color_label(rgb)),
@@ -1413,6 +1499,8 @@ impl Workspace {
             blur_color_body(s),
             cx,
         ));
+        appearance.push(transparency_card(s, page));
+        appearance.push(blur_card(s, page));
         appearance.extend([
             expander(
                 "accent",
@@ -2043,29 +2131,15 @@ fn sub_row(title: Cow<'static, str>, control: AnyElement) -> AnyElement {
     setting_search::anchor(row, target)
 }
 
-/// Tabs: where they go, then two lines under it for one tab per folder and what Ctrl+T does
-/// (#90), all in one card.
+/// Tab behavior settings.
 fn tabs_card(s: &Settings, ui: &Ui) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .child(card(
-            Icon::TabsSide,
-            t!("settings.tabs"),
-            None,
-            choice(
-                "tabs",
-                &[
-                    (TabLayout::Vertical, t!("settings.tabs_side")),
-                    (TabLayout::Horizontal, t!("settings.tabs_top")),
-                ],
-                s.tab_layout,
-                |st, v| st.tab_layout = v,
-                ui,
-            ),
-        ))
-        .child(sub_row(
+            Icon::TabNew,
             t!("settings.one_tab_per_folder"),
+            None,
             switch("one-tab-per-folder", s.one_tab_per_folder, |st| {
                 st.one_tab_per_folder = !st.one_tab_per_folder;
             }),
@@ -2872,8 +2946,8 @@ impl TileLook {
     }
 
     /// The light or dark theme, whatever the current one is.
-    fn mode(shade: Option<DarkShade>) -> Self {
-        let look = theme::mode_preview(shade);
+    fn mode(shade: Option<DarkShade>, show_tint: bool) -> Self {
+        let look = theme::mode_preview(shade, show_tint);
         Self {
             frame: look.frame,
             paper: look.paper,
@@ -3028,9 +3102,14 @@ fn tile(
 }
 
 /// Theme options: light, dark, and follow Windows (half light, half dark).
-fn theme_body(s: &Settings) -> AnyElement {
+fn theme_body(
+    s: &Settings,
+    page: &SettingsPage,
+    host: &Window,
+    cx: &Context<Workspace>,
+) -> AnyElement {
     let (width, height) = THEME_TILE;
-    let window = |shade| mini_window(TileLook::mode(shade), width);
+    let window = |shade| mini_window(TileLook::mode(shade, s.theme != ThemeMode::Custom), width);
     // The dark half shows the right side of the same window, so the two halves line up.
     let half = width / 2.;
     let system = div()
@@ -3080,32 +3159,140 @@ fn theme_body(s: &Settings) -> AnyElement {
             )
         }),
     );
+    let presets =
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(theme::s_8())
+            .children(
+                options
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, (mode, shade, preview))| {
+                        let selected =
+                            s.theme == mode && shade.is_none_or(|shade| s.dark_shade == shade);
+                        tile(
+                            ("theme", ix),
+                            theme_label(mode, shade.unwrap_or_default()),
+                            selected,
+                            (width, height),
+                            preview,
+                            move |st| {
+                                st.theme = mode;
+                                if let Some(shade) = shade {
+                                    st.dark_shade = shade;
+                                }
+                            },
+                        )
+                    }),
+            );
     div()
         .flex()
-        .flex_wrap()
-        .gap(theme::s_8())
-        .children(
-            options
-                .into_iter()
-                .enumerate()
-                .map(|(ix, (mode, shade, preview))| {
-                    let selected =
-                        s.theme == mode && shade.is_none_or(|shade| s.dark_shade == shade);
-                    tile(
-                        ("theme", ix),
-                        theme_label(mode, shade.unwrap_or_default()),
-                        selected,
-                        (width, height),
-                        preview,
-                        move |st| {
-                            st.theme = mode;
-                            if let Some(shade) = shade {
-                                st.dark_shade = shade;
-                            }
-                        },
-                    )
-                }),
+        .flex_col()
+        .gap(theme::s_12())
+        .child(presets)
+        .child(theme_color_control(page, host, cx))
+        .into_any_element()
+}
+
+fn parse_theme_color(value: &str) -> Option<u32> {
+    if !value.contains(',') {
+        return Accent::parse_hex(value);
+    }
+    let mut parts = value.split(',');
+    let mut rgb = 0;
+    for _ in 0..3 {
+        rgb = (rgb << 8) | u32::from(parts.next()?.trim().parse::<u8>().ok()?);
+    }
+    parts.next().is_none().then_some(rgb)
+}
+
+#[test]
+fn custom_theme_color_accepts_rgb_and_hex() {
+    assert_eq!(parse_theme_color("64, 128, 128"), Some(0x408080));
+    assert_eq!(parse_theme_color("#408080"), Some(0x408080));
+    assert_eq!(parse_theme_color("256, 0, 0"), None);
+    assert_eq!(parse_theme_color("12, 34"), None);
+    assert_eq!(parse_theme_color("12, 34, 56, 78"), None);
+}
+
+fn theme_color_control(
+    page: &SettingsPage,
+    window: &Window,
+    cx: &Context<Workspace>,
+) -> AnyElement {
+    let input = &page.theme_color_input;
+    let focused = input.focus_handle(cx).is_focused(window);
+    let error = page.theme_color_error && parse_theme_color(input.read(cx).text()).is_none();
+    let swatch = gpui::rgb(page.theme_picker.rgb());
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme::s_6())
+        .pt(theme::s_12())
+        .border_t_1()
+        .border_color(theme::line())
+        .child(
+            div()
+                .text_size(theme::fs_13())
+                .font_weight(theme::FW_STRONG)
+                .child("Custom theme color"),
         )
+        .child(
+            div()
+                .text_size(theme::fs_12())
+                .text_color(theme::text_muted())
+                .child("Choose a color or enter RGB or hex."),
+        )
+        .child(page.theme_picker.render(input, cx.entity_id()))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::s_8())
+                .child(
+                    div()
+                        .w(theme::scaled_px(204.))
+                        .h(theme::h_ctl_sm())
+                        .px(theme::s_8())
+                        .flex()
+                        .items_center()
+                        .gap(theme::s_8())
+                        .rounded(theme::r_8())
+                        .border_1()
+                        .border_color(if error {
+                            theme::danger()
+                        } else if focused {
+                            theme::signal_line()
+                        } else {
+                            theme::line_strong()
+                        })
+                        .bg(theme::surface())
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(theme::s_12())
+                                .h(theme::s_12())
+                                .rounded(theme::R_FULL)
+                                .bg(swatch),
+                        )
+                        .child(div().flex_1().min_w_0().child(input.clone())),
+                )
+                .child(text_button(
+                    "apply-theme-color",
+                    "Apply color",
+                    cx.listener(|this, _, window, cx| this.apply_theme_color(window, cx)),
+                )),
+        )
+        .when(error, |d| {
+            d.child(
+                div()
+                    .text_size(theme::fs_12())
+                    .text_color(theme::danger())
+                    .child("Enter a hex color or three numbers from 0 to 255."),
+            )
+        })
         .into_any_element()
 }
 
@@ -3114,6 +3301,7 @@ fn theme_label(mode: ThemeMode, shade: DarkShade) -> String {
     match (mode, shade) {
         (ThemeMode::System, _) => t!("settings.theme_system"),
         (ThemeMode::Light, _) => t!("settings.theme_light"),
+        (ThemeMode::Custom, _) => t!("settings.theme_custom"),
         (ThemeMode::Dark, DarkShade::Black) => t!("settings.theme_dark"),
         (ThemeMode::Dark, DarkShade::Gray) => t!("settings.theme_gray"),
         (ThemeMode::Dark, DarkShade::Midnight) => t!("settings.theme_midnight"),
@@ -3394,7 +3582,13 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
                     .cursor_pointer()
                     .when(on, |d| d.bg(theme::wash_strong()))
                     .hover(|d| d.bg(theme::wash_strong()))
-                    .child(div().truncate().font_family(family).font_weight(weight).child(name.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(family)
+                            .font_weight(weight)
+                            .child(name.clone()),
+                    )
                     .children(on.then(|| {
                         svg()
                             .path(Icon::Check.path())
@@ -3414,10 +3608,10 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
                             {
                                 settings.added_fonts.push(name.clone());
                             }
-                            settings.font = if name.eq_ignore_ascii_case("Allo") || name == theme::DEFAULT_ALLO_LABEL {
+                            settings.font = if name == theme::DEFAULT_UI_FONT_LABEL {
                                 String::new()
                             } else {
-                                name.clone()
+                                theme::ui_font_label(&name).to_owned()
                             };
                         });
                         let _ = workspace.update(cx, |this, cx| {

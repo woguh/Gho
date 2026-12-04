@@ -1,8 +1,7 @@
 //! The title row above the panes, and the first row of each pane.
 //!
-//! Title row: top tabs share the row with search to their right. With tabs in the sidebar,
-//! search sits in the middle. The active pane supplies its own query and the window controls
-//! sit at the far right. Search can expand into spare space while typing.
+//! The title row holds tabs, the active pane’s search, and the window controls at the far right.
+//! Search can expand into spare space while typing.
 //! - While it has focus, the pane it searches is outlined.
 //! - Every empty part of the row (between controls, above and below them) drags the window; a
 //!   double click there maximizes it.
@@ -29,6 +28,10 @@ use crate::workspace::TooltipBelowExt as _;
 
 /// Share of the title row the search box takes at rest.
 const SEARCH_SHARE: f32 = 0.45;
+
+fn show_search_shortcut(state: SearchBox, width: Pixels) -> bool {
+    state == (SearchBox::Idle { text: false }) && width >= theme::scaled_px(320.)
+}
 /// Narrowest and widest the search box rests at.
 fn search_rest_min() -> gpui::Pixels {
     crate::theme::scaled_px(280.)
@@ -149,22 +152,33 @@ impl Explorer {
         tabs_on_top: bool,
         window: &Window,
     ) -> Pixels {
-        let row = title.row.get().size.width;
-        let room = title.middle.get().size.width;
+        let measured_row = title.row.get().size.width;
+        let measured_room = title.middle.get().size.width;
         let (room, rest) = if tabs_on_top {
+            // Use the live viewport as a ceiling while title measurements catch up with a resize.
+            let row = (window.viewport_size().width - theme::sidebar_width()).max(px(1.));
+            let available = (row - theme::h_ctl() * 3. - theme::s_8()).max(px(1.));
+            let room = if measured_room > px(0.) {
+                measured_room.min(available)
+            } else {
+                available
+            };
             // Reserve part of the row for tabs even when a long search query expands.
             (
                 room * 0.58,
                 (row * 0.33).clamp(theme::scaled_px(220.), theme::scaled_px(360.)),
             )
         } else {
-            (room, (row * SEARCH_SHARE).clamp(search_rest_min(), search_rest_max()))
+            (
+                measured_room,
+                (measured_row * SEARCH_SHARE).clamp(search_rest_min(), search_rest_max()),
+            )
         };
         let target = layout::search_width(room, state, rest, content);
         let now = Instant::now();
         if let Some((last, drawn)) = self.top_row.last
             && last != state
-            && row > px(0.)
+            && measured_row > px(0.)
             && crate::motion::enabled()
         {
             self.top_row.slide = Some((drawn - target, now));
@@ -182,16 +196,27 @@ impl Explorer {
             }
             None => target,
         };
+        let width = if tabs_on_top {
+            width.min(room.max(theme::h_ctl()))
+        } else {
+            width
+        };
         self.top_row.last = Some((state, width));
         width
     }
 
     /// Names the folder in the search box's placeholder ("Search <folder> or this PC"); a box too
     /// narrow for that shows the short one.
-    fn sync_search_placeholder(&mut self, width: Pixels, window: &Window, cx: &mut Context<Self>) {
+    fn sync_search_placeholder(
+        &mut self,
+        state: SearchBox,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let folder = self.folder_label();
         let full = folder.as_ref().map_or_else(
-            || t!("filter.placeholder").into_owned(),
+            || t!("filter.placeholder_short").into_owned(),
             |name| t!("filter.placeholder_in", folder = name).into_owned(),
         );
         let normal = gpui::FontWeight::NORMAL;
@@ -206,11 +231,20 @@ impl Explorer {
             + theme::s_4()
             + text_width(&self.scope_chip_label(), theme::fs_12(), normal, window)
             + theme::s_8();
-        let short =
-            width > px(0.) && chrome + text_width(&full, theme::fs_14(), normal, window) > width;
+        let badge = if show_search_shortcut(state, width) {
+            text_width("Ctrl + F", theme::fs_11(), normal, window)
+                + theme::s_8() * 2.
+                + theme::s_6()
+                + theme::s_2()
+        } else {
+            px(0.)
+        };
+        let full_width = chrome + text_width(&full, theme::fs_14(), normal, window);
+        let short = width > px(0.) && full_width > width;
+        let shortcut = badge > px(0.) && full_width + badge <= width;
         let key = (folder, short);
         if self.top_row.placeholder_for.as_ref() == Some(&key) {
-            return;
+            return shortcut;
         }
         let text = if short {
             t!("filter.placeholder_short").into_owned()
@@ -220,6 +254,7 @@ impl Explorer {
         self.filter_input
             .update(cx, |input, cx| input.set_placeholder(text, cx));
         self.top_row.placeholder_for = Some(key);
+        shortcut
     }
 
     /// Draws the active pane's search box in the shared window title row.
@@ -234,7 +269,7 @@ impl Explorer {
         let content = self.search_content_width(window, cx);
         let tabs_on_top = tabs.is_some();
         let width = self.search_box_width(state, content, title, tabs_on_top, window);
-        self.sync_search_placeholder(width, window, cx);
+        let shortcut = self.sync_search_placeholder(state, width, window, cx);
         // Centered on the row, kept between the buttons on either side.
         let row = title.row.get();
         let middle = title.middle.get();
@@ -265,7 +300,7 @@ impl Explorer {
                     div()
                         .flex_none()
                         .when(tabs_on_top, |d| d.relative().top(theme::s_2()))
-                        .child(self.render_search(state, width, window, cx)),
+                        .child(self.render_search(state, width, shortcut, window, cx)),
                 )
                 .when(!tabs_on_top, |d| {
                     d.child(Self::title_drag("search-trail", cx).flex_1())
@@ -308,6 +343,7 @@ impl Explorer {
         &mut self,
         state: SearchBox,
         width: Pixels,
+        shortcut: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -326,7 +362,7 @@ impl Explorer {
                     }
                 }))
             })
-            .child(self.render_filter_box(state, width, window, cx))
+            .child(self.render_filter_box(state, width, shortcut, window, cx))
             .into_any_element()
     }
 
@@ -410,7 +446,11 @@ impl Explorer {
             .flex()
             .flex_none()
             .items_center()
-            .gap(theme::s_4())
+            .gap(if self.compact_bar() {
+                theme::s_4()
+            } else {
+                theme::s_6()
+            })
             .h(theme::h_ctx())
             .pl(theme::s_8())
             .pr(theme::s_12())
@@ -614,7 +654,7 @@ fn text_offset(text: &str, x: Pixels, size: Pixels, window: &Window) -> usize {
 }
 
 /// Width of `text` in the UI font.
-pub(super) fn text_width(
+pub(crate) fn text_width(
     text: &str,
     size: Pixels,
     weight: gpui::FontWeight,

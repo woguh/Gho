@@ -144,42 +144,24 @@ impl Workspace {
         if over == from || self.tab_drag.moved {
             return;
         }
-        let horizontal = Self::horizontal_tabs(cx);
         let p = e.event.position;
         let b = e.bounds;
-        // The cursor must be on the tab strip (within this tab on the cross axis), and among the
-        // tabs: on its way up to the favorites over the sidebar, the tab stays where it is.
         let among_tabs = self
             .tab_layout
             .borrow()
             .area()
             .is_none_or(|area| area.contains(&p));
-        let inside = among_tabs
-            && if horizontal {
-                p.y >= b.top() && p.y <= b.bottom()
-            } else {
-                p.x >= b.left() && p.x <= b.right()
-            };
-        let (pos, start, len) = if horizontal {
-            (p.x, b.left(), b.size.width)
-        } else {
-            (p.y, b.top(), b.size.height)
-        };
+        let inside = among_tabs && p.y >= b.top() && p.y <= b.bottom();
+        let (pos, start, len) = (p.x, b.left(), b.size.width);
         if !inside || !crosses(from, over, pos.into(), start.into(), len.into()) {
             return;
         }
-        self.reorder_dragged_tab(from, over, horizontal, cx);
+        self.reorder_dragged_tab(from, over, cx);
     }
 
-    fn reorder_dragged_tab(
-        &mut self,
-        from: usize,
-        to: usize,
-        horizontal: bool,
-        cx: &mut Context<Self>,
-    ) {
-        // A pinned tab dragged onto the tabs below the pinned group leaves the group there.
-        // Otherwise pinned tabs only reorder among themselves, the others below them.
+    fn reorder_dragged_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        // A pinned tab dragged onto the tabs after the pinned group leaves the group there.
+        // Otherwise pinned tabs only reorder among themselves, the others after them.
         let unpin = self.tabs.get(from).is_some_and(|t| t.pinned)
             && self.tabs.get(to).is_some_and(|t| !t.pinned);
         if unpin {
@@ -190,22 +172,15 @@ impl Workspace {
         if to == from {
             return;
         }
-        let axis = |b: &Bounds<Pixels>| -> (f32, f32) {
-            if horizontal {
-                (b.left().into(), b.size.width.into())
-            } else {
-                (b.top().into(), b.size.height.into())
-            }
-        };
         // Positions before the swap. Only animate when every tab has reported.
         let old: Option<Vec<(u64, f32, f32)>> = self
             .tabs
             .iter()
             .map(|t| {
-                self.tab_drag.bounds.get(&t.id).map(|b| {
-                    let (o, l) = axis(b);
-                    (t.id, o, l)
-                })
+                self.tab_drag
+                    .bounds
+                    .get(&t.id)
+                    .map(|b| (t.id, b.left().into(), b.size.width.into()))
             })
             .collect();
         self.move_tab(from, to, cx);
@@ -385,7 +360,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Wraps a tab: reports drag bounds, slides recently moved tabs from their old position, and dims
+    /// Wraps a tab: reports drag bounds, slides recently moved tabs from their old position, and hides
     /// the dragged tab while keeping its slot.
     pub(super) fn tab_drag_shell(
         &self,
@@ -395,14 +370,7 @@ impl Workspace {
     ) -> AnyElement {
         let id = self.tabs[ix].id;
         let dragged = self.dragging_tab == Some(ix);
-        let opacity = if !dragged {
-            1.
-        } else if Self::horizontal_tabs(cx) {
-            0.
-        } else {
-            0.4
-        };
-        let row = row.opacity(opacity);
+        let row = row.opacity(if dragged { 0. } else { 1. });
         let now = std::time::Instant::now();
         let inner = match self
             .tab_drag
@@ -415,22 +383,13 @@ impl Workspace {
                 from: delta,
                 serial,
                 ..
-            }) => {
-                let horizontal = Self::horizontal_tabs(cx);
-                row.with_animation(
+            }) => row
+                .with_animation(
                     ("tab-shift", serial),
                     crate::motion::enter(),
-                    move |el, t| {
-                        let off = px(delta * (1. - t));
-                        if horizontal {
-                            el.left(off)
-                        } else {
-                            el.top(off)
-                        }
-                    },
+                    move |el, t| el.left(px(delta * (1. - t))),
                 )
-                .into_any_element()
-            }
+                .into_any_element(),
             None => row.into_any_element(),
         };
         div()

@@ -757,13 +757,6 @@ impl Render for HomePage {
                             .max_w(page_max_w())
                             .flex()
                             .flex_col()
-                            .child(
-                                div()
-                                    .px(theme::s_4())
-                                    .text_size(theme::fs_24())
-                                    .font_weight(theme::FW_STRONG)
-                                    .child(t!("home.title").into_owned()),
-                            )
                             .when(has_quick, |d| {
                                 d.child(Self::section(t!("home.quick_access")))
                                     .child(cards(quick))

@@ -90,6 +90,7 @@ mod uninstall;
 mod update;
 mod update_quiet;
 mod whats_new;
+mod video_preview;
 mod wheel_scroll;
 mod win;
 mod win_blur;

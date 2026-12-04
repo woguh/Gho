@@ -69,9 +69,9 @@ path.placeholder:
 filter.placeholder:
   en: Filter (Ctrl+F)
 filter.placeholder_in:
-  en: Search %{folder} or this PC (Ctrl+F)
+  en: Search %{folder} or this PC
 filter.placeholder_short:
-  en: Search (Ctrl+F)
+  en: Search
 filter.chip_tip:
   en: Show this filter in the search box
 filter.search_placeholder:
@@ -330,6 +330,8 @@ tint.accent:
   en: Match accent
 settings.theme_gray:
   en: Dark gray
+settings.theme_custom:
+  en: Custom
 settings.theme_midnight:
   en: Midnight
 settings.theme_pine:
@@ -706,12 +708,6 @@ settings.ui_scale:
   en: Interface scale
 settings.list_density:
   en: List density
-settings.tabs:
-  en: "Tab position"
-settings.tabs_side:
-  en: Sidebar
-settings.tabs_top:
-  en: Top
 settings.one_tab_per_folder:
   en: One tab per folder
 settings.new_tab:
@@ -1766,10 +1762,6 @@ density.comfortable:
   en: Comfortable
 
 # ─── Tab placement
-sidebar.tabs_to_top:
-  en: Move tabs to the top
-sidebar.tabs_to_side:
-  en: Move tabs to the sidebar
 
 # ─── Drag and drop
 dnd.items_one:

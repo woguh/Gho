@@ -8,13 +8,119 @@ use std::rc::Rc;
 
 use arke_core::filetype::FileKind;
 use gpui::{
-    AnyElement, App, Context, IntoElement, ParentElement as _, Pixels, Point, SharedString, Styled,
-    Window, div,
+    AnyElement, App, Context, IntoElement, ParentElement as _, PathBuilder, Pixels, Point,
+    SharedString, Styled, Window, canvas, div, point, px,
 };
 use rust_i18n::t;
 
 use super::Workspace;
+use crate::assets::Icon;
 use crate::theme::{self, UiFont as _};
+
+pub(super) fn tab_content_style<T: Styled>(row: T) -> T {
+    row.h(theme::h_bar() - theme::s_4())
+        .flex()
+        .items_center()
+        .gap(theme::s_8())
+        .pl(theme::s_16())
+        .pr(theme::s_12())
+}
+
+pub(super) fn tab_icon(icon: Option<Icon>) -> AnyElement {
+    div()
+        .size(theme::icon())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(match icon {
+            Some(icon) => gpui::svg()
+                .path(icon.path())
+                .size(theme::icon())
+                .text_color(theme::text_muted())
+                .into_any_element(),
+            None => crate::explorer::kind_icon(FileKind::Folder, theme::icon()),
+        })
+        .into_any_element()
+}
+
+pub(super) fn tab_half<T: Styled + gpui::ParentElement>(
+    row: T,
+    title: SharedString,
+    active: bool,
+) -> T {
+    row.flex_1()
+        .min_w_0()
+        .h(theme::h_ctl_sm())
+        .px(theme::s_6())
+        .flex()
+        .items_center()
+        .gap(theme::s_6())
+        .rounded(theme::r_4())
+        .bg(if active {
+            theme::signal_wash()
+        } else {
+            theme::clear()
+        })
+        .child(tab_icon(None))
+        .child(div().min_w_0().truncate().child(title))
+}
+
+pub(super) fn drag_tab_action(pinned: bool) -> impl IntoElement {
+    div()
+        .size(if pinned { theme::s_20() } else { theme::s_24() })
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            gpui::svg()
+                .path(if pinned { Icon::Pin } else { Icon::Close }.path())
+                .size(theme::icon_sm())
+                .text_color(theme::text_subtle()),
+        )
+}
+
+/// Same silhouette for a live tab and its drag image while it is in the strip.
+pub(super) fn joined_tab_surface() -> AnyElement {
+    canvas(
+        |bounds, _, _| bounds,
+        |_, bounds, window, _| {
+            let (left, right, top, bottom) =
+                (bounds.left(), bounds.right(), bounds.top(), bounds.bottom());
+            let foot = theme::s_6().min(bounds.size.width / 8.);
+            let radius = theme::r_12()
+                .min(bounds.size.height / 3.)
+                .min(bounds.size.width / 5.);
+            let side_left = left + foot;
+            let side_right = right - foot;
+            let trace = |path: &mut PathBuilder| {
+                path.move_to(point(left, bottom));
+                path.curve_to(point(side_left, bottom - foot), point(side_left, bottom));
+                path.line_to(point(side_left, top + radius));
+                path.curve_to(point(side_left + radius, top), point(side_left, top));
+                path.line_to(point(side_right - radius, top));
+                path.curve_to(point(side_right, top + radius), point(side_right, top));
+                path.line_to(point(side_right, bottom - foot));
+                path.curve_to(point(right, bottom), point(side_right, bottom));
+            };
+            let mut face = PathBuilder::fill();
+            trace(&mut face);
+            face.close();
+            if let Ok(face) = face.build() {
+                window.paint_path(face, theme::tab_glass());
+            }
+            let mut edge = PathBuilder::stroke(px(1.));
+            trace(&mut edge);
+            if let Ok(edge) = edge.build() {
+                window.paint_path(edge, theme::line_strong());
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
 
 /// The dragged tab beside the pointer, while it is outside the window.
 pub(crate) struct TabGhost {
@@ -94,6 +200,9 @@ impl Workspace {
             return;
         }
         let title = self.dragged_tab_title(from, cx);
+        let icon = self
+            .page_title(self.tabs[from].view().entity_id())
+            .map(|(_, icon)| icon);
         let ghost = TabGhost {
             popup: Rc::default(),
             hint: Rc::new(RefCell::new(hint)),
@@ -106,7 +215,7 @@ impl Workspace {
                     return None;
                 }
                 crate::popup::pass_mouse_through(window);
-                Some(ghost_chip(title.clone(), hint.borrow().clone()))
+                Some(ghost_chip(icon, title.clone(), hint.borrow().clone()))
             })
         };
         let slot = Rc::clone(&ghost.popup);
@@ -192,7 +301,7 @@ impl Workspace {
 
 /// The dragged tab as drawn beside the pointer: like the drag image inside the window, with what
 /// letting go there does under it.
-fn ghost_chip(title: SharedString, hint: SharedString) -> AnyElement {
+fn ghost_chip(icon: Option<Icon>, title: SharedString, hint: SharedString) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -210,7 +319,7 @@ fn ghost_chip(title: SharedString, hint: SharedString) -> AnyElement {
                 .gap(theme::s_8())
                 .text_size(theme::fs_14())
                 .text_color(theme::text())
-                .child(crate::explorer::kind_icon(FileKind::Folder, theme::icon()))
+                .child(tab_icon(icon))
                 .child(title),
         )
         .child(

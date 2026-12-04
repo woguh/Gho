@@ -8,8 +8,8 @@ use std::sync::{Arc, LazyLock};
 
 use arke_core::filetype::FileKind;
 use gpui::{
-    AnyElement, AssetSource, Hsla, Image, ImageFormat, IntoElement, ParentElement,
-    Pixels, Result, SharedString, Styled, div, svg,
+    AnyElement, AssetSource, Hsla, Image, ImageFormat, IntoElement, ParentElement, Pixels, Result,
+    SharedString, Styled, div, svg,
 };
 
 use crate::theme;
@@ -74,8 +74,6 @@ icons![
     LinkBadgeFill => "link-badge-fill",
     LinkBadgeFrame => "link-badge-frame",
     LinkBadgeArrow => "link-badge-arrow",
-    TabsTop => "tabs-top",
-    TabsSide => "tabs-side",
     // File icon layers
     PageFill => "page-fill",
     PageLine => "page-line",
@@ -206,10 +204,48 @@ macro_rules! file_art {
     }};
 }
 
+/// GPUI shares one render per SVG and display-size bucket across all file rows.
+pub(crate) struct FileArtAtSize;
+
+impl gpui::Asset for FileArtAtSize {
+    type Source = (Arc<Image>, gpui::DevicePixels);
+    type Output = std::result::Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>;
+
+    fn load(
+        source: Self::Source,
+        cx: &mut gpui::App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move {
+            let (image, width) = source;
+            let svg = renderer.parse_svg(image.bytes())?;
+            let size = gpui::SvgSize::Size(gpui::size(width, width));
+            renderer.render_parsed(&svg, size).map_err(Into::into)
+        }
+    }
+}
+
+/// Keep the bitmap close to its on-screen size without caching every slider position.
+pub(crate) fn file_art_device_size(size: Pixels, scale: f32) -> gpui::DevicePixels {
+    let pixels = (f32::from(size) * scale).ceil() as i32;
+    const SIZES: [i32; 22] = [
+        16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 192, 224, 256, 320, 384,
+        448, 512,
+    ];
+    gpui::DevicePixels(
+        SIZES
+            .into_iter()
+            .find(|&width| width >= pixels)
+            .unwrap_or(SIZES[SIZES.len() - 1]),
+    )
+}
+
 pub(crate) fn sculpted_file_art(kind: FileKind, extension: &str) -> Option<Arc<Image>> {
     let source = match kind {
         FileKind::Folder => file_art!(Svg, "folder.svg"),
-        FileKind::Archive if extension.is_empty() || extension == "zip" => file_art!(Svg, "zip-folder.svg"),
+        FileKind::Archive if extension.is_empty() || extension == "zip" => {
+            file_art!(Svg, "zip-folder.svg")
+        }
         FileKind::Code if matches!(extension, "ini" | "cfg" | "conf") => {
             file_art!(Svg, "settings.svg")
         }
@@ -225,7 +261,9 @@ pub(crate) fn sculpted_file_art(kind: FileKind, extension: &str) -> Option<Arc<I
         FileKind::Video => file_art!(Svg, "video.svg"),
         FileKind::Document => file_art!(Svg, "word-document.svg"),
         FileKind::Other => file_art!(Svg, "generic-file.svg"),
-        FileKind::Archive | FileKind::Shortcut | FileKind::Font | FileKind::DiskImage => return None,
+        FileKind::Archive | FileKind::Shortcut | FileKind::Font | FileKind::DiskImage => {
+            return None;
+        }
     };
     Some(source)
 }
@@ -335,6 +373,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folder_art_has_antialiased_edges_at_display_sizes() {
+        let renderer = gpui::SvgRenderer::new(Arc::new(Assets));
+        let source = sculpted_file_art(FileKind::Folder, "").unwrap();
+        let svg = renderer.parse_svg(source.bytes()).unwrap();
+        for (scale, expected) in [(1.0, 128), (1.25, 160), (2.0, 256)] {
+            let width = file_art_device_size(gpui::px(120.), scale);
+            assert_eq!(width, gpui::DevicePixels(expected));
+            let image = renderer
+                .render_parsed(&svg, gpui::SvgSize::Size(gpui::size(width, width)))
+                .unwrap();
+            assert_eq!(image.size(0).width, width);
+            let pixels = image.as_bytes(0).unwrap();
+            assert!(pixels.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
+        }
+    }
+
+    #[test]
     fn supplied_file_art_decodes_in_full_color() {
         let renderer = gpui::SvgRenderer::new(Arc::new(Assets));
         for (kind, extension) in [
@@ -357,9 +412,14 @@ mod tests {
             let asset = sculpted_file_art(kind, extension).expect("supplied icon");
             let image = asset.to_image_data(renderer.clone()).expect(extension);
             let pixels = image.as_bytes(0).unwrap();
-            assert!(pixels.chunks_exact(4).any(|p| p[3] == 0), "{kind:?} transparency");
             assert!(
-                pixels.chunks_exact(4).any(|p| p[3] > 128 && p[0].abs_diff(p[2]) > 20),
+                pixels.chunks_exact(4).any(|p| p[3] == 0),
+                "{kind:?} transparency"
+            );
+            assert!(
+                pixels
+                    .chunks_exact(4)
+                    .any(|p| p[3] > 128 && p[0].abs_diff(p[2]) > 20),
                 "{kind:?} color"
             );
         }

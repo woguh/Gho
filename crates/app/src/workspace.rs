@@ -1,7 +1,7 @@
 //! Window root view: the frame (title row and sidebar) plus the active tab's panes.
 //!
 //! Layout is a frame with one sheet of paper: the sidebar and top bar are drawn on the frame and the
-//! file list is the only paper. The sidebar holds favorite tiles, This PC, then Arc-style vertical tabs.
+//! file list is the only paper. Favorite tiles and This PC live in the sidebar, and tabs live in the title row.
 //!
 //! A tab has one or two panes (dual pane, like Arc's split tabs). Each pane is an independent `Explorer`
 //! with its own directory service, history and filter. Only the active tab renders; background tabs keep watching.
@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arke_core::NavKind;
-use arke_core::filetype::FileKind;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Subscription, Window,
@@ -25,10 +24,10 @@ use rust_i18n::t;
 
 use crate::a11y::A11yExt as _;
 use crate::bench::Bench;
-use crate::explorer::{Explorer, ExplorerEvent, PaneInfo, Services, StartClock, kind_icon};
+use crate::explorer::{Explorer, ExplorerEvent, PaneInfo, Services, StartClock};
 use crate::net_dialog::{NetDialog, NetDialogEvent, NetDialogKind};
 use crate::palette::{Candidate, Command, LocationPalette, PaletteEvent, Source, Target};
-use crate::settings::{NewTabAction, SettingsStore, TabLayout};
+use crate::settings::{NewTabAction, SettingsStore};
 use crate::theme::{self, UiFont as _};
 
 #[path = "workspace_backup.rs"]
@@ -303,7 +302,10 @@ mod tab_order_tests {
 struct DraggedTab {
     ix: usize,
     title: SharedString,
-    top: bool,
+    icon: Option<crate::assets::Icon>,
+    pinned: bool,
+    split_titles: Option<Vec<SharedString>>,
+    active_pane: usize,
     width: Option<gpui::Pixels>,
     strip_grab: Option<(gpui::Bounds<gpui::Pixels>, gpui::Pixels)>,
 }
@@ -331,40 +333,55 @@ impl Render for DraggedTab {
                 )
                 .child(pindrop::action_label())
         });
-        let width = self.width.filter(|_| pin.is_none());
         let pointer = window.mouse_position();
         let strip_offset = self.strip_grab.and_then(|(bounds, grab_y)| {
             (pointer.y >= bounds.top() && pointer.y <= bounds.bottom())
                 .then_some(bounds.top() + grab_y - pointer.y)
         });
-        div()
-            .h(if self.top {
-                theme::h_bar() - theme::s_4()
-            } else {
-                theme::h_row()
+        let row = div()
+            .map(tabghost::tab_content_style)
+            .relative()
+            .when_some(self.width, |d, width| d.w(width))
+            .when_some(strip_offset, |d, offset| {
+                d.top(offset).child(tabghost::joined_tab_surface())
             })
-            .px(theme::s_8())
-            .flex()
-            .items_center()
-            .gap(theme::s_8())
-            .when_some(width, |d, width| d.w(width))
-            .when_some(strip_offset, |d, offset| d.relative().top(offset))
-            .when(self.top, |d| {
-                d.bg(theme::paper())
-                    .when(strip_offset.is_some(), |d| d.rounded_t(theme::r_12()))
-                    .when(strip_offset.is_none(), |d| d.rounded(theme::r_12()))
-            })
-            .when(!self.top, |d| {
-                d.rounded(theme::r_8())
-                    .bg(theme::overlay())
+            .when(strip_offset.is_none(), |d| {
+                d.bg(theme::tab_glass())
+                    .rounded(theme::r_12())
                     .shadow(theme::elev_float())
             })
             .ui_font()
-            .text_size(theme::fs_14())
-            .text_color(theme::text())
-            .child(kind_icon(FileKind::Folder, theme::icon()))
-            .child(div().min_w_0().truncate().child(self.title.clone()))
-            .children(pin)
+            .font_weight(theme::FW_STRONG)
+            .text_size(if self.pinned {
+                theme::fs_13()
+            } else {
+                theme::fs_14()
+            })
+            .text_color(theme::text());
+        let row = if let Some(titles) = &self.split_titles {
+            row.children(titles.iter().enumerate().map(|(pane, title)| {
+                tabghost::tab_half(div(), title.clone(), pane == self.active_pane)
+            }))
+        } else {
+            row.child(tabghost::tab_icon(self.icon)).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.title.clone()),
+            )
+        };
+        row.child(tabghost::drag_tab_action(self.pinned))
+            .children(pin.map(|hint| {
+                div()
+                    .absolute()
+                    .top(theme::h_bar() - theme::s_4())
+                    .left_0()
+                    .rounded(theme::r_8())
+                    .bg(theme::overlay())
+                    .p(theme::s_6())
+                    .child(hint)
+            }))
             .into_any_element()
     }
 }
@@ -677,14 +694,24 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
     let look = SettingsStore::global(cx).read(cx).settings.clone();
     let accent = chosen_accent(look.accent);
     // Before the accent and tint: they are worked out against the dark palette.
-    theme::set_dark_shade(look.dark_shade);
+    let custom = (look.theme == crate::settings::ThemeMode::Custom)
+        .then_some(look.custom_theme_color)
+        .flatten();
+    theme::set_dark_shade(if custom.is_some() {
+        crate::settings::DarkShade::Gray
+    } else {
+        look.dark_shade
+    });
     theme::set_sidebar_collapsed(look.sidebar_collapsed);
     theme::set_accent(accent);
-    theme::set_tint(match look.tint {
-        crate::settings::Tint::None => None,
-        crate::settings::Tint::Accent => Some(accent.unwrap_or(theme::GHO_ACCENT)),
-        crate::settings::Tint::Color(color) => Some(color),
-    });
+    theme::set_tint(
+        custom.or(match look.tint {
+            crate::settings::Tint::None => None,
+            crate::settings::Tint::Accent => Some(accent.unwrap_or(theme::GHO_ACCENT)),
+            crate::settings::Tint::Color(color) => Some(color),
+        }),
+        custom.is_some(),
+    );
     crate::prefs::apply(&look);
     theme::set_font(&look.font);
     theme::set_scale(look.ui_scale);
@@ -707,7 +734,7 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
     theme::set_blur_color(look.window_blur_color, if adjustable { blur } else { 0 });
     let chosen = match SettingsStore::global(cx).read(cx).settings.theme {
         crate::settings::ThemeMode::Light => Some(false),
-        crate::settings::ThemeMode::Dark => Some(true),
+        crate::settings::ThemeMode::Dark | crate::settings::ThemeMode::Custom => Some(true),
         crate::settings::ThemeMode::System => None,
     };
     let dark = forced
@@ -804,7 +831,7 @@ impl Workspace {
                 }
             }
         });
-        // Repaint when settings change (pins, favorites, tab layout, ...).
+        // Repaint when settings change (pins, favorites, tab behavior, ...).
         let store = SettingsStore::global(cx);
         let settings = cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
             this.sync_look(window, cx);
@@ -1262,12 +1289,6 @@ impl Workspace {
             last: None,
             _subscriptions: [events, observe],
         }
-    }
-
-    /// Tabs are on top (setting).
-    pub(crate) fn horizontal_tabs(cx: &App) -> bool {
-        cx.try_global::<crate::settings::GlobalSettings>()
-            .is_some_and(|g| g.0.read(cx).settings.tab_layout == TabLayout::Horizontal)
     }
 
     /// A remote folder needs a login: asks for it, with the key file saved for that server.
@@ -2499,8 +2520,10 @@ impl Workspace {
     fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = self.active_view().clone();
         let title = self.title_layout.clone();
-        let tabs = self.tab_strip_in_title(cx);
-        let title_row = view.update(cx, |e, cx| e.render_title_row(&title, tabs, window, cx));
+        let tabs = self.render_tab_strip(window, cx);
+        let title_row = view.update(cx, |e, cx| {
+            e.render_title_row(&title, Some(tabs), window, cx)
+        });
         div()
             .flex()
             .flex_col()
@@ -2792,7 +2815,6 @@ impl Render for Workspace {
         Self::whats_new_on_startup(window, cx);
         self.save_session_if_changed(window, cx);
         self.refresh_compare(cx);
-        let horizontal = Self::horizontal_tabs(cx);
         // Left column: title row (window drag area) and sidebar, or the column of icons it
         // collapses to.
         let left = div()
@@ -3032,8 +3054,7 @@ impl Render for Workspace {
             .children(self.render_split_drop_zone(cx))
             // Horizontal tabs: the pin zone floats under the start of the strip, where the pinned
             // tabs are, without moving the tabs.
-            .when(horizontal, |d| {
-                d.children(self.pin_drop_zone(cx).map(|zone| {
+            .children(self.pin_drop_zone(cx).map(|zone| {
                     // An opaque card under the accent wash, since it covers the panes (and keeps
                     // the drop from reaching what is under it). The strip is right of the sidebar.
                     div()
@@ -3046,8 +3067,7 @@ impl Render for Workspace {
                         .bg(theme::overlay())
                         .shadow(theme::elev_float())
                         .child(zone)
-                }))
-            })
+            }))
             .children(self.render_drag_out_watch(cx))
             .children(self.render_tab_drop_watch(cx))
             .children(sidebar_menu)
@@ -3128,8 +3148,8 @@ fn crossfade(t: f32, going: bool) -> f32 {
 }
 
 impl Workspace {
-    /// Vertical tabs: the sidebar top row has the Gho mark, then back, forward and refresh for the
-    /// active pane (like Arc); the rest is window drag area. The mark sits on the sidebar's icon
+    /// The sidebar top row has the Gho mark, then back, forward and refresh for the
+    /// active pane; the rest is window drag area. The mark sits on the sidebar's icon
     /// column; no name, since the taskbar and Alt+Tab already show it.
     fn render_brand_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::assets::Icon;
@@ -3212,20 +3232,20 @@ impl Workspace {
             .child(div().pr(theme::s_8()).child(Self::sidebar_toggle(cx)))
     }
 
-    /// The tab strip shares the title row when tabs are on top.
-    pub(super) fn tab_strip_in_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        Self::horizontal_tabs(cx).then(|| self.render_tab_strip(cx).into_any_element())
-    }
-
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let pinned_width = theme::scaled_px(132.);
+        let tab_width = theme::scaled_px(184.);
+        let gap = theme::s_4();
+        let mut preferred_width = gap * self.tabs.len().saturating_sub(1) as f32;
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|ix| {
                 // Pinned tabs are narrow and don't shrink, like a browser's.
                 let pinned = self.tabs[ix].pinned;
+                preferred_width += if pinned { pinned_width } else { tab_width };
                 div()
-                    .when(pinned, |d| d.w(crate::theme::scaled_px(132.)).flex_none())
+                    .when(pinned, |d| d.w(pinned_width).flex_none())
                     .when(!pinned, |d| {
-                        d.w(crate::theme::scaled_px(200.))
+                        d.w(tab_width)
                             .min_w(crate::theme::scaled_px(96.))
                             .flex_shrink(1.)
                     })
@@ -3239,10 +3259,23 @@ impl Workspace {
         let reveal = (self.active, scroll.bounds().size.width);
         if self.sidebar_ui.strip_revealed.get() != Some(reveal) {
             // Once the tabs were laid out (the first frame after opening has no places yet).
-            if scroll.bounds_for_item(self.active).is_some() {
-                self.sidebar_ui.strip_revealed.set(Some(reveal));
+            if self.dragging_tab.is_some() {
                 self.sidebar_ui.strip_wheel.cancel();
-                scroll.scroll_to_item(self.active);
+            } else if let Some(tab) = scroll.bounds_for_item(self.active) {
+                let previous = self.sidebar_ui.strip_revealed.replace(Some(reveal));
+                if previous.is_some_and(|(_, width)| width == reveal.1) && crate::motion::enabled()
+                {
+                    self.sidebar_ui.strip_wheel.reveal_tab(
+                        scroll,
+                        scroll.bounds(),
+                        tab,
+                        cx.entity_id(),
+                        window,
+                    );
+                } else {
+                    self.sidebar_ui.strip_wheel.cancel();
+                    scroll.scroll_to_item(self.active);
+                }
             } else if reveal.1 <= px(0.) {
                 // Not laid out yet: once more next frame (never in a loop).
                 cx.notify();
@@ -3255,7 +3288,9 @@ impl Workspace {
                 .flex()
                 .h_full()
                 .items_end()
-                .gap(theme::s_4())
+                .gap(gap)
+                .w(preferred_width)
+                .flex_shrink(1.)
                 .min_w_0()
                 .overflow_x_scroll()
                 .track_scroll(scroll)
@@ -3268,7 +3303,7 @@ impl Workspace {
             .id("tab-strip")
             .debug_selector(|| "tab-strip".to_owned())
             .relative()
-            .child(self.tab_area_recorder(tabmove::AreaPart::Strip))
+            .child(self.tab_area_recorder())
             .a11y(gpui::Role::TabList, t!("sidebar.tabs"))
             // Dropping a tab between tabs or on the empty space to the right moves it to the end.
             .on_drop(cx.listener(Self::drop_tab_at_end))
@@ -3279,7 +3314,7 @@ impl Workspace {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(theme::s_4())
+            .gap(theme::s_6())
             // Too many tabs to fit: they scroll sideways (the wheel scrolls them too) instead of
             // the last ones being cut off.
             .child(tab_list)
@@ -3289,14 +3324,18 @@ impl Workspace {
                     .id("strip-new-tab")
                     .a11y_button(t!("sidebar.new_tab"))
                     .aria_keyshortcuts("Ctrl+T")
-                    .size(theme::h_ctl())
+                    .size(theme::h_ctl_sm())
                     .flex()
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .rounded(theme::r_8())
+                    .rounded(theme::R_FULL)
+                    .border_1()
+                    .border_color(theme::line())
+                    .bg(theme::control_glass())
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::wash_strong()))
+                    .hover(|s| s.bg(theme::wash_strong()).border_color(theme::line_strong()))
+                    .active(|s| s.bg(theme::selection()))
                     .child(
                         gpui::svg()
                             .path(crate::assets::Icon::Plus.path())
@@ -3314,7 +3353,7 @@ impl Workspace {
                     .h_full(),
             )
             .child(Self::workspaces_button(cx))
-            .child(sidebar::tab_layout_button(true, cx))
+            .into_any_element()
     }
 }
 
@@ -3397,7 +3436,7 @@ pub(crate) struct TooltipBelow {
 
 impl Render for TooltipBelow {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().when(!tooltips_hidden(window), |d| {
+        div().when(!self.text.is_empty() && !tooltips_hidden(window), |d| {
             d.pt(self.pad).child(tooltip_card(&self.text))
         })
     }

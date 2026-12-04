@@ -15,7 +15,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::sidebar::display_name;
-use super::{OpenPalette, ToggleSidebar, TooltipBelowExt as _, Workspace};
+use super::{ToggleSidebar, TooltipBelowExt as _, Workspace};
 
 /// Sidebar state that isn't a setting.
 #[derive(Default)]
@@ -23,16 +23,11 @@ pub(super) struct SidebarUi {
     /// Ctrl+B: the width sliding (collapsing?, serial); see `Workspace::slide_sidebar`.
     pub(super) motion: Option<(bool, u64)>,
     motion_task: Option<gpui::Task<()>>,
-    /// The lists that scroll on their own: places (pins, This PC, Network) and tabs, in the full
-    /// sidebar and in the column of icons.
+    /// Places scroll independently in the full and collapsed sidebar.
     pub(super) places_scroll: gpui::ScrollHandle,
     pub(super) places_wheel: crate::wheel_scroll::WheelScroll,
-    pub(super) tabs_scroll: gpui::ScrollHandle,
-    pub(super) tabs_wheel: crate::wheel_scroll::WheelScroll,
     rail_places_scroll: gpui::ScrollHandle,
     rail_places_wheel: crate::wheel_scroll::WheelScroll,
-    rail_tabs_scroll: gpui::ScrollHandle,
-    rail_tabs_wheel: crate::wheel_scroll::WheelScroll,
     /// Tabs on top: the strip, which scrolls sideways when the tabs don't fit, and the tab last
     /// scrolled into view there (the active one, once each time it changes).
     pub(super) strip_scroll: gpui::ScrollHandle,
@@ -190,7 +185,6 @@ impl Workspace {
 
     /// The collapsed sidebar.
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let horizontal = Self::horizontal_tabs(cx);
         let home_open = self.home_open();
         let settings_open = self.settings_open();
         let mut places = self.rail_tiles(cx);
@@ -200,13 +194,6 @@ impl Workspace {
             places.push(divider());
             places.extend(drives);
         }
-        let tabs: Vec<AnyElement> = if horizontal {
-            Vec::new()
-        } else {
-            (0..self.tabs.len())
-                .map(|ix| self.rail_tab(ix, cx))
-                .collect()
-        };
         div()
             .id("sidebar-rail")
             .debug_selector(|| "sidebar-rail".to_owned())
@@ -244,8 +231,6 @@ impl Workspace {
                     }
                 })),
             )
-            // Places and tabs each scroll on their own when the window is short, like the full
-            // sidebar.
             .child(super::sidebar::scrolling(
                 div()
                     .id("rail-places")
@@ -258,12 +243,6 @@ impl Workspace {
                 &self.sidebar_ui.rail_places_wheel,
                 div().w_full().flex_initial().min_h(buttons_h(2.)),
             ))
-            .when(!horizontal, |d| {
-                d.children(self.rail_tab_list(
-                    tabs,
-                    cx,
-                ))
-            })
             .child(div().flex_1().min_h(theme::s_8()))
             .child(Self::rail_settings(settings_open, cx))
     }
@@ -285,48 +264,6 @@ impl Workspace {
             }
         }))
         .into_any_element()
-    }
-
-    /// The vertical tabs (scrolling on their own) and the New tab button.
-    fn rail_tab_list(
-        &self,
-        tabs: Vec<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> [AnyElement; 3] {
-        // Up to two tabs stay in view however short the window gets; one tab keeps only its own
-        // height, leaving the rest to the places above.
-        let keep = tabs.len().clamp(1, 2) as f32;
-        [
-            divider(),
-            super::sidebar::scrolling(
-                div()
-                    .id("rail-tabs")
-                    .a11y(gpui::Role::TabList, t!("sidebar.tabs"))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(theme::s_2()),
-                tabs,
-                &self.sidebar_ui.rail_tabs_scroll,
-                &self.sidebar_ui.rail_tabs_wheel,
-                div()
-                    .w_full()
-                    .flex_initial()
-                    .flex_shrink(super::sidebar::TABS_GIVE_WAY)
-                    .min_h(buttons_h(keep)),
-            )
-            .into_any_element(),
-            rail_button(
-                "rail-new-tab",
-                icon(Icon::Plus, false),
-                &t!("sidebar.new_tab"),
-                false,
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_palette(&OpenPalette, window, cx);
-            }))
-            .into_any_element(),
-        ]
     }
 
     /// The quick access folders, the current one lit.
@@ -596,33 +533,6 @@ impl Workspace {
                 })
                 .on_mouse_down(MouseButton::Right, Self::history_menu_listener(false, cx)),
             )
-    }
-
-    /// One vertical tab in the rail: its folder or page icon, its name on hover.
-    fn rail_tab(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let tab = &self.tabs[ix];
-        let active = ix == self.active;
-        let (title, icon_el) = match self.page_title(tab.view().entity_id()) {
-            Some((title, page_icon)) => (title, icon(page_icon, active)),
-            None => (
-                tab.view().read(cx).tab_title().to_string(),
-                kind_icon(FileKind::Folder, theme::icon()),
-            ),
-        };
-        rail_button(("rail-tab", ix), icon_el, &title, active)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.activate(ix, window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    // Pinned tabs don't close by accident, as in the full sidebar.
-                    if !this.tabs.get(ix).is_some_and(|t| t.pinned) {
-                        this.close_tab(ix, window, cx);
-                    }
-                }),
-            )
-            .into_any_element()
     }
 
     /// The pointer moved anywhere in the window: past the open sidebar's edge it closes after a

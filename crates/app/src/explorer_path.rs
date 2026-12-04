@@ -638,7 +638,9 @@ impl Explorer {
             .flex()
             .items_center()
             .px(theme::s_4())
-            .rounded(theme::r_8())
+            .rounded(theme::R_FULL)
+            .border_1()
+            .border_color(theme::line())
             .child(capture);
         if self.editing_path {
             return bar
@@ -685,7 +687,8 @@ impl Explorer {
         });
         // The bar fills its slot, so its highlight covers all of it.
         bar.cursor_text()
-            .hover(|s| s.bg(theme::wash()))
+            .bg(theme::control_glass())
+            .hover(|s| s.border_color(theme::line_strong()))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.start_edit_path(window, cx);
             }))
@@ -981,14 +984,15 @@ fn crumb_piece(
         .relative()
         .px(theme::s_6())
         .py(theme::s_2())
-        .rounded(theme::r_4())
+        .rounded(theme::R_FULL)
         .cursor_pointer()
         .whitespace_nowrap()
         // When space runs out earlier segments truncate first; the current folder truncates last.
         .min_w_0()
         .truncate()
         .when(is_last, |d| {
-            d.text_size(theme::fs_15())
+            d.bg(theme::wash_strong())
+                .text_size(theme::fs_15())
                 .font_weight(theme::FW_STRONG)
                 .text_color(theme::text())
         })

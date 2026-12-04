@@ -219,7 +219,7 @@ fn dragging_a_tab_onto_the_pin_zone_pins_it(cx: &mut TestAppContext) {
         "no pin zone without a drag"
     );
 
-    // Dragging c: the New tab row becomes the pin zone; dropping there pins c at the top.
+    // Dropping on the pin zone puts c at the start of the top strip.
     start_tab_drag(cx, 2);
     let zone = cx
         .debug_bounds("tab-pin-drop")
@@ -241,46 +241,15 @@ fn dragging_a_tab_onto_the_pin_zone_pins_it(cx: &mut TestAppContext) {
         cx.debug_bounds("tab-pin-drop").is_none(),
         "a pinned tab can't be pinned again"
     );
-    let below = cx.debug_bounds("tab-1").expect("tab a should be drawn");
-    let lower_half = gpui::point(below.center().x, below.bottom() - gpui::px(4.));
-    drop_tab_at(cx, lower_half);
+    let next = cx.debug_bounds("tab-1").expect("tab a should be drawn");
+    let trailing_half = gpui::point(next.right() - gpui::px(4.), next.center().y);
+    drop_tab_at(cx, trailing_half);
     ws.update(cx, |ws, cx| {
         assert_eq!(ws.pinned_for_test(), [false, false, false]);
         assert_eq!(
             tab_paths(ws, cx),
             [Some(p(r"C:\a")), Some(p(r"C:\c")), Some(p(r"C:\b"))]
         );
-    });
-}
-
-#[gpui::test]
-fn horizontal_tabs_pin_by_drag_too(cx: &mut TestAppContext) {
-    let fs = FakeFs::new();
-    for dir in [r"C:\a", r"C:\b"] {
-        fs.insert_many(dir, 1);
-    }
-    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
-    let first = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &first, "load", loaded(r"C:\a"));
-    open_tabs(&ws, cx, &[r"C:\b"]);
-    cx.update(|_, cx| {
-        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(
-                |st| st.tab_layout = crate::settings::TabLayout::Horizontal,
-                cx,
-            );
-        });
-    });
-    cx.run_until_parked();
-
-    start_tab_drag(cx, 1);
-    let zone = cx
-        .debug_bounds("tab-pin-drop")
-        .expect("the pin zone shows under the tab strip");
-    drop_tab_at(cx, zone.center());
-    ws.update(cx, |ws, cx| {
-        assert_eq!(ws.pinned_for_test(), [true, false]);
-        assert_eq!(tab_paths(ws, cx)[0], Some(p(r"C:\b")));
     });
 }
 
@@ -1284,7 +1253,9 @@ fn a_new_window_follows_startup_when_settings_are_already_read(cx: &mut TestAppC
     use crate::settings::{SettingsStore, StartLocation};
     let fs = FakeFs::new();
     let desktop = crate::win::desktop_folder().expect("Windows Desktop location");
-    let desktop = desktop.to_str().expect("Desktop path is representable as text");
+    let desktop = desktop
+        .to_str()
+        .expect("Desktop path is representable as text");
     for dir in [r"C:\Users\me", r"C:\last", desktop] {
         fs.insert_many(dir, 1);
     }
@@ -1558,49 +1529,22 @@ fn sidebar_with_tabs(
     (ws, cx)
 }
 
-/// Shown in the vertical tab list: tab `ix` is drawn and its bottom inside the list.
-fn tab_shown(cx: &mut VisualTestContext, ix: usize) -> bool {
-    let id: &'static str = Box::leak(format!("tab-{ix}").into_boxed_str());
-    let list = cx.debug_bounds("sidebar-tabs-frame").unwrap();
-    cx.debug_bounds(id)
-        .is_some_and(|b| b.top() >= list.top() && b.bottom() <= list.bottom() + gpui::px(1.))
-}
-
-/// Many tabs don't squeeze the places (This PC, drives) above them: the tab list gives way
-/// first and scrolls.
 #[gpui::test]
-fn many_tabs_leave_the_places_alone(cx: &mut TestAppContext) {
+fn tabs_stay_above_the_file_pane_and_out_of_the_sidebar(cx: &mut TestAppContext) {
     let (ws, cx) = sidebar_with_tabs(cx, 20, 1000.);
-    // Less than a pixel: rounding, not squeezed.
     assert!(ws.update(cx, |ws, _| ws.places_overflow_for_test()) < gpui::px(1.));
-    assert!(tab_shown(cx, 0) && tab_shown(cx, 2), "the first tabs show");
-    assert!(!tab_shown(cx, 19), "the rest scroll");
-}
-
-/// A short window: the tabs give way down to three, then the places shrink too and scroll.
-#[gpui::test]
-fn a_short_window_keeps_three_tabs_then_shrinks_the_places(cx: &mut TestAppContext) {
-    let (ws, cx) = sidebar_with_tabs(cx, 20, 520.);
-    assert!(ws.update(cx, |ws, _| ws.places_overflow_for_test()) > gpui::px(0.));
-    for ix in 0..3 {
-        assert!(tab_shown(cx, ix), "tab {ix} shows");
-    }
-}
-
-/// Few tabs: nothing scrolls and nothing is cut.
-#[gpui::test]
-fn few_tabs_and_room_to_spare_scroll_nothing(cx: &mut TestAppContext) {
-    let (ws, cx) = sidebar_with_tabs(cx, 3, 1000.);
-    // Less than a pixel: rounding, not squeezed.
-    assert!(ws.update(cx, |ws, _| ws.places_overflow_for_test()) < gpui::px(1.));
-    for ix in 0..3 {
-        assert!(tab_shown(cx, ix), "tab {ix} shows");
-    }
+    let strip = cx
+        .debug_bounds("tab-strip")
+        .expect("top tabs should be drawn");
+    let sidebar = cx
+        .debug_bounds("sidebar-places-frame")
+        .expect("sidebar should be drawn");
+    assert!(strip.bottom() <= sidebar.top());
+    assert!(cx.debug_bounds("sidebar-tabs-frame").is_none());
 }
 
 /// A folder whose name alone is wider than the path bar (a narrow, not maximized window):
-/// the name truncates inside the bar instead of running over the title bar next to it, with
-/// tabs on the left or on top.
+/// the name truncates inside the bar instead of running over the title bar next to it.
 #[gpui::test]
 fn a_very_long_folder_name_stays_inside_the_path_bar(cx: &mut TestAppContext) {
     let long = format!(
@@ -1614,35 +1558,20 @@ fn a_very_long_folder_name_stays_inside_the_path_bar(cx: &mut TestAppContext) {
     let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), &long);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(&long));
-    for horizontal in [false, true] {
-        if horizontal {
-            cx.update(|_, cx| {
-                crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
-                    s.update(
-                        |st| st.tab_layout = crate::settings::TabLayout::Horizontal,
-                        cx,
-                    );
-                });
-            });
-        }
-        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
-        for _ in 0..3 {
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-        }
-        let bar = cx.debug_bounds("path-bar").expect("path bar drawn");
-        let current = cx.debug_bounds("crumb-2").expect("current folder drawn");
-        assert!(
-            current.right() <= bar.right() + gpui::px(0.5),
-            "horizontal tabs {horizontal}: current folder ends at {:?}, past the bar at {:?}",
-            current.right(),
-            bar.right()
-        );
-        assert!(
-            bar.right() <= gpui::px(900.),
-            "horizontal tabs {horizontal}: the bar stays in the window"
-        );
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
     }
+    let bar = cx.debug_bounds("path-bar").expect("path bar drawn");
+    let current = cx.debug_bounds("crumb-2").expect("current folder drawn");
+    assert!(
+        current.right() <= bar.right() + gpui::px(0.5),
+        "current folder ends at {:?}, past the bar at {:?}",
+        current.right(),
+        bar.right()
+    );
+    assert!(bar.right() <= gpui::px(900.), "the bar stays in the window");
 }
 
 /// Opens the back (or forward) button's menu on the active pane, the way its right click does.

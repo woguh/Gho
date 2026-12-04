@@ -24,8 +24,8 @@ use crate::settings::DarkShade;
 // --- Type ---
 
 const WINDOWS_UI_FONT: &str = "Segoe UI Variable Text";
-static DEFAULT_UI_FONT: OnceLock<&'static str> = OnceLock::new();
-pub(crate) const DEFAULT_ALLO_LABEL: &str = "Allo Medium";
+static BUNDLED_UI_FAMILIES: OnceLock<[&'static str; 2]> = OnceLock::new();
+pub(crate) const DEFAULT_UI_FONT_LABEL: &str = "Inter Medium";
 const BUNDLED_FONTS: [(&str, &str, FontWeight, &[u8]); 5] = [
     (
         "Allo Medium",
@@ -46,7 +46,7 @@ const BUNDLED_FONTS: [(&str, &str, FontWeight, &[u8]); 5] = [
         include_bytes!("../assets/fonts/Inter-Regular.otf"),
     ),
     (
-        "Inter Medium",
+        DEFAULT_UI_FONT_LABEL,
         "Inter",
         FontWeight::MEDIUM,
         include_bytes!("../assets/fonts/Inter-Medium.otf"),
@@ -65,9 +65,8 @@ pub(crate) fn bundled_font_labels() -> impl Iterator<Item = &'static str> {
 
 pub(crate) fn ui_font_label(label: &str) -> &str {
     match label {
-        "" | "Allo" | "Allo Thin" | "Allo Extra Light" | "Allo Light" | "Allo Regular" => {
-            DEFAULT_ALLO_LABEL
-        }
+        "" => DEFAULT_UI_FONT_LABEL,
+        "Allo" | "Allo Thin" | "Allo Extra Light" | "Allo Light" | "Allo Regular" => "Allo Medium",
         "Allo Bold" | "Allo Extra Bold" | "Allo Black" => "Allo SemiBold",
         _ => label,
     }
@@ -79,7 +78,9 @@ pub(crate) fn ui_font_choice(label: &str) -> (&str, FontWeight) {
         .iter()
         .find(|(name, _, _, _)| name.eq_ignore_ascii_case(label))
         .map_or((label, FontWeight::NORMAL), |(_, family, weight, _)| {
-            let family = if *family == "Allo" { default_ui_font() } else { family };
+            let families = BUNDLED_UI_FAMILIES.get().copied();
+            let family =
+                families.map_or(*family, |families| families[usize::from(*family == "Allo")]);
             (family, *weight)
         })
 }
@@ -91,27 +92,23 @@ pub(crate) fn register_ui_fonts(cx: &gpui::App) {
         .iter()
         .map(|(_, _, _, bytes)| Cow::Borrowed(*bytes))
         .collect();
-    DEFAULT_UI_FONT.get_or_init(|| {
+    let families = BUNDLED_UI_FAMILIES.get_or_init(|| {
         if let Err(error) = text.add_fonts(faces) {
             log::warn!("Could not load bundled UI fonts: {error:#}");
-            return WINDOWS_UI_FONT;
+            return [WINDOWS_UI_FONT; 2];
         }
-        let font = gpui::font("Allo");
-        let family = if text
-            .get_font_for_id(text.resolve_font(&font))
-            .is_some_and(|resolved| resolved.family == "Allo")
-        {
-            "Allo"
-        } else {
-            WINDOWS_UI_FONT
-        };
-        log::info!("Default interface font: {family}");
-        family
+        ["Inter", "Allo"].map(|family| {
+            if text
+                .get_font_for_id(text.resolve_font(&gpui::font(family)))
+                .is_some_and(|resolved| resolved.family == family)
+            {
+                family
+            } else {
+                WINDOWS_UI_FONT
+            }
+        })
     });
-}
-
-pub(crate) fn default_ui_font() -> &'static str {
-    DEFAULT_UI_FONT.get().copied().unwrap_or(WINDOWS_UI_FONT)
+    log::info!("Default interface font: {}", families[0]);
 }
 
 /// User-selected UI font (`None` if unchanged).
@@ -162,7 +159,11 @@ pub(crate) fn ui_font_at(weight: FontWeight) -> gpui::Font {
         family,
         features: gpui::FontFeatures::default(),
         fallbacks: None,
-        weight: if weight == FontWeight::NORMAL { base_weight } else { weight },
+        weight: if weight == FontWeight::NORMAL {
+            base_weight
+        } else {
+            weight
+        },
         style: gpui::FontStyle::Normal,
     }
 }
@@ -501,10 +502,10 @@ pub(crate) const LIGHT: Palette = Palette {
 /// roles still meet their targets. Contrast on surface/ground: muted 7.2/7.6, subtle 4.6/4.8,
 /// signal 7.8/8.4.
 pub(crate) const DARK: Palette = Palette {
-    ground: hex(0x101012),
-    surface: hex(0x18191b),
+    ground: hex(0x191919),
+    surface: hex(0x222222),
     // Floating layers sit clearly above the paper.
-    overlay: hex(0x222326),
+    overlay: hex(0x2c2c2c),
     ink: hex(0xcdd0d5),
     // Tailwind orange-400: saturated orange, not salmon.
     signal: hex(0xfb923c),
@@ -532,7 +533,7 @@ pub(crate) const DARK: Palette = Palette {
 /// Dark, gray: the dark theme of Gho 0.4 and earlier, a softer gray with white text, kept for
 /// those who prefer it. Contrast on surface/ground: muted 7.6/8.1, subtle 4.8/5.0, signal 6.6/7.5.
 pub(crate) const GRAY: Palette = Palette {
-    ground: hex(0x1c1c1c),
+    ground: hex(0x191919),
     surface: hex(0x272727),
     // Floating layers sit clearly above the paper (#272727); at #2c2c2c menus melted into it.
     overlay: hex(0x353535),
@@ -814,14 +815,18 @@ const TINT_CHROMA: f32 = 0.035;
 const PAPER_TINT_CHROMA: f32 = 0.016;
 
 /// Tints the frame with the hue of `color` (`None` is neutral gray). Returns whether it changed.
-pub(crate) fn set_tint(color: Option<u32>) -> bool {
+pub(crate) fn set_tint(color: Option<u32>, custom: bool) -> bool {
     let values = match color {
         None => [NO_ACCENT; 2],
         Some(rgb) => {
             let color = hex(rgb & 0x00ff_ffff);
             [
                 pack(tint_for(color, &LIGHT)),
-                pack(tint_for(color, dark_palette())),
+                pack(if custom {
+                    custom_surface(color, false)
+                } else {
+                    tint_for(color, dark_palette())
+                }),
             ]
         }
     };
@@ -830,7 +835,14 @@ pub(crate) fn set_tint(color: Option<u32>) -> bool {
         Some(rgb) => {
             let color = hex(rgb & 0x00ff_ffff);
             let like = |base: Rgba| pack(tint_like(color, base, PAPER_TINT_CHROMA));
-            [like(LIGHT.surface), like(dark_palette().surface)]
+            [
+                like(LIGHT.surface),
+                if custom {
+                    pack(custom_surface(color, true))
+                } else {
+                    like(dark_palette().surface)
+                },
+            ]
         }
     };
     let mut changed = false;
@@ -844,6 +856,14 @@ pub(crate) fn set_tint(color: Option<u32>) -> bool {
         LOOK.fetch_add(1, Ordering::Relaxed);
     }
     changed
+}
+
+/// The chosen color controls both hue and brightness within the readable dark palette.
+fn custom_surface(color: Rgba, paper: bool) -> Rgba {
+    let (lightness, chroma, hue) = to_oklch(color);
+    let base = if paper { 0.18 } else { 0.12 };
+    let max_chroma = if paper { 0.040 } else { 0.050 };
+    in_gamut(base + lightness * 0.087, chroma.min(max_chroma), hue)
 }
 
 /// Paper tinted with `color` in the current theme, for the settings preview.
@@ -875,15 +895,19 @@ pub(crate) struct ModePreview {
 }
 
 /// Other presets show their own palette. The active shade also previews custom overrides.
-pub(crate) fn mode_preview(shade: Option<DarkShade>) -> ModePreview {
+pub(crate) fn mode_preview(shade: Option<DarkShade>, show_tint: bool) -> ModePreview {
     let palette = shade.map_or(&LIGHT, |shade| &DARK_PALETTES[shade as usize]);
     let slot = usize::from(shade.is_some());
     let in_use = shade.is_none_or(|shade| shade as u32 == DARK_SHADE.load(Ordering::Relaxed));
     let stored = |value: u32| (value != NO_ACCENT).then(|| hex(value));
     let tinted = |value: u32| stored(value).filter(|_| in_use);
     ModePreview {
-        frame: tinted(TINT[slot].load(Ordering::Relaxed)).unwrap_or(palette.ground),
-        paper: tinted(PAPER_TINT[slot].load(Ordering::Relaxed)).unwrap_or(palette.surface),
+        frame: tinted(TINT[slot].load(Ordering::Relaxed))
+            .filter(|_| show_tint)
+            .unwrap_or(palette.ground),
+        paper: tinted(PAPER_TINT[slot].load(Ordering::Relaxed))
+            .filter(|_| show_tint)
+            .unwrap_or(palette.surface),
         ink: alpha(palette.ink, palette.a_muted),
         ink_faint: alpha(palette.ink, palette.a_disabled),
         accent: tinted(ACCENT[slot * 2].load(Ordering::Relaxed)).unwrap_or(palette.signal),
@@ -993,6 +1017,25 @@ pub(crate) fn sidebar_legibility() -> Rgba {
 /// Full-strength frame color for overlays.
 pub(crate) fn frame_solid() -> Rgba {
     mix(ground(), signal(), p().frame_tint)
+}
+
+/// A soft highlight on rounded controls. Alpha lets the existing backdrop show through.
+pub(crate) fn control_glass() -> gpui::Background {
+    gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(wash_strong(), 0.),
+        gpui::linear_color_stop(wash(), 1.),
+    )
+}
+
+/// The tab's lower edge is exactly the file pane color.
+pub(crate) fn tab_glass() -> gpui::Background {
+    let base = paper();
+    gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(mix(base, p().ink, 0.07), 0.),
+        gpui::linear_color_stop(base, 0.92),
+    )
 }
 
 /// The content pane and the active top tab use the same background.
@@ -1472,6 +1515,16 @@ fn to_oklch(color: Rgba) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_theme_color_preserves_readability() {
+        for rgb in [0, 0xffffff, 0xff0000, 0x00ff00, 0x0000ff] {
+            let frame = custom_surface(hex(rgb), false);
+            let paper = custom_surface(hex(rgb), true);
+            assert!(luminance(frame) < luminance(paper));
+            assert!(contrast(alpha(GRAY.ink, GRAY.a_subtle), paper) >= 4.5);
+        }
+    }
 
     /// Colored place icons read as graphics (3:1) on the sidebar and the paper in both themes,
     /// and no two places share a color.

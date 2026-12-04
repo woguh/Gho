@@ -401,7 +401,7 @@ fn button(
         .into_any_element()
 }
 
-fn time(value: Duration) -> String {
+pub(crate) fn time(value: Duration) -> String {
     let s = value.as_secs();
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)

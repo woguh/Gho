@@ -6,7 +6,7 @@
 use gpui::{ExternalPaths, FileDropEvent, Modifiers, MouseButton, Point, point, px, size};
 
 use super::*;
-use crate::settings::{SettingsStore, TabLayout};
+use crate::settings::SettingsStore;
 
 fn p(path: &str) -> PathBuf {
     PathBuf::from(path)
@@ -63,11 +63,19 @@ fn start_drag_at(cx: &mut VisualTestContext, at: Point<gpui::Pixels>) {
 }
 
 fn start_tab_drag(cx: &mut VisualTestContext, selector: &'static str) {
-    let at = cx
+    let tab = cx
         .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("{selector} should be drawn"))
-        .center();
-    start_drag_at(cx, at);
+        .unwrap_or_else(|| panic!("{selector} should be drawn"));
+    let strip = cx
+        .debug_bounds("tab-strip-tabs")
+        .expect("tab strip should be drawn");
+    let left = tab.left().max(strip.left());
+    let right = tab.right().min(strip.right());
+    assert!(
+        right - left > px(12.),
+        "{selector} should be visible: {tab:?} in {strip:?}"
+    );
+    start_drag_at(cx, point(left + (right - left) * 0.35, tab.center().y));
 }
 
 /// Starts dragging list row `row` of `view`.
@@ -246,10 +254,13 @@ fn dropping_a_tab_on_another_windows_tabs_moves_it_there(cx: &mut TestAppContext
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &first, "a", loaded(r"C:\a"));
-    with_settings(cx, |_| {});
+    with_settings(cx, |s| s.sidebar_collapsed = true);
     open_tabs(&ws, cx, &[r"C:\b", r"C:\c"]);
-    // Narrow, so there is room for another window beside it.
+    // A narrow window with enough room in its title bar for the three tabs.
     cx.simulate_resize(size(px(800.), px(1000.)));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(crate::motion::BASE + Duration::from_millis(60));
     cx.run_until_parked();
 
     // c goes to a new window to the right.
@@ -267,9 +278,9 @@ fn dropping_a_tab_on_another_windows_tabs_moves_it_there(cx: &mut TestAppContext
     let slot = slot.expect("the other window's tab should be drawn");
     assert!(origin.x > px(800.), "beside the first window: {origin:?}");
 
-    // b dropped on the upper half of c over there: before it.
+    // b dropped on the leading half of c over there: before it.
     start_tab_drag(cx, "tab-1");
-    let over = origin + point(slot.center().x, slot.top() + px(3.));
+    let over = origin + point(slot.left() + slot.size.width * 0.25, slot.center().y);
     release_at(cx, over, Modifiers::none());
     assert_eq!(workspaces(cx).len(), 2);
     assert_eq!(tabs_in(source, cx), [Some(p(r"C:\a"))]);
@@ -294,7 +305,8 @@ fn dropping_a_tab_on_another_windows_tabs_moves_it_there(cx: &mut TestAppContext
 
 /// Files dropped on another tab (#32) go into its folder, as on a folder: moved on the same
 /// drive, copied with Ctrl. While they hover, a bar fills under the tab until it comes forward.
-fn drop_files_on_a_tab(cx: &mut TestAppContext, layout: TabLayout) {
+#[gpui::test]
+fn files_dropped_on_a_tab_go_into_its_folder(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\s", vec![file("a.txt", 1), file("b.txt", 1)]);
     fs.insert_dir(r"C:\t", vec![]);
@@ -302,7 +314,6 @@ fn drop_files_on_a_tab(cx: &mut TestAppContext, layout: TabLayout) {
     let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\s");
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &first, "s", loaded(r"C:\s"));
-    with_settings(cx, |s| s.tab_layout = layout);
     open_tabs(&ws, cx, &[r"C:\t"]);
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
     cx.run_until_parked();
@@ -343,16 +354,6 @@ fn drop_files_on_a_tab(cx: &mut TestAppContext, layout: TabLayout) {
             dest: p(r"C:\t"),
         }
     );
-}
-
-#[gpui::test]
-fn files_dropped_on_a_vertical_tab_go_into_its_folder(cx: &mut TestAppContext) {
-    drop_files_on_a_tab(cx, TabLayout::Vertical);
-}
-
-#[gpui::test]
-fn files_dropped_on_a_horizontal_tab_go_into_its_folder(cx: &mut TestAppContext) {
-    drop_files_on_a_tab(cx, TabLayout::Horizontal);
 }
 
 fn favorites(cx: &mut VisualTestContext) -> Option<Vec<PathBuf>> {

@@ -338,7 +338,10 @@ impl Workspace {
                 d.text_color(theme::text_muted())
                     .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
             })
-            .child(crate::assets::tinted(Icon::KfHome, theme::icon(), theme::text()))
+            .child(
+                svg().path(Icon::KfHome.path()).size(theme::icon()).flex_none()
+                    .text_color(if open { theme::text() } else { theme::text_muted() }),
+            )
             .child(t!("home.title").into_owned())
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if open {
@@ -369,28 +372,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(theme::s_2())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(theme::s_8())
-                    .px(theme::s_8())
-                    .child(
-                        svg()
-                            .path(Icon::KfHome.path())
-                            .size(theme::icon())
-                            .text_color(theme::text_muted()),
-                    )
-                    .child(
-                        div()
-                            .font_weight(theme::FW_STRONG)
-                            .child(t!("home.title").into_owned()),
-                    ),
-            )
-            .child(self.tab_strip_in_title(cx).unwrap_or_else(|| {
-                super::drag_area("home-drag", cx).flex_1().h_full().into_any_element()
-            }))
+            .child(self.render_tab_strip(window, cx))
             .child(crate::explorer::caption_buttons(window));
         Some(
             div()

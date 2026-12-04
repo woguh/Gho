@@ -104,6 +104,35 @@ impl WheelScroll {
         )
     }
 
+    /// Bring a newly selected horizontal tab into view using the same easing as the wheel.
+    pub(crate) fn reveal_tab(
+        &self,
+        scroll: &ScrollHandle,
+        viewport: gpui::Bounds<Pixels>,
+        tab: gpui::Bounds<Pixels>,
+        owner: EntityId,
+        window: &Window,
+    ) {
+        let from = scroll.offset().x;
+        let left = viewport.left() - tab.left();
+        let right = viewport.right() - tab.right();
+        let target = if tab.size.width >= viewport.size.width || from > left {
+            left
+        } else {
+            from.max(right)
+        }
+        .clamp(-scroll.max_offset().x, px(0.));
+        self.cancel();
+        if from != target {
+            self.0.motion.set(Some(WheelMotion {
+                position: from,
+                target,
+                last_frame: Instant::now(),
+            }));
+            self.schedule(scroll.clone(), Axis::Horizontal, owner, window);
+        }
+    }
+
     fn on_wheel(
         &self,
         event: &ScrollEvent,

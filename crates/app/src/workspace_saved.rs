@@ -351,7 +351,7 @@ fn tab_paths(tab: &Tab, cx: &App) -> Vec<PathBuf> {
 }
 
 impl Workspace {
-    /// Tabs header and tab strip button that opens the Workspaces panel.
+    /// Title strip button that opens the Workspaces panel.
     pub(super) fn workspaces_button(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .id("open-workspaces")

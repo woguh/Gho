@@ -92,6 +92,7 @@ impl Explorer {
         &mut self,
         state: layout::SearchBox,
         width: Pixels,
+        shortcut: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -123,17 +124,15 @@ impl Explorer {
             .gap(theme::s_6())
             .when(collapsed, gpui::Styled::justify_center)
             .when(!collapsed, |d| d.pl(theme::s_12()).pr(theme::s_4()))
-            .rounded(theme::r_8())
+            .rounded(theme::R_FULL)
             .border_1()
             .when(focused, |d| {
                 d.bg(theme::surface()).border_color(theme::signal_line())
             })
             .when(!focused, |d| {
-                d.bg(theme::wash()).border_color(if active {
-                    theme::line_strong()
-                } else {
-                    theme::clear()
-                })
+                d.bg(theme::control_glass())
+                    .border_color(if active { theme::line_strong() } else { theme::line() })
+                    .hover(|style| style.border_color(theme::line_strong()))
             })
             .child(
                 svg()
@@ -161,6 +160,19 @@ impl Explorer {
                                 .child(SharedString::from(self.query.clone()))
                         })
                         .when(!summary, |d| d.child(self.filter_input.clone())),
+                )
+            })
+            .when(shortcut, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .mr(theme::s_2())
+                        .px(theme::s_8())
+                        .rounded(theme::R_FULL)
+                        .bg(theme::wash_strong())
+                        .text_size(theme::fs_11())
+                        .text_color(theme::text_muted())
+                        .child("Ctrl + F"),
                 )
             })
             .when(!self.query.is_empty() && !collapsed, |d| {
@@ -2503,7 +2515,8 @@ pub(crate) fn ghost_button(
         .rounded(theme::r_8())
         .when(enabled, |d| {
             d.cursor_pointer()
-                .hover(|s| s.bg(theme::wash_strong()))
+                .hover(|s| s.bg(theme::wash()))
+                .active(|s| s.bg(theme::wash_strong()))
                 .on_click(on_click)
         })
         .child(
@@ -2516,8 +2529,6 @@ pub(crate) fn ghost_button(
                     theme::text_disabled()
                 }),
         )
-        .a11y_button(tip.clone())
-        .a11y_disabled(!enabled)
         .tooltip_below(tip)
 }
 
@@ -3078,11 +3089,14 @@ pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
 
 pub(crate) fn kind_icon_for_extension(kind: FileKind, extension: &str, size: Pixels) -> AnyElement {
     if let Some(art) = crate::assets::sculpted_file_art(kind, extension) {
-        return img(art)
-            .size(size)
-            .flex_none()
-            .object_fit(ObjectFit::Contain)
-            .into_any_element();
+        return img(move |window: &mut Window, cx: &mut App| {
+            let width = crate::assets::file_art_device_size(size, window.scale_factor());
+            window.use_asset::<crate::assets::FileArtAtSize>(&(art.clone(), width), cx)
+        })
+        .size(size)
+        .flex_none()
+        .object_fit(ObjectFit::Contain)
+        .into_any_element();
     }
     let layer = |icon: Icon, color: gpui::Rgba| {
         svg()

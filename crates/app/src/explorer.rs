@@ -75,6 +75,7 @@ mod shelf_ops;
 mod sizes;
 #[path = "explorer_topbar.rs"]
 mod top_bar;
+pub(crate) use top_bar::text_width;
 #[path = "explorer_tree.rs"]
 mod tree;
 #[cfg(test)]
@@ -846,6 +847,7 @@ pub(crate) struct Explorer {
     /// Space-bar Quick Look is open.
     pub(crate) quick_look: bool,
     audio_look: Option<crate::audio_preview::AudioPreview>,
+    video_look: Option<std::rc::Rc<crate::video_preview::VideoPreview>>,
     /// Quick Look was just dismissed and is fading out (see `motion::Leaving`).
     pub(crate) closing_quick_look: Option<crate::motion::Leaving<()>>,
     /// Open confirmation dialog (before delete, extension change).
@@ -985,7 +987,18 @@ impl Explorer {
         let media = MediaStore::global(&services, cx);
         let settings = SettingsStore::global(cx);
         let folder_views = crate::folder_views::FolderViewStore::global(cx);
+        let list_focus = cx.focus_handle();
         let subscriptions = vec![
+            cx.observe_window_bounds(window, |this, window, _| {
+                if this.video_look.is_some() {
+                    window.refresh();
+                }
+            }),
+            cx.on_blur(&list_focus, window, |this, _, cx| {
+                if this.video_look.is_some() {
+                    this.close_quick_look(cx);
+                }
+            }),
             cx.observe(&media, |_, _, cx| cx.notify()),
             cx.observe(&settings, Self::on_settings_changed),
             cx.observe(&folder_views, Self::on_folder_views_changed),
@@ -1010,7 +1023,6 @@ impl Explorer {
             }),
         ];
 
-        let list_focus = cx.focus_handle();
         window.focus(&list_focus, cx);
         let grid_bench = bench
             .as_ref()
@@ -1159,6 +1171,7 @@ impl Explorer {
             view_cue: crate::motion::Cue::default(),
             quick_look: false,
             audio_look: None,
+            video_look: None,
             closing_quick_look: None,
             confirm: None,
             closing_confirm: None,
@@ -1254,7 +1267,12 @@ impl Explorer {
                         Err(_) => break,
                     },
                 };
-                let handled = if let AppEvent::FolderSize { generation, name, bytes } = event {
+                let handled = if let AppEvent::FolderSize {
+                    generation,
+                    name,
+                    bytes,
+                } = event
+                {
                     // Coalesce ready results without delaying the first one or reordering other events.
                     let mut sizes = Vec::new();
                     let first = (name, bytes);
@@ -1273,7 +1291,9 @@ impl Explorer {
                         }
                     }
                     let results = std::iter::once(first).chain(sizes);
-                    this.update(cx, |this, cx| this.handle_folder_sizes(generation, results, cx))
+                    this.update(cx, |this, cx| {
+                        this.handle_folder_sizes(generation, results, cx)
+                    })
                 } else {
                     this.update(cx, |this, cx| this.handle_event(event, cx))
                 };
@@ -1945,7 +1965,11 @@ impl Explorer {
                 cx.notify();
             }
             AppEvent::ExtractProgress(p) => self.handle_extract_progress(p, cx),
-            AppEvent::FolderSize { generation, name, bytes } => {
+            AppEvent::FolderSize {
+                generation,
+                name,
+                bytes,
+            } => {
                 self.handle_folder_sizes(generation, std::iter::once((name, bytes)), cx);
             }
             AppEvent::CompressDone { result, name, dest } => {

@@ -3,9 +3,11 @@
 //! Tree children are listed on a background thread (`Fs::read_dir`); the UI thread only renders results.
 //! The context menu is the sidebar's own small menu (open in new tab, pin, favorites, ...).
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use arke_core::filetype::FileKind;
 use gpui::{
@@ -259,10 +261,6 @@ pub(super) const fn known_icon(kf: KnownFolder) -> Icon {
     }
 }
 
-/// How much more readily the tab list shrinks than the places above it when the sidebar runs out
-/// of room (flex shrink factors): it gives way to its minimum before the places shrink.
-pub(super) const TABS_GIVE_WAY: f32 = 1000.;
-
 /// `items` in `list`, scrolling on its own inside `frame` (which sets its size). A row cut off by the
 /// bottom edge is dimmed, the more of it is hidden the more, so it reads as going on below rather
 /// than broken. (A gradient cannot match a translucent background.)
@@ -364,56 +362,6 @@ fn folder_menu(
     items
 }
 
-/// Toggles tabs between the sidebar and the top. `horizontal` is the current layout.
-pub(super) fn tab_layout_button(
-    horizontal: bool,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement + use<> {
-    use crate::settings::TabLayout;
-    div()
-        .id("toggle-tab-layout")
-        .a11y_button(if horizontal {
-            t!("sidebar.tabs_to_side")
-        } else {
-            t!("sidebar.tabs_to_top")
-        })
-        .size(theme::s_24())
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(theme::r_4())
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::wash_strong()))
-        .child(
-            svg()
-                .path(if horizontal {
-                    Icon::TabsSide.path()
-                } else {
-                    Icon::TabsTop.path()
-                })
-                .size(theme::icon())
-                .text_color(theme::text_subtle()),
-        )
-        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-            let layout = if horizontal {
-                TabLayout::Vertical
-            } else {
-                TabLayout::Horizontal
-            };
-            SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.tab_layout = layout, cx));
-        }))
-        .tooltip_below(
-            if horizontal {
-                t!("sidebar.tabs_to_side")
-            } else {
-                t!("sidebar.tabs_to_top")
-            }
-            .to_string(),
-        )
-}
-
-/// `\nas\docs` -> "docs (nas)"
 fn share_label(share: &Path) -> String {
     let s = share.to_string_lossy();
     let mut parts = s.trim_start_matches('\\').splitn(2, '\\');
@@ -569,6 +517,51 @@ impl FileDropTarget for gpui::Stateful<gpui::Div> {
                 }
             }))
     }
+}
+
+/// Full labels already read on hover. Show a tooltip only for a clipped label.
+fn tab_label(title: SharedString, pinned: bool, active: bool) -> impl IntoElement {
+    let width = Rc::new(Cell::new(px(0.)));
+    let measured = Rc::clone(&width);
+    div()
+        .id("tab-label")
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .child(
+            gpui::canvas(
+                move |bounds, _, _| measured.set(bounds.size.width),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(title.clone())
+        .tooltip_show_delay(Duration::from_millis(650))
+        .tooltip(move |window, cx| {
+            let size = if pinned {
+                theme::fs_13()
+            } else {
+                theme::fs_14()
+            };
+            let weight = if active {
+                theme::FW_STRONG
+            } else {
+                gpui::FontWeight::NORMAL
+            };
+            let text = if crate::explorer::text_width(title.as_ref(), size, weight, window)
+                > width.get() + px(1.)
+            {
+                title.clone()
+            } else {
+                SharedString::default()
+            };
+            // Longer names appear below the header and path row, away from the tab controls.
+            let pad = (theme::h_bar() + theme::h_row() + theme::s_8() - window.mouse_position().y)
+                .max(px(0.));
+            cx.new(|_| super::TooltipBelow { text, pad }).into()
+        })
 }
 
 pub(super) fn tooltip_text(
@@ -904,17 +897,6 @@ impl Workspace {
                 )
             })
             .collect::<Vec<_>>();
-        let tabs: Vec<AnyElement> = (0..self.tabs.len())
-            .map(|ix| self.render_tab(ix, cx))
-            .collect();
-
-        let tab_count = tabs.len();
-        // Places (pins, This PC, Network) and the vertical tab list each scroll on their own. When
-        // they don't both fit, the tab list gives way first, down to three tabs, so opening many
-        // tabs doesn't squeeze the places; only then do the places shrink too. The tabs never
-        // fall below the fold, where nothing showed they were there. With room to spare, nothing
-        // changes: the places take their height and the tabs follow right under them.
-        let horizontal = Self::horizontal_tabs(cx);
         let mut items = pins;
         if crate::shelf::SHOW_IN_UI {
             items.extend(self.render_shelf(cx));
@@ -939,9 +921,7 @@ impl Workspace {
             &self.sidebar_ui.places_wheel,
             div()
                 .debug_selector(|| "sidebar-places-frame".to_owned())
-                // With tabs on top there is nothing below, so the places fill the sidebar.
-                .when(horizontal, gpui::Styled::flex_1)
-                .when(!horizontal, gpui::Styled::flex_initial)
+                .flex_1()
                 // At least two rows stay visible, so it's clear this part scrolls too.
                 .min_h(theme::h_row() * 2.),
         );
@@ -957,68 +937,12 @@ impl Workspace {
             .pb(theme::s_8())
             .gap(theme::s_2())
             .child(places_area)
-            .when(!horizontal, |d| {
-                d.child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_none()
-                            .items_end()
-                            .child(self.tab_area_recorder(super::tabmove::AreaPart::ListHead))
-                            .child(div().flex_1().child(section_label(t!("sidebar.tabs"))))
-                            .child(Self::workspaces_button(cx))
-                            .child(tab_layout_button(false, cx)),
-                    )
-                    // Dragging an unpinned tab turns the New tab row into the pin zone (same
-                    // height, so the tabs under the cursor don't move).
-                    .child(
-                        div().flex_none().child(match self.pin_drop_zone(cx) {
-                            Some(zone) => zone.into_any_element(),
-                            None => Self::render_new_tab_row(cx).into_any_element(),
-                        }),
-                    )
-                    .child(scrolling(
-                        div()
-                            .id("tab-list")
-                            .a11y(gpui::Role::TabList, t!("sidebar.tabs"))
-                            .flex()
-                            .flex_col()
-                            .gap(theme::s_2())
-                            // Dropping in the gaps between tabs moves the tab to the end.
-                            .on_drop(cx.listener(Self::drop_tab_at_end)),
-                        tabs,
-                        &self.sidebar_ui.tabs_scroll,
-                        &self.sidebar_ui.tabs_wheel,
-                        // Keeps up to three tabs in view however short the window gets.
-                        div()
-                            .debug_selector(|| "sidebar-tabs-frame".to_owned())
-                            .flex_initial()
-                            .flex_shrink(TABS_GIVE_WAY)
-                            .min_h(Self::tab_list_min_height(tab_count)),
-                    ))
-                    // Dropping in the empty space below the last tab moves it to the end.
-                    .child(
-                        div()
-                            .id("tab-list-end")
-                            .relative()
-                            .child(self.tab_area_recorder(super::tabmove::AreaPart::ListEnd))
-                            .flex_1()
-                            .min_h(theme::s_32())
-                            .on_drop(cx.listener(Self::drop_tab_at_end)),
-                    )
-            })
     }
 
     /// How far the sidebar's places scroll past what is shown (tests).
     #[cfg(test)]
     pub(crate) fn places_overflow_for_test(&self) -> Pixels {
         self.sidebar_ui.places_scroll.max_offset().y
-    }
-
-    /// Height the vertical tab list keeps when the sidebar runs out of room: up to three tabs.
-    fn tab_list_min_height(tabs: usize) -> Pixels {
-        let shown = tabs.min(3) as f32;
-        (theme::h_row() + theme::s_2()) * shown
     }
 
     /// Drops a tab onto empty space in the tab strip or list: moves it to the end.
@@ -1181,46 +1105,6 @@ impl Workspace {
             ));
         }
         items
-    }
-
-    fn render_new_tab_row(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .id("new-tab")
-            .a11y_button(t!("sidebar.new_tab"))
-            .aria_keyshortcuts("Ctrl+T")
-            .group("new-tab")
-            .h(theme::h_row())
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(theme::s_8())
-            .px(theme::s_8())
-            .rounded(theme::r_8())
-            .cursor_pointer()
-            .text_color(theme::text_subtle())
-            .hover(|s| s.bg(theme::wash()).text_color(theme::text_muted()))
-            .child(
-                svg()
-                    .path(Icon::TabNew.path())
-                    .size(theme::icon())
-                    .text_color(theme::text_subtle()),
-            )
-            .child(div().flex_1().child(t!("sidebar.new_tab").to_string()))
-            // The shortcut only appears on hover so it takes no space otherwise.
-            .child(
-                div()
-                    .invisible()
-                    .group_hover("new-tab", gpui::Styled::visible)
-                    .px(theme::s_4())
-                    .rounded(theme::r_4())
-                    .border_1()
-                    .border_color(theme::line_strong())
-                    .text_size(theme::fs_11())
-                    .child("Ctrl T"),
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_palette(&super::OpenPalette, window, cx);
-            }))
     }
 
     #[allow(
@@ -2316,17 +2200,7 @@ impl Workspace {
             .map(|(pane, title)| {
                 div()
                     .id(("tab-half", ix * 2 + pane))
-                    .flex_1()
-                    .min_w_0()
-                    .h(theme::h_ctl_sm())
-                    .px(theme::s_6())
-                    .flex()
-                    .items_center()
-                    .gap(theme::s_6())
-                    .rounded(theme::r_4())
-                    .when(active_pane == Some(pane), |d| d.bg(theme::signal_wash()))
-                    .child(kind_icon(FileKind::Folder, theme::icon()))
-                    .child(div().min_w_0().truncate().child(title))
+                    .map(|d| super::tabghost::tab_half(d, title, active_pane == Some(pane)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         this.activate_pane(ix, pane, window, cx);
@@ -2368,7 +2242,7 @@ impl Workspace {
             .id(("tab-close", ix))
             .a11y_button(t!("sidebar.close_tab"))
             .tooltip(tooltip_text(t!("sidebar.close_tab").into_owned()))
-            .size(theme::s_20())
+            .size(theme::s_24())
             .flex()
             .flex_none()
             .items_center()
@@ -2388,7 +2262,7 @@ impl Workspace {
             }))
     }
 
-    /// One tab. `horizontal` uses the top tab strip style (wider, joined to the paper at the bottom).
+    /// One tab in the title strip.
     #[allow(
         clippy::too_many_lines,
         reason = "one tab's look, drag and menu together"
@@ -2396,7 +2270,6 @@ impl Workspace {
     pub(super) fn render_tab(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let tab: &Tab = &self.tabs[ix];
         let active = ix == self.active;
-        let top_tab = Self::horizontal_tabs(cx);
         let split = tab.is_split();
         let group = SharedString::from(format!("tab-{ix}"));
         // Tabs showing Home, Settings or the Recycle Bin use that page's name.
@@ -2413,42 +2286,17 @@ impl Workspace {
             .id(("tab", ix))
             .debug_selector(|| format!("tab-{ix}"))
             .group(group.clone())
-            .h(if top_tab {
-                theme::h_bar() - theme::s_4()
-            } else if split {
-                theme::h_row() + theme::s_8()
-            } else if tab.pinned {
-                // Pinned tabs are a tighter group at the top.
-                theme::h_row_compact()
-            } else {
-                theme::h_row()
-            })
+            .map(super::tabghost::tab_content_style)
             .when(tab.pinned, |d| d.text_size(theme::fs_13()))
-            .flex()
             .flex_none()
-            .items_center()
-            .gap(theme::s_4())
-            .pl(if split { theme::s_4() } else { theme::s_8() })
-            .pr(theme::s_6())
-            .when(top_tab, |d| d.rounded_t(theme::r_12()))
-            .when(!top_tab, |d| d.rounded(theme::r_8()))
+            .when(!active, |d| d.rounded(theme::r_12()))
             .cursor_pointer()
             // Slides from the old position after a reorder (the offset is relative).
             .relative()
             // The active tab shares the paper surface with the list.
-            .when(active && !top_tab, |d| d.child(here_layer()).text_color(theme::text()))
             .when(active, |d| d.font_weight(theme::FW_STRONG))
-            .when(active && top_tab, |d| {
-                d.bg(theme::paper()).text_color(theme::text()).child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(theme::s_12())
-                        .w(theme::s_20())
-                        .h(theme::s_2())
-                        .rounded(theme::R_FULL)
-                        .bg(theme::signal()),
-                )
+            .when(active, |d| {
+                d.child(super::tabghost::joined_tab_surface()).text_color(theme::text())
             })
             // Asked for again in the background (middle click): fades out from the accent color.
             .when_some(self.tab_flash(ix), |d, serial| {
@@ -2467,6 +2315,7 @@ impl Workspace {
             .when(!active, |d| {
                 d.text_color(theme::text_muted())
                     .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                    .active(|s| s.bg(theme::wash_strong()))
             })
             // Dragging another tab over this one reorders live (workspace_tabdrag.rs); dropping on the right half
             // of the content area opens it side by side. Files dropped on a tab go into its current folder (#32).
@@ -2504,30 +2353,37 @@ impl Workspace {
             .collect::<Vec<_>>()
             .join(" | ")
             .into();
+        let icon = self
+            .page_title(tab.view().entity_id())
+            .map(|(_, icon)| icon);
         let workspace = cx.entity().downgrade();
         let row = row
             .a11y(gpui::Role::Tab, drag_title.clone())
             .aria_selected(active)
-            .tooltip(tooltip_text(drag_title.to_string()));
+            .when(split, |d| {
+                d.tooltip_below(drag_title.clone())
+                    .tooltip_show_delay(Duration::from_millis(650))
+            });
         let row = row.on_drag(
             DraggedTab {
                 ix,
                 title: drag_title,
-                top: top_tab,
+                icon,
+                pinned: tab.pinned,
+                split_titles: split.then(|| titles.clone()),
+                active_pane: tab.active_pane,
                 width: None,
                 strip_grab: None,
             },
             move |dragged, grab, window, cx| {
                 let mut preview = dragged.clone();
                 let _ = workspace.update(cx, |ws, cx| {
-                    if dragged.top {
-                        if let Some(bounds) = ws.tab_slot_bounds(dragged.ix) {
-                            preview.width = Some(bounds.size.width);
-                            preview.strip_grab = Some((bounds, grab.y));
-                        }
-                        ws.activate(dragged.ix, window, cx);
+                    if let Some(bounds) = ws.tab_slot_bounds(dragged.ix) {
+                        preview.width = Some(bounds.size.width);
+                        preview.strip_grab = Some((bounds, grab.y));
                     }
                     ws.dragging_tab = Some(dragged.ix);
+                    ws.activate(dragged.ix, window, cx);
                     cx.notify();
                 });
                 cx.new(|_| preview)
@@ -2542,19 +2398,8 @@ impl Workspace {
             ))
         } else {
             let title = titles.into_iter().next().unwrap_or_default();
-            // Home, Settings and Recycle Bin use their own page icon.
-            let icon = match self.page_title(tab.view().entity_id()) {
-                Some((_, icon)) => svg()
-                    .path(icon.path())
-                    .size(theme::icon())
-                    .flex_none()
-                    .text_color(theme::text_muted())
-                    .into_any_element(),
-                None => kind_icon(FileKind::Folder, theme::icon()),
-            };
-            row.gap(theme::s_8())
-                .child(icon)
-                .child(div().flex_1().min_w_0().truncate().child(title))
+            row.child(super::tabghost::tab_icon(icon))
+                .child(tab_label(title, tab.pinned, active))
         };
         let row = if tab.pinned {
             // Pinned: a pin instead of the close button, always shown; clicking it unpins.
@@ -2570,26 +2415,7 @@ impl Workspace {
                     .child(close_button),
             )
         };
-        let last_pinned = tab.pinned && self.tabs.get(ix + 1).is_none_or(|t| !t.pinned);
-        let shell = self.tab_drag_shell(ix, row, cx);
-        if last_pinned && !Self::horizontal_tabs(cx) && ix + 1 < self.tabs.len() {
-            // A hairline under the pinned group sets it apart from the other tabs.
-            div()
-                .flex()
-                .flex_col()
-                .gap(theme::s_2())
-                .child(shell)
-                .child(
-                    div()
-                        .h(px(1.))
-                        .mx(theme::s_8())
-                        .my(theme::s_2())
-                        .bg(theme::line()),
-                )
-                .into_any_element()
-        } else {
-            shell
-        }
+        self.tab_drag_shell(ix, row, cx)
     }
 }
 

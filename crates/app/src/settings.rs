@@ -1,4 +1,4 @@
-//! User settings: pins, favorite tiles, recent folders, tab layout, density, and the Settings page toggles.
+//! User settings: pins, favorite tiles, recent folders, tab behavior, density, and the Settings page toggles.
 //!
 //! Stored in `%APPDATA%\Gho\settings.json`, never the registry. Reads and writes happen on background
 //! threads. Startup renders with defaults and updates once the file is read. Writes are debounced to
@@ -49,16 +49,6 @@ pub(crate) enum PinSlot {
     List(usize),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum TabLayout {
-    /// Tabs in the sidebar (Arc).
-    Vertical,
-    /// Tabs on top (browsers, Windows 11 Explorer).
-    #[default]
-    Horizontal,
-}
-
 /// What Ctrl+T and the New tab buttons do (#90).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +70,7 @@ pub(crate) enum ThemeMode {
     System,
     Light,
     Dark,
+    Custom,
 }
 
 /// Accent color for selection, focus and buttons. Stored as a string: `"arke"` (default orange),
@@ -449,7 +440,6 @@ pub(crate) struct Settings {
     pub(crate) recycle_large_icons: bool,
     /// Recent folders, newest first (for Ctrl+T).
     pub(crate) recent: Vec<PathBuf>,
-    pub(crate) tab_layout: TabLayout,
     pub(crate) show_network_sidebar: bool,
     pub(crate) icon_grid_size: Option<crate::explorer::IconSize>,
     /// Opening a folder in a new tab switches to a tab already showing it instead.
@@ -489,6 +479,7 @@ pub(crate) struct Settings {
     pub(crate) place_names: crate::place_names::Names,
     pub(crate) this_pc_order: Vec<PathBuf>,
     pub(crate) theme: ThemeMode,
+    pub(crate) custom_theme_color: Option<u32>,
     /// Background of the dark theme.
     pub(crate) dark_shade: DarkShade,
     /// The sidebar is collapsed to a column of icons (Ctrl+B).
@@ -662,7 +653,6 @@ impl Default for Settings {
             recycle_pinned: true,
             recycle_large_icons: true,
             recent: Vec::new(),
-            tab_layout: TabLayout::default(),
             show_network_sidebar: false,
             icon_grid_size: Some(crate::explorer::IconSize::from_px(120.)),
             one_tab_per_folder: true,
@@ -683,6 +673,7 @@ impl Default for Settings {
             place_names: crate::place_names::Names::new(),
             this_pc_order: Vec::new(),
             theme: ThemeMode::Dark,
+            custom_theme_color: None,
             accent: Accent::Color(0x0e_8a_8a),
             tint: Tint::default(),
             window_transparency: 20,
@@ -1526,6 +1517,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Settings, BackupError> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(BackupError::NotJson)?;
     let arke = value.get(EXPORT_MARK).is_some()
+        || (value.get("one_tab_per_folder").is_some() && value.get("density").is_some())
         || (value.get("tab_layout").is_some() && value.get("density").is_some());
     if !value.is_object() || !arke {
         return Err(BackupError::NotArke);
@@ -1582,14 +1574,14 @@ mod tests {
         assert!(old.shortcuts.is_empty() && old.recent_commands.is_empty());
     }
 
-    /// Settings from before 0.5 get the new near-black dark theme; the gray one is a choice.
+    /// Missing shade uses Gho’s standard Dark theme, and explicit alternatives are kept.
     #[test]
-    fn dark_shade_defaults_to_black() {
+    fn dark_shade_defaults_to_gray() {
         let old = parse_settings(br#"{"theme": "dark"}"#, Path::new("settings.json")).unwrap();
-        assert_eq!(old.dark_shade, DarkShade::Black);
-        let gray =
-            parse_settings(br#"{"dark_shade": "gray"}"#, Path::new("settings.json")).unwrap();
-        assert_eq!(gray.dark_shade, DarkShade::Gray);
+        assert_eq!(old.dark_shade, DarkShade::Gray);
+        let black =
+            parse_settings(br#"{"dark_shade": "black"}"#, Path::new("settings.json")).unwrap();
+        assert_eq!(black.dark_shade, DarkShade::Black);
     }
 
     /// Settings from before 0.7 kept one window's tabs and the last placement: they become the one
@@ -1913,7 +1905,6 @@ mod tests {
         std::fs::write(&path, br#"{"pinned":["D:\\x"]}"#).unwrap();
         let old = load(&path).unwrap();
         assert_eq!(old.pinned, [PathBuf::from(r"D:\x")]);
-        assert_eq!(old.tab_layout, TabLayout::Horizontal);
         assert!(
             old.show_extensions && old.show_thumbnails && !old.keep_running && old.fast_recycle,
             "new switches default to on"
@@ -1955,7 +1946,10 @@ mod tests {
         assert_eq!(load(&path).unwrap().accent, Accent::Windows);
         std::fs::write(&path, br#"{"tint":"accent","material":"mica_alt"}"#).unwrap();
         let look = load(&path).unwrap();
-        assert_eq!((look.tint, look.window_transparency), (Tint::Accent, 0));
+        assert_eq!(
+            (look.tint, look.window_transparency),
+            (Tint::Accent, Settings::default().window_transparency)
+        );
         std::fs::write(&path, br##"{"tint":"#102030"}"##).unwrap();
         assert_eq!(load(&path).unwrap().tint, Tint::Color(0x10_2030));
         assert_eq!(Accent::parse_hex("#0af"), Some(0x00aaff));

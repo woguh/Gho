@@ -103,7 +103,7 @@ fn environment() -> String {
 /// Main settings, excluding paths, recent folders and accounts.
 fn settings_summary(s: &Settings) -> String {
     format!(
-        "- theme {:?}, transparency {}%, density {:?}, tabs {:?}\n\
+        "- theme {:?}, transparency {}%, density {:?}\n\
          - view {:?}, sort {:?}{}, folders {:?}, groups {}, per-folder views {}\n\
          - hidden {}, protected {}, extensions {}, thumbnails {} (network {}), folder sizes {}\n\
          - single click {}, check boxes {}, preview {}, search this PC {}, keep running {}\n\
@@ -111,7 +111,6 @@ fn settings_summary(s: &Settings) -> String {
         s.theme,
         s.window_transparency,
         s.density,
-        s.tab_layout,
         s.default_view,
         s.sort_by,
         if s.sort_descending {

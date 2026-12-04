@@ -209,28 +209,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(theme::s_2())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(theme::s_8())
-                    .px(theme::s_8())
-                    .child(
-                        svg()
-                            .path(Icon::Trash.path())
-                            .size(theme::icon())
-                            .text_color(theme::text_muted()),
-                    )
-                    .child(
-                        div()
-                            .font_weight(theme::FW_STRONG)
-                            .child(t!("recycle.title").into_owned()),
-                    ),
-            )
-            .child(self.tab_strip_in_title(cx).unwrap_or_else(|| {
-                super::drag_area("recycle-drag", cx).flex_1().h_full().into_any_element()
-            }))
+            .child(self.render_tab_strip(window, cx))
             // Unpinned from the sidebar: offer to pin it back.
             .when(!pinned, |d| {
                 d.child(crate::explorer::ghost_button(

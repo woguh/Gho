@@ -799,6 +799,13 @@ impl Explorer {
             self.set_preview(None, cx);
             return;
         };
+        if self
+            .video_look
+            .as_ref()
+            .is_some_and(|video| !self.quick_look || !video.is_for(&path, &entry))
+        {
+            self.video_look.take();
+        }
         if self.quick_look && crate::audio_preview::supports(&path, &entry) {
             if !self
                 .audio_look
@@ -819,6 +826,14 @@ impl Explorer {
             return;
         }
         self.audio_look.take();
+        if self.quick_look
+            && self.video_look.is_none()
+            && crate::video_preview::supports(&path, &entry)
+        {
+            self.video_look = Some(crate::video_preview::VideoPreview::start(
+                path.clone(), &entry, false, cx,
+            ));
+        }
         let pdf_target = self.pdf_target();
         if let Some(preview) = self.preview.as_ref().filter(|p| p.path == path) {
             // Same PDF, but Quick Look opened or closed or the window was resized: render the page
@@ -1107,15 +1122,45 @@ impl Explorer {
 
     /// Space: the user's own QuickLook app when that setting is on and it's running or installed
     /// (it toggles its preview itself, so Space again closes it), otherwise Gho's Quick Look.
+    fn play_video_preview(&mut self, cx: &mut Context<Self>) {
+        let Some((path, entry)) = self.preview_target() else {
+            return;
+        };
+        if !crate::video_preview::supports(&path, &entry) {
+            return;
+        }
+        if !self.quick_look {
+            self.toggle_quick_look(cx);
+        }
+        self.video_look = Some(crate::video_preview::VideoPreview::start(path, &entry, true, cx));
+        cx.notify();
+    }
+
     pub(super) fn space_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(video) = &self.video_look
+            && !video.failed()
+        {
+            video.toggle();
+            return;
+        }
+        if self.quick_look
+            && self.video_look.is_none()
+            && self
+                .preview_target()
+                .is_some_and(|(path, entry)| crate::video_preview::supports(&path, &entry))
+        {
+            self.play_video_preview(cx);
+            return;
+        }
         if let Some(audio) = &self.audio_look {
             audio.toggle();
             return;
         }
         if !self.quick_look
-            && self
-                .item_target(true)
-                .is_some_and(|(path, entry)| crate::audio_preview::supports(&path, &entry))
+            && self.item_target(true).is_some_and(|(path, entry)| {
+                crate::audio_preview::supports(&path, &entry)
+                    || crate::video_preview::supports(&path, &entry)
+            })
         {
             self.toggle_quick_look(cx);
             return;
@@ -1155,6 +1200,7 @@ impl Explorer {
         self.quick_look = !self.quick_look;
         if !self.quick_look {
             self.audio_look.take();
+            self.video_look.take();
         }
         if self.quick_look {
             self.closing_quick_look = None;
@@ -2608,6 +2654,16 @@ impl Explorer {
             )
             .child(self.preview_split_handle(cx))
             .child(div().flex_none().child(Self::pane_title(preview, cx)))
+            .when(
+                crate::video_preview::supports(&preview.path, &preview.entry),
+                |pane| {
+                    pane.child(div().flex_none().child(crate::video_preview::control(
+                        "pane-play-video",
+                        "Play in Quick Look",
+                        cx.listener(|this, _, _, cx| this.play_video_preview(cx)),
+                    )))
+                },
+            )
             .child(self.pane_info_block(preview, cx))
             .into_any_element()
     }
@@ -2630,6 +2686,67 @@ impl Explorer {
         .flex_shrink(1.)
         .min_h_0()
         .into_any_element()
+    }
+
+    fn quick_look_video(
+        &self,
+        preview: &Preview,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let video = self.video_look.as_ref();
+        let session = video.filter(|video| !video.failed());
+        let started = session.is_some_and(|video| video.started());
+        let control = crate::video_preview::control(
+            "quick-look-video-control",
+            video.map_or("Play video", |video| video.label()),
+            cx.listener(|this, _, _, cx| {
+                if let Some(video) = &this.video_look {
+                    video.toggle();
+                } else {
+                    this.play_video_preview(cx);
+                }
+            }),
+        );
+        let toolbar = match video {
+            Some(video) if video.failed() => div().text_color(theme::text_muted()).child(video.label()).into_any_element(),
+            Some(video) => video.toolbar(control, cx),
+            None => control.into_any_element(),
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(theme::stage())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .relative()
+                    .when(!started, |stage| stage.child(self.quick_look_middle(preview, window, cx)))
+                    // Keep the native video surface clear of the previous and next arrows.
+                    .children(session.map(|video| div()
+                        .absolute()
+                        .inset_0()
+                        .px(theme::scaled_px(56.))
+                        .flex()
+                        .flex_col()
+                        .child(video.render()))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(theme::h_bar())
+                    .bg(theme::overlay())
+                    .child(toolbar),
+            )
+            .into_any_element()
     }
 
     /// Quick Look: a large card over the dimmed window. Images and PDFs sit edge to edge on a
@@ -2673,6 +2790,8 @@ impl Explorer {
                     .flex_col()
                     .child(if let Some(audio) = &self.audio_look {
                         audio.render()
+                    } else if crate::video_preview::supports(&preview.path, &preview.entry) {
+                        self.quick_look_video(preview, window, cx)
                     } else {
                         self.quick_look_middle(preview, window, cx)
                             .into_any_element()
@@ -3187,11 +3306,15 @@ impl Explorer {
                             })
                     })
                     .when(width >= theme::scaled_px(640.), |d| {
-                        d.child(if self.audio_look.is_some() {
-                            hint(&["Space"], "Play / pause".to_owned())
-                        } else {
-                            hint(&["Enter"], t!("menu.open").into_owned())
-                        })
+                        d.child(
+                            if self.audio_look.is_some()
+                                || crate::video_preview::supports(&preview.path, &preview.entry)
+                            {
+                                hint(&["Space"], "Play / pause".to_owned())
+                            } else {
+                                hint(&["Enter"], t!("menu.open").into_owned())
+                            },
+                        )
                         .child(hint(&["Esc"], t!("toast.close").into_owned()))
                     }),
             )
