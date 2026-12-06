@@ -103,6 +103,7 @@ pub(super) enum SidebarAction {
     OpenSettings,
     OpenRecycleInNewTab,
     SetRecyclePinned(bool),
+    SetRecycleTile(bool),
     /// Copy or move the shelf's items into the active tab's folder.
     ShelfToHere {
         is_move: bool,
@@ -261,9 +262,6 @@ pub(super) const fn known_icon(kf: KnownFolder) -> Icon {
     }
 }
 
-/// `items` in `list`, scrolling on its own inside `frame` (which sets its size). A row cut off by the
-/// bottom edge is dimmed, the more of it is hidden the more, so it reads as going on below rather
-/// than broken. (A gradient cannot match a translucent background.)
 pub(super) fn scrolling(
     list: Stateful<Div>,
     items: Vec<AnyElement>,
@@ -271,26 +269,6 @@ pub(super) fn scrolling(
     wheel: &crate::wheel_scroll::WheelScroll,
     frame: Div,
 ) -> Div {
-    // Row positions are laid out unscrolled (from the last frame); the bottom edge in those terms
-    // follows the current scroll.
-    let edge = scroll.bounds().bottom() - scroll.offset().y;
-    let items = items.into_iter().enumerate().map(|(ix, item)| {
-        match scroll
-            .bounds_for_item(ix)
-            .filter(|b| b.top() < edge && b.bottom() > edge + px(0.5))
-        {
-            Some(row) => {
-                let hidden = ((row.bottom() - edge) / row.size.height).clamp(0., 1.);
-                div()
-                    .flex()
-                    .flex_col()
-                    .opacity(CUT_ROW_OPACITY.0 + CUT_ROW_OPACITY.1 * (1. - hidden))
-                    .child(item)
-                    .into_any_element()
-            }
-            None => item,
-        }
-    });
     let (list, capture) = wheel.bind(
         list.flex_initial()
             .min_h_0()
@@ -308,9 +286,20 @@ pub(super) fn scrolling(
         .child(capture)
 }
 
-/// Opacity of a row cut off at the bottom of a scrolling list: base plus this much times the
-/// visible fraction.
-const CUT_ROW_OPACITY: (f32, f32) = (0.2, 0.5);
+fn sidebar_group(items: Vec<AnyElement>) -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(theme::s_4())
+        .p(theme::s_4())
+        .rounded(theme::r_12())
+        .border_1()
+        .border_color(theme::line())
+        .bg(theme::wash())
+        .children(items)
+        .into_any_element()
+}
 
 fn section_label(text: impl Into<SharedString>) -> impl IntoElement {
     let text: SharedString = text.into();
@@ -321,11 +310,9 @@ fn section_label(text: impl Into<SharedString>) -> impl IntoElement {
         .items_end()
         .px(theme::s_8())
         .pb(theme::s_6())
-        // Section heading (like Files): item size, semibold and full ink, so the groups read as
-        // headings rather than captions; the weight alone sets them apart from the items.
-        .text_size(theme::fs_14())
+        .text_size(theme::fs_13())
         .font_weight(theme::FW_STRONG)
-        .text_color(theme::text())
+        .text_color(theme::text_muted())
         .child(text)
 }
 
@@ -520,7 +507,7 @@ impl FileDropTarget for gpui::Stateful<gpui::Div> {
 }
 
 /// Full labels already read on hover. Show a tooltip only for a clipped label.
-fn tab_label(title: SharedString, pinned: bool, active: bool) -> impl IntoElement {
+fn tab_label(title: SharedString, pinned: bool) -> impl IntoElement {
     let width = Rc::new(Cell::new(px(0.)));
     let measured = Rc::clone(&width);
     div()
@@ -545,11 +532,7 @@ fn tab_label(title: SharedString, pinned: bool, active: bool) -> impl IntoElemen
             } else {
                 theme::fs_14()
             };
-            let weight = if active {
-                theme::FW_STRONG
-            } else {
-                gpui::FontWeight::NORMAL
-            };
+            let weight = theme::FW_STRONG;
             let text = if crate::explorer::text_width(title.as_ref(), size, weight, window)
                 > width.get() + px(1.)
             {
@@ -711,15 +694,17 @@ impl Workspace {
             .collect()
     }
 
-    /// Pins section: draggable tiles, the "Pinned" header, and the overflow list below.
+    /// Sidebar shortcuts: draggable tiles and the row list below.
     #[allow(
         clippy::too_many_lines,
-        reason = "the tiles, the heading and the list, each with its drops, read top to bottom"
+        reason = "tile and list drop targets are rendered together"
     )]
     fn render_pins(&self, current: Option<&Path>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let pinned = settings.pinned.clone();
         let recycle_pinned = settings.recycle_pinned;
+        let recycle_as_tile = settings.recycle_as_tile;
+        let places = self.active_view().read(cx).places.clone();
         let favorites = self.favorites(cx);
         let large = favorites.len() <= FAVORITES_LARGE;
         let width = theme::sidebar_full_width();
@@ -743,11 +728,21 @@ impl Workspace {
         let mut pinned_rows = Vec::new();
         for (ix, path) in pinned.iter().enumerate() {
             let row_at = pinned_rows.len();
+            let place = places.iter().find(|place| place.path == *path);
+            let label = place.map_or_else(
+                || display_name(path),
+                |place| {
+                    crate::place_names::place_label(
+                        &SettingsStore::global(cx).read(cx).settings.place_names,
+                        place,
+                    )
+                },
+            );
             self.render_tree(
                 path,
-                display_name(path),
+                label,
                 None,
-                None,
+                place.map(|place| place_icon(place.kind)),
                 0,
                 current,
                 &mut pinned_rows,
@@ -795,6 +790,9 @@ impl Workspace {
                 .when(add_slot.is_some(), |d| d.bg(theme::signal_wash()))
                 .children(tiles)
                 .children(add_slot)
+                .when(recycle_pinned && recycle_as_tile, |d| {
+                    d.child(self.render_recycle_favorite(true, cx))
+                })
                 .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DraggedTab>, _, cx| {
                     this.tiles_hover(e, cx);
                 }))
@@ -813,18 +811,18 @@ impl Workspace {
                 .into_any_element(),
         ];
         // The Recycle Bin is pinned by default and always sits last; it cannot be dragged.
-        if recycle_pinned {
-            pinned_rows.push(self.render_recycle_row(cx));
+        if recycle_pinned && !recycle_as_tile {
+            pinned_rows.push(self.render_recycle_favorite(false, cx));
         }
         // No pins, no section. "Pin to sidebar" makes it appear; no placeholder text.
-        if !pinned_rows.is_empty() || list_drop.is_some() {
+        if (!pinned_rows.is_empty() || list_drop.is_some()) && cx.has_active_drag() {
             out.push(
                 div()
                     .id("pin-list-label")
                     .debug_selector(|| "pin-list-label".to_owned())
                     .relative()
                     .rounded(theme::r_8())
-                    .child(section_label(t!("sidebar.favorites")))
+                    .h(theme::s_8())
                     // A folder or tab goes first in the list; with no folder pinned yet, the
                     // heading itself shows it.
                     .when(
@@ -897,23 +895,30 @@ impl Workspace {
                 )
             })
             .collect::<Vec<_>>();
-        let mut items = pins;
+        let mut items = vec![sidebar_group(pins)];
         if crate::shelf::SHOW_IN_UI {
             items.extend(self.render_shelf(cx));
         }
-        items.push(section_label(t!("sidebar.this_pc")).into_any_element());
-        items.extend(devices);
+        items.push(sidebar_group(
+            std::iter::once(section_label(t!("sidebar.this_pc")).into_any_element())
+                .chain(devices)
+                .collect(),
+        ));
         if cx
             .try_global::<crate::settings::GlobalSettings>()
             .is_none_or(|global| global.0.read(cx).settings.show_network_sidebar)
         {
-            items.extend(self.render_network(&places, current.as_deref(), cx));
+            items.push(sidebar_group(self.render_network(
+                &places,
+                current.as_deref(),
+                cx,
+            )));
         }
         let places = div()
             .id("sidebar-places")
             .flex()
             .flex_col()
-            .gap(theme::s_2());
+            .gap(theme::s_8());
         let places_area = scrolling(
             places,
             items,
@@ -1151,6 +1156,7 @@ impl Workspace {
                 d.text_color(theme::text_muted())
                     .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
             })
+            .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8())))
             .child(crate::assets::tinted(
                 icon,
                 if large { theme::s_20() } else { crate::theme::scaled_px(18.) },
@@ -1231,7 +1237,7 @@ impl Workspace {
             PlaceKind::Wsl => (Icon::Terminal, None),
             PlaceKind::Cloud => (Icon::Cloud, None),
         };
-        // Drives get free space on the right and a thin usage bar under the label.
+        // Drives show available space beside the usage bar.
         let space = space.filter(|&(_, total)| total > 0).map(|(free, total)| {
             let used = 1. - free as f32 / total as f32;
             DriveSpace {
@@ -1257,6 +1263,7 @@ impl Workspace {
     ) -> AnyElement {
         div()
             .id(("this-pc-drop-target", index))
+            .mb(theme::s_4())
             .flex()
             .flex_col()
             .flex_none()
@@ -1371,18 +1378,21 @@ impl Workspace {
                 .aria_selected(here)
                 .when(!leaf, |d| d.aria_expanded(expanded))
                 .relative()
-                .h(theme::h_row())
+                .h(theme::h_row() + if depth == 0 { theme::s_6() } else { px(0.) })
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(theme::s_4())
-                .pl(indent + theme::s_4())
+                .pl(indent + theme::s_6())
                 .pr(theme::s_8())
                 .rounded(theme::r_8())
                 .cursor_pointer()
                 // Current location: neutral wash.
-                .when(here, |d| d.bg(theme::selection()))
-                .when(!here, |d| d.hover(|s| s.bg(theme::wash())))
+                .when(here, |d| {
+                    d.bg(theme::signal_wash()).child(div().absolute().left_0().top(theme::s_8()).bottom(theme::s_8()).w(theme::s_2()).rounded(theme::R_FULL).bg(theme::signal()))
+                })
+                .when(!here && (depth != 0 || !crate::liquid_glass::enabled()), |d| d.hover(|s| s.bg(theme::wash())))
+                .when(depth == 0, |d| d.when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8()))))
                 .child(Self::tree_chevron(path, depth, expanded, leaf, cue, cx))
                 .child(match icon {
                     Some(icon) => crate::assets::tinted(icon, theme::icon(), theme::text_muted()),
@@ -1444,8 +1454,8 @@ impl Workspace {
                     .child(row)
                     .with_animation(
                         gpui::ElementId::Name(format!("tree-in-{serial}-{ix}").into()),
-                        crate::motion::enter(),
-                        |el, t| crate::motion::slide_in(el, t, 0., -crate::motion::NUDGE),
+                        crate::motion::fast(),
+                        crate::motion::fade_in,
                     )
                     .into_any_element()
             }));
@@ -1477,7 +1487,8 @@ impl Workspace {
             Some(serial) => glyph
                 .with_animation(
                     ("chev-turn", serial),
-                    crate::motion::enter(),
+                    gpui::Animation::new(crate::motion::FAST)
+                        .with_easing(crate::motion::ease_in_out),
                     move |s, t| s.with_transformation(turn(t)),
                 )
                 .into_any_element(),
@@ -1704,6 +1715,11 @@ impl Workspace {
             | SidebarAction::ShelfReveal(_) => self.run_shelf_action(&action, window, cx),
             SidebarAction::OpenRecycleInNewTab => self.open_recycle(true, window, cx),
             SidebarAction::SetRecyclePinned(pinned) => Self::set_recycle_pinned(pinned, cx),
+            SidebarAction::SetRecycleTile(tile) => {
+                SettingsStore::global(cx).update(cx, |store, cx| {
+                    store.update(|settings| settings.recycle_as_tile = tile, cx);
+                });
+            }
             SidebarAction::OpenInNewTab(path) => {
                 let at = self.active + 1;
                 self.open_folder_tab(path, at, true, window, cx);
@@ -2226,7 +2242,7 @@ impl Workspace {
                 svg()
                     .path(Icon::Pin.path())
                     .size(theme::icon_sm())
-                    .text_color(theme::text_subtle()),
+                    .text_color(theme::text_muted()),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -2249,12 +2265,34 @@ impl Workspace {
             .justify_center()
             .rounded(theme::r_4())
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash_strong()))
+            .relative()
+            .group("tab-close-hover")
             .child(
-                svg()
-                    .path(Icon::Close.path())
+                div()
                     .size(theme::icon_sm())
-                    .text_color(theme::text_subtle()),
+                    .group_hover("tab-close-hover", gpui::Styled::invisible)
+                    .child(
+                        svg()
+                            .path(Icon::Close.path())
+                            .size(theme::icon_sm())
+                            .text_color(theme::text_muted()),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .invisible()
+                    .group_hover("tab-close-hover", gpui::Styled::visible)
+                    .child(
+                        svg()
+                            .path(Icon::Close.path())
+                            .size(theme::icon_sm())
+                            .text_color(theme::danger()),
+                    ),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -2271,7 +2309,6 @@ impl Workspace {
         let tab: &Tab = &self.tabs[ix];
         let active = ix == self.active;
         let split = tab.is_split();
-        let group = SharedString::from(format!("tab-{ix}"));
         // Tabs showing Home, Settings or the Recycle Bin use that page's name.
         let titles: Vec<SharedString> = tab
             .panes
@@ -2283,27 +2320,27 @@ impl Workspace {
             .collect();
         let close_button = Self::tab_close_button(ix, cx);
         let row = div()
-            .id(("tab", ix))
+            .id(("tab", tab.id as usize))
             .debug_selector(|| format!("tab-{ix}"))
-            .group(group.clone())
             .map(super::tabghost::tab_content_style)
             .when(tab.pinned, |d| d.text_size(theme::fs_13()))
             .flex_none()
-            .when(!active, |d| d.rounded(theme::r_12()))
+            .when(!active, |d| d.rounded(theme::r_8()))
             .cursor_pointer()
             // Slides from the old position after a reorder (the offset is relative).
             .relative()
             // The active tab shares the paper surface with the list.
-            .when(active, |d| d.font_weight(theme::FW_STRONG))
+            .font_weight(theme::FW_STRONG)
             .when(active, |d| {
-                d.child(super::tabghost::joined_tab_surface()).text_color(theme::text())
+                d.child(super::tabghost::joined_tab_surface(true)).text_color(theme::text())
             })
+            .when(!active, |d| d.child(super::tabghost::tab_hover_surface()))
             // Asked for again in the background (middle click): fades out from the accent color.
             .when_some(self.tab_flash(ix), |d, serial| {
                 d.child(
                     div()
                         .absolute()
-                        .inset_0()
+                        .left_0().right_0().top(theme::s_4()).bottom(theme::s_4())
                         .rounded(theme::r_8())
                         .with_animation(
                             ("tab-flash", serial as usize),
@@ -2314,8 +2351,7 @@ impl Workspace {
             })
             .when(!active, |d| {
                 d.text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
-                    .active(|s| s.bg(theme::wash_strong()))
+                    .hover(|s| s.text_color(theme::text()))
             })
             // Dragging another tab over this one reorders live (workspace_tabdrag.rs); dropping on the right half
             // of the content area opens it side by side. Files dropped on a tab go into its current folder (#32).
@@ -2399,21 +2435,13 @@ impl Workspace {
         } else {
             let title = titles.into_iter().next().unwrap_or_default();
             row.child(super::tabghost::tab_icon(icon))
-                .child(tab_label(title, tab.pinned, active))
+                .child(tab_label(title, tab.pinned))
         };
         let row = if tab.pinned {
             // Pinned: a pin instead of the close button, always shown; clicking it unpins.
             row.child(Self::tab_pin_button(ix, cx))
         } else {
-            row.child(
-                // Close button only on the active tab or on hover.
-                div()
-                    .flex_none()
-                    .when(!active, |d| {
-                        d.invisible().group_hover(group, gpui::Styled::visible)
-                    })
-                    .child(close_button),
-            )
+            row.child(close_button)
         };
         self.tab_drag_shell(ix, row, cx)
     }
@@ -2508,6 +2536,9 @@ fn tree_label(label: String, space: Option<DriveSpace>) -> impl IntoElement {
         .pl(theme::s_4())
         .flex()
         .flex_col()
+        .justify_center()
+        .gap(theme::s_2())
+        .line_height(gpui::relative(1.1))
         .child(div().truncate().child(label))
         .when_some(space, |d, space| {
             d.child(
@@ -2539,6 +2570,7 @@ fn tree_label(label: String, space: Option<DriveSpace>) -> impl IntoElement {
                         div()
                             .flex_none()
                             .text_size(theme::fs_11())
+                            .line_height(gpui::relative(1.0))
                             .text_color(theme::text_muted())
                             .child(space.free),
                     ),

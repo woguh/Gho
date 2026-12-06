@@ -332,7 +332,7 @@ pub(crate) fn sidebar_width() -> Pixels {
 }
 // Search options panel below the filter box (scope, filters, contents): wide enough for every
 // control on one line in each language.
-scaled!(search_panel_w, 456.);
+scaled!(search_panel_w, 320.);
 // Widest value shown on a filter button (a long hand-typed term is cut off).
 scaled!(filter_value_max_w, 180.);
 // Narrowest filter menu in the search panel.
@@ -1025,16 +1025,6 @@ pub(crate) fn control_glass() -> gpui::Background {
         180.,
         gpui::linear_color_stop(wash_strong(), 0.),
         gpui::linear_color_stop(wash(), 1.),
-    )
-}
-
-/// The tab's lower edge is exactly the file pane color.
-pub(crate) fn tab_glass() -> gpui::Background {
-    let base = paper();
-    gpui::linear_gradient(
-        180.,
-        gpui::linear_color_stop(mix(base, p().ink, 0.07), 0.),
-        gpui::linear_color_stop(base, 0.92),
     )
 }
 

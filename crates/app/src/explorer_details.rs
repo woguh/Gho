@@ -308,7 +308,7 @@ impl Explorer {
                     .path(Icon::ChevronRight.path())
                     .size(theme::icon_sm())
                     .flex_none()
-                    .text_color(theme::text_muted())
+                    .text_color(theme::signal())
                     .with_transformation(gpui::Transformation::rotate(gpui::radians(
                         if s.ascending {
                             -std::f32::consts::FRAC_PI_2
@@ -337,7 +337,11 @@ impl Explorer {
                 .path(Icon::ChevronRight.path())
                 .size(theme::icon_sm())
                 .flex_none()
-                .text_color(theme::text_muted())
+                .text_color(if primary {
+                    theme::signal()
+                } else {
+                    theme::text_muted()
+                })
                 .with_transformation(gpui::Transformation::rotate(gpui::radians(if ascending {
                     -std::f32::consts::FRAC_PI_2
                 } else {

@@ -338,6 +338,10 @@ settings.theme_pine:
   en: Pine
 settings.theme_plum:
   en: Plum
+settings.liquid_glass:
+  en: Liquid Glass
+settings.liquid_glass_desc:
+  en: Use refracting glass and softer motion on controls. Turn off for the standard appearance.
 settings.window_transparency:
   en: "Background transparency"
 settings.window_blur:
@@ -1683,9 +1687,9 @@ sidebar.favorites:
 sidebar.open_in_new_tab:
   en: Open in new tab
 sidebar.move_to_list:
-  en: Move to the list below
+  en: Show label beside icon
 sidebar.move_to_tiles:
-  en: Move to the tiles
+  en: Show label below icon
 sidebar.pinned_to_list:
   en: "Tiles are full; added to the list below"
 sidebar.drop_to_list:

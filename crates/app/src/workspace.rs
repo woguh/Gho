@@ -343,11 +343,24 @@ impl Render for DraggedTab {
             .relative()
             .when_some(self.width, |d, width| d.w(width))
             .when_some(strip_offset, |d, offset| {
-                d.top(offset).child(tabghost::joined_tab_surface())
+                d.top(offset)
+                    .child(tabghost::joined_tab_surface(false))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(theme::s_4())
+                            .bottom(theme::s_4())
+                            .rounded(theme::r_8())
+                            .border_1()
+                            .border_color(theme::signal_line())
+                            .shadow(theme::elev_float()),
+                    )
             })
             .when(strip_offset.is_none(), |d| {
-                d.bg(theme::tab_glass())
-                    .rounded(theme::r_12())
+                d.bg(theme::selection())
+                    .rounded(theme::r_8())
                     .shadow(theme::elev_float())
             })
             .ui_font()
@@ -375,7 +388,7 @@ impl Render for DraggedTab {
             .children(pin.map(|hint| {
                 div()
                     .absolute()
-                    .top(theme::h_bar() - theme::s_4())
+                    .top(tabghost::tab_height())
                     .left_0()
                     .rounded(theme::r_8())
                     .bg(theme::overlay())
@@ -692,6 +705,7 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
             _ => None,
         });
     let look = SettingsStore::global(cx).read(cx).settings.clone();
+    crate::liquid_glass::set_enabled(true);
     let accent = chosen_accent(look.accent);
     // Before the accent and tint: they are worked out against the dark palette.
     let custom = (look.theme == crate::settings::ThemeMode::Custom)
@@ -2869,8 +2883,11 @@ impl Render for Workspace {
                     .child(fade(full, "sidebar-fade-full", collapsing))
                     .child(fade(rail, "sidebar-fade-rail", !collapsing)),
                 gpui::ElementId::NamedInteger("sidebar-slide".into(), serial),
-                crate::motion::enter(),
-                move |el, t| el.w(from + (to - from) * t),
+                gpui::Animation::new(crate::motion::BASE),
+                move |el, t| {
+                    let progress = t * t * (3. - 2. * t);
+                    el.w(from + (to - from) * progress)
+                },
             )
             .into_any_element()
         } else {
@@ -3141,9 +3158,9 @@ fn crossfade(t: f32, going: bool) -> f32 {
         x * x * (3. - 2. * x)
     };
     if going {
-        1. - smooth(0., 0.6)
+        1. - smooth(0., 0.75)
     } else {
-        smooth(0.35, 1.)
+        smooth(0.18, 1.)
     }
 }
 
@@ -3329,10 +3346,8 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .rounded(theme::R_FULL)
-                    .border_1()
-                    .border_color(theme::line())
-                    .bg(theme::control_glass())
+                    .rounded(theme::r_8())
+                    .bg(theme::wash())
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::wash_strong()).border_color(theme::line_strong()))
                     .active(|s| s.bg(theme::selection()))

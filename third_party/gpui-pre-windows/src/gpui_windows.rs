@@ -41,6 +41,7 @@ pub(crate) use vsync::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
+pub use directx_renderer::{liquid_glass_quad, set_liquid_glass_enabled};
 pub use platform::WindowsPlatform;
 // Arke: drops of virtual files (see `virtual_drop.rs`).
 pub use virtual_drop::{VIRTUAL_DROP_ROOT, drop_paths, is_virtual_drop, take_dropped_data_object};

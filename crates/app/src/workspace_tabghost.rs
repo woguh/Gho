@@ -7,9 +7,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use arke_core::filetype::FileKind;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, IntoElement, ParentElement as _, PathBuilder, Pixels, Point,
-    SharedString, Styled, Window, canvas, div, point, px,
+    AnimationExt as _, AnyElement, App, Context, IntoElement, ParentElement as _, Pixels, Point,
+    SharedString, Styled, Window, div,
 };
 use rust_i18n::t;
 
@@ -17,8 +18,12 @@ use super::Workspace;
 use crate::assets::Icon;
 use crate::theme::{self, UiFont as _};
 
+pub(super) fn tab_height() -> Pixels {
+    theme::h_bar() - theme::s_4()
+}
+
 pub(super) fn tab_content_style<T: Styled>(row: T) -> T {
-    row.h(theme::h_bar() - theme::s_4())
+    row.h(tab_height())
         .flex()
         .items_center()
         .gap(theme::s_8())
@@ -81,45 +86,39 @@ pub(super) fn drag_tab_action(pinned: bool) -> impl IntoElement {
         )
 }
 
-/// Same silhouette for a live tab and its drag image while it is in the strip.
-pub(super) fn joined_tab_surface() -> AnyElement {
-    canvas(
-        |bounds, _, _| bounds,
-        |_, bounds, window, _| {
-            let (left, right, top, bottom) =
-                (bounds.left(), bounds.right(), bounds.top(), bounds.bottom());
-            let foot = theme::s_6().min(bounds.size.width / 8.);
-            let radius = theme::r_12()
-                .min(bounds.size.height / 3.)
-                .min(bounds.size.width / 5.);
-            let side_left = left + foot;
-            let side_right = right - foot;
-            let trace = |path: &mut PathBuilder| {
-                path.move_to(point(left, bottom));
-                path.curve_to(point(side_left, bottom - foot), point(side_left, bottom));
-                path.line_to(point(side_left, top + radius));
-                path.curve_to(point(side_left + radius, top), point(side_left, top));
-                path.line_to(point(side_right - radius, top));
-                path.curve_to(point(side_right, top + radius), point(side_right, top));
-                path.line_to(point(side_right, bottom - foot));
-                path.curve_to(point(right, bottom), point(side_right, bottom));
-            };
-            let mut face = PathBuilder::fill();
-            trace(&mut face);
-            face.close();
-            if let Ok(face) = face.build() {
-                window.paint_path(face, theme::tab_glass());
-            }
-            let mut edge = PathBuilder::stroke(px(1.));
-            trace(&mut edge);
-            if let Ok(edge) = edge.build() {
-                window.paint_path(edge, theme::line_strong());
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
-    .into_any_element()
+/// Shared face geometry for tab selection, hover, and the in-strip drag image.
+fn tab_face() -> gpui::Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(theme::s_4())
+        .bottom(theme::s_4())
+        .rounded(theme::r_8())
+}
+
+pub(super) fn tab_hover_surface() -> AnyElement {
+    tab_face()
+        .children(crate::liquid_glass::tab_hover(theme::r_8()))
+        .into_any_element()
+}
+
+pub(super) fn joined_tab_surface(animate: bool) -> AnyElement {
+    let face = tab_face()
+        .bg(theme::selection())
+        .border_1()
+        .border_color(theme::signal_line())
+        .when(animate, |d| {
+            d.children(crate::liquid_glass::tab_hover(theme::r_8()))
+        });
+    if animate && crate::motion::enabled() {
+        face.with_animation("active-tab-face", crate::motion::fast(), |el, t| {
+            el.bg(theme::blend(theme::wash(), theme::selection(), t))
+        })
+        .into_any_element()
+    } else {
+        face.into_any_element()
+    }
 }
 
 /// The dragged tab beside the pointer, while it is outside the window.

@@ -37,6 +37,16 @@ Gho distributes [Allo](https://github.com/joshpuckett/allo) and
 [Inter](https://github.com/rsms/inter) under the SIL Open Font License 1.1.
 Their original notices are in `crates/app/assets/fonts/` and ship with the installer.
 
+## Liquid Glass UI and Glisse
+
+Gho’s HLSL lens adapts the rounded bevel profile described in the
+[Liquid Glass UI engine](https://github.com/bilalgursen/liquid-glass/blob/main/src/components/liquid-glass/engine.ts),
+which credits [Glisse](https://github.com/0kzh/glisse). The native renderer and
+Rust spring implementation are Gho code. The reference’s full-screen Sweep and
+its Distortion Waves implementation were studied but are not distributed in Gho.
+
+[MIT license text for both projects](crates/app/assets/Liquid-Glass-MIT.txt).
+
 ## Other dependencies
 
 `image`, `zip`, `tar`, `flate2`, `sevenz-rust2`, `notify`, `flume`, `windows`, `russh` and
@@ -66,3 +76,5 @@ Copyright (c) Files Community. Licensed under the MIT License.
 
 No code was copied. They were only read to understand list virtualization and file watching;
 Arke's implementation is independent.
+
+Gho also adapts the squircle bevel and refraction math from [Liquid Rust](https://github.com/al1h3n/liquid-rust/blob/e5558cea5c52d5c73ab4a3e01056868ab4a0d1f4/src/shaders/glass.wgsl) under the MIT license. Its notice is included in the same license file.

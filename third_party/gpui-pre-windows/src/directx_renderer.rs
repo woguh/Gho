@@ -1,6 +1,9 @@
 use std::{
     slice,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result};
@@ -27,6 +30,29 @@ pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSI
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
 const PATH_MULTISAMPLE_COUNT: u32 = 4;
+// A reserved, out-of-range hue on a zero-width border transports an optical quad
+// through GPUI without changing its primitive ABI. Other renderers see a normal fill.
+const GLASS_MARKER: f32 = -475.;
+static LIQUID_GLASS: AtomicBool = AtomicBool::new(false);
+pub fn set_liquid_glass_enabled(enabled: bool) {
+    LIQUID_GLASS.store(enabled, Ordering::Relaxed);
+}
+
+pub fn liquid_glass_quad(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    tint: Rgba,
+    strength: f32,
+    frost: f32,
+) -> PaintQuad {
+    fill(bounds, tint).corner_radii(radius).border_color(Hsla {
+        h: GLASS_MARKER,
+        s: strength.clamp(0., 2.),
+        l: frost.clamp(0., 1.),
+        a: 0.,
+    })
+}
+
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
 pub(crate) struct FontInfo {
@@ -78,9 +104,79 @@ struct DirectXResources {
     // of the 28 bytes per window pixel, and on GPUs that share system memory they count as the
     // process's private bytes (#95).
     paths: Option<PathTextures>,
+    glass: Option<GlassResources>,
+    glass_unavailable: bool,
 
     // Cached viewport
     viewport: D3D11_VIEWPORT,
+}
+
+struct GlassResources {
+    shader: ID3D11PixelShader,
+    parameters: ID3D11Buffer,
+    scratch: Option<GlassTexture>,
+}
+
+struct GlassTexture {
+    texture: ID3D11Texture2D,
+    view: ID3D11ShaderResourceView,
+    width: u32,
+    height: u32,
+}
+
+impl GlassResources {
+    fn new(device: &ID3D11Device) -> Result<Self> {
+        let shader = RawShaderBytes::new(ShaderModule::LiquidGlass, ShaderTarget::Fragment)?;
+        Ok(Self {
+            shader: create_fragment_shader(device, shader.as_bytes())?,
+            parameters: create_constant_buffer::<[f32; 4]>(device)?
+                .context("glass constants missing")?,
+            scratch: None,
+        })
+    }
+
+    fn texture(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
+        if !self
+            .scratch
+            .as_ref()
+            .is_some_and(|t| t.width >= width && t.height >= height)
+        {
+            let old_width = self.scratch.as_ref().map_or(0, |t| t.width);
+            let old_height = self.scratch.as_ref().map_or(0, |t| t.height);
+            let width = width.div_ceil(64).saturating_mul(64).max(old_width);
+            let height = height.div_ceil(64).saturating_mul(64).max(old_height);
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: RENDER_TARGET_FORMAT,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                ..Default::default()
+            };
+            let mut texture = None;
+            unsafe {
+                device.CreateTexture2D(&desc, None, Some(&mut texture))?;
+            }
+            let texture = texture.context("glass texture missing")?;
+            let mut view = None;
+            unsafe {
+                device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+            }
+            self.scratch = Some(GlassTexture {
+                texture,
+                view: view.context("glass texture view missing")?,
+                width,
+                height,
+            });
+        }
+        Ok(())
+    }
 }
 
 struct PathTextures {
@@ -383,6 +479,10 @@ impl DirectXRenderer {
             _ => [0.0f32; 4],
         })?;
         self.upload_scene_buffers(scene)?;
+        let glass_enabled = LIQUID_GLASS.load(Ordering::Relaxed);
+        if !glass_enabled && let Some(resources) = self.resources.as_mut() {
+            resources.glass = None;
+        }
 
         let annotation = self
             .devices
@@ -395,6 +495,7 @@ impl DirectXRenderer {
                 .map(|annotation| Annotation::new(annotation, HSTRING::from(batch.label())));
             match batch {
                 PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
+                PrimitiveBatch::Quads(range) if glass_enabled => self.draw_glass_batch(&scene.quads, range),
                 PrimitiveBatch::Quads(range) => self.draw_quads(range.start, range.len()),
                 PrimitiveBatch::Paths(range) => {
                     let paths = &scene.paths[range];
@@ -623,6 +724,115 @@ impl DirectXRenderer {
         )
     }
 
+    fn draw_glass_batch(&mut self, quads: &[Quad], range: std::ops::Range<usize>) -> Result<()> {
+        let mut start = range.start;
+        for index in range
+            .clone()
+            .filter(|&index| quads[index].border_color.h == GLASS_MARKER)
+        {
+            self.draw_quads(start, index - start)?;
+            if !self.try_draw_glass(index, &quads[index]) {
+                self.draw_quads(index, 1)?;
+            }
+            start = index + 1;
+        }
+        self.draw_quads(start, range.end - start)
+    }
+
+    fn try_draw_glass(&mut self, index: usize, quad: &Quad) -> bool {
+        let (Some(devices), Some(resources)) = (&self.devices, &mut self.resources) else {
+            return false;
+        };
+        if resources.glass_unavailable {
+            return false;
+        }
+        // The padding covers the maximum bend and sampling radius. Clip the copy to
+        // both the back buffer and the visible part of the GPUI primitive.
+        let visible = quad.bounds.intersect(&quad.content_mask.bounds);
+        if visible.size.width.0 <= 0. || visible.size.height.0 <= 0. {
+            return true;
+        }
+        // The refracted ray is bounded by 11 pixels per unit of optical strength.
+        let padding = (11. * quad.border_color.s + 6. * quad.border_color.l).ceil() + 2.;
+        let x = (visible.left().0.floor() - padding).max(0.) as u32;
+        let y = (visible.top().0.floor() - padding).max(0.) as u32;
+        let right = ((visible.right().0.ceil() + padding) as u32).min(self.width);
+        let bottom = ((visible.bottom().0.ceil() + padding) as u32).min(self.height);
+        let width = right.saturating_sub(x);
+        let height = bottom.saturating_sub(y);
+        if width == 0 || height == 0 || width > 2048 || height > 384 {
+            return false;
+        }
+        let result = (|| -> Result<()> {
+            if resources.glass.is_none() {
+                resources.glass = Some(GlassResources::new(&devices.device)?);
+            }
+            let glass = resources.glass.as_mut().unwrap();
+            glass.texture(&devices.device, width, height)?;
+            let texture = glass.scratch.as_ref().unwrap();
+            let ctx = &devices.device_context;
+            update_batch_start(
+                ctx,
+                self.globals
+                    .batch_params_buffer
+                    .as_ref()
+                    .context("batch buffer missing")?,
+                index as u32,
+            )?;
+            update_buffer(
+                ctx,
+                &glass.parameters,
+                &[[x as f32, y as f32, width as f32, height as f32]],
+            )?;
+            let source = resources
+                .render_target
+                .as_ref()
+                .context("render target missing")?;
+            let region = D3D11_BOX {
+                left: x,
+                top: y,
+                front: 0,
+                right,
+                bottom,
+                back: 1,
+            };
+            // Explicitly unbind the sampled scratch before writing it again. Keep the
+            // swap-chain target out of the output merger during the region copy.
+            unsafe {
+                ctx.PSSetShaderResources(0, Some(&[None]));
+                ctx.VSSetShaderResources(0, Some(&[None]));
+                ctx.OMSetRenderTargets(None, None);
+                ctx.CopySubresourceRegion(&texture.texture, 0, 0, 0, 0, source, 0, Some(&region));
+                ctx.OMSetRenderTargets(Some(slice::from_ref(&resources.render_target_view)), None);
+            }
+            let quad = &self.pipelines.quad_pipeline;
+            set_pipeline_state(
+                ctx,
+                slice::from_ref(&quad.view),
+                D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+                &quad.vertex,
+                &glass.shader,
+                &quad.blend_state,
+            );
+            unsafe {
+                ctx.PSSetConstantBuffers(2, Some(slice::from_ref(&Some(glass.parameters.clone()))));
+                ctx.PSSetSamplers(0, Some(slice::from_ref(&self.globals.sampler)));
+                ctx.PSSetShaderResources(0, Some(slice::from_ref(&Some(texture.view.clone()))));
+                ctx.DrawInstanced(4, 1, 0, 0);
+                ctx.PSSetShaderResources(0, Some(&[None]));
+                ctx.PSSetConstantBuffers(2, Some(&[None]));
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            log::warn!("Liquid Glass fell back to standard fills: {error:#}");
+            resources.glass = None;
+            resources.glass_unavailable = true;
+            return false;
+        }
+        true
+    }
+
     fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
         if len == 0 {
             return Ok(());
@@ -657,15 +867,13 @@ impl DirectXRenderer {
         let path_textures = resources.paths.as_ref().context("path textures missing")?;
         // Clear intermediate MSAA texture
         unsafe {
-            devices.device_context.ClearRenderTargetView(
-                path_textures.msaa_view.as_ref().unwrap(),
-                &[0.0; 4],
-            );
+            devices
+                .device_context
+                .ClearRenderTargetView(path_textures.msaa_view.as_ref().unwrap(), &[0.0; 4]);
             // Set intermediate MSAA texture as render target
-            devices.device_context.OMSetRenderTargets(
-                Some(slice::from_ref(&path_textures.msaa_view)),
-                None,
-            );
+            devices
+                .device_context
+                .OMSetRenderTargets(Some(slice::from_ref(&path_textures.msaa_view)), None);
         }
 
         // Collect all vertices and sprites for a single draw call
@@ -937,6 +1145,8 @@ impl DirectXResources {
             render_target: Some(render_target),
             render_target_view,
             paths: None,
+            glass: None,
+            glass_unavailable: false,
             viewport,
         })
     }
@@ -1713,6 +1923,7 @@ pub(crate) mod shader_resources {
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub(crate) enum ShaderModule {
         Quad,
+        LiquidGlass,
         Shadow,
         Underline,
         PathRasterization,
@@ -1765,6 +1976,10 @@ pub(crate) mod shader_resources {
                 ShaderModule::Quad => match target {
                     ShaderTarget::Vertex => QUAD_VERTEX_BYTES,
                     ShaderTarget::Fragment => QUAD_FRAGMENT_BYTES,
+                },
+                ShaderModule::LiquidGlass => match target {
+                    ShaderTarget::Vertex => LIQUID_GLASS_VERTEX_BYTES,
+                    ShaderTarget::Fragment => LIQUID_GLASS_FRAGMENT_BYTES,
                 },
                 ShaderModule::Shadow => match target {
                     ShaderTarget::Vertex => SHADOW_VERTEX_BYTES,
@@ -1877,6 +2092,7 @@ pub(crate) mod shader_resources {
         pub fn as_str(self) -> &'static str {
             match self {
                 ShaderModule::Quad => "quad",
+                ShaderModule::LiquidGlass => "liquid_glass",
                 ShaderModule::Shadow => "shadow",
                 ShaderModule::Underline => "underline",
                 ShaderModule::PathRasterization => "path_rasterization",

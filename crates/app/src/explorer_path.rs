@@ -558,14 +558,14 @@ impl Explorer {
             .iter()
             .enumerate()
             .map(|(i, (label, _))| {
-                // Same sizes as `crumb_piece`: the current folder is larger and semibold.
-                let (size, weight) = if i == last {
-                    (theme::fs_15(), theme::FW_STRONG)
+                // Match the breadcrumb text style when measuring truncation.
+                let weight = if i == last {
+                    theme::FW_STRONG
                 } else {
-                    (theme::fs_14(), gpui::FontWeight::NORMAL)
+                    gpui::FontWeight::NORMAL
                 };
                 let chevron = if i > 0 { theme::s_20() } else { px(0.) };
-                chevron + text_w(label, size, weight) + pad
+                chevron + text_w(label, theme::fs_14(), weight) + pad
             })
             .collect();
         let more = theme::s_20() + text_w("…", theme::fs_14(), gpui::FontWeight::NORMAL) + pad;
@@ -638,7 +638,8 @@ impl Explorer {
             .flex()
             .items_center()
             .px(theme::s_4())
-            .rounded(theme::R_FULL)
+            .rounded(theme::r_8())
+            .bg(theme::paper())
             .border_1()
             .border_color(theme::line())
             .child(capture);
@@ -657,8 +658,6 @@ impl Explorer {
                     }
                 }))
                 .px(theme::s_8())
-                .bg(theme::paper())
-                .border_1()
                 .border_color(theme::signal_line())
                 .child(div().flex_1().min_w_0().child(self.path_input.clone()))
                 .into_any_element();
@@ -685,9 +684,7 @@ impl Explorer {
                 },
             ))
         });
-        // The bar fills its slot, so its highlight covers all of it.
         bar.cursor_text()
-            .bg(theme::control_glass())
             .hover(|s| s.border_color(theme::line_strong()))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.start_edit_path(window, cx);
@@ -861,30 +858,34 @@ impl Explorer {
             Some(items) if items.is_empty() => note(t!("path.no_folders").into_owned()),
             Some(items) => {
                 let list = div()
-                .id("path-popup-list")
-                .flex()
-                .flex_col()
-                .max_h(popup_max_h())
-                .overflow_y_scroll()
-                .track_scroll(&popup.scroll)
-                .children(items.iter().enumerate().map(|(ix, (name, path))| {
-                    let current = popup.current.as_ref() == Some(path);
-                    folder_row(
-                        ("path-popup-row", ix),
-                        name.clone(),
-                        popup.keyboard && popup.highlighted == Some(ix),
-                        current,
-                    )
-                    .on_click(crate::popup::listener_in(
-                        owner,
-                        cx,
-                        move |this, _: &ClickEvent, window, cx| {
-                            this.popup_go(ix, window, cx);
-                        },
-                    ))
-                }));
+                    .id("path-popup-list")
+                    .flex()
+                    .flex_col()
+                    .max_h(popup_max_h())
+                    .overflow_y_scroll()
+                    .track_scroll(&popup.scroll)
+                    .children(items.iter().enumerate().map(|(ix, (name, path))| {
+                        let current = popup.current.as_ref() == Some(path);
+                        folder_row(
+                            ("path-popup-row", ix),
+                            name.clone(),
+                            popup.keyboard && popup.highlighted == Some(ix),
+                            current,
+                        )
+                        .on_click(crate::popup::listener_in(
+                            owner,
+                            cx,
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.popup_go(ix, window, cx);
+                            },
+                        ))
+                    }));
                 let (list, capture) = popup.wheel.bind(list, popup.scroll.clone(), false);
-                div().relative().child(list).child(capture).into_any_element()
+                div()
+                    .relative()
+                    .child(list)
+                    .child(capture)
+                    .into_any_element()
             }
         };
         Some(crate::motion::appear(
@@ -984,16 +985,14 @@ fn crumb_piece(
         .relative()
         .px(theme::s_6())
         .py(theme::s_2())
-        .rounded(theme::R_FULL)
+        .rounded(theme::r_4())
         .cursor_pointer()
         .whitespace_nowrap()
         // When space runs out earlier segments truncate first; the current folder truncates last.
         .min_w_0()
         .truncate()
         .when(is_last, |d| {
-            d.bg(theme::wash_strong())
-                .text_size(theme::fs_15())
-                .font_weight(theme::FW_STRONG)
+            d.font_weight(theme::FW_STRONG)
                 .text_color(theme::text())
         })
         .when(!is_last, |d| d.text_color(theme::text_muted()))

@@ -1141,10 +1141,20 @@ impl Workspace {
                     .gap(theme::s_12())
                     .rounded(theme::r_8())
                     .cursor_pointer()
-                    .when(on, |d| d.bg(theme::selection()))
+                    .border_1()
+                    .border_color(if on {
+                        theme::signal_line()
+                    } else {
+                        theme::clear()
+                    })
+                    .when(on, |d| d.bg(theme::wash()))
                     .when(!on, |d| {
                         d.text_color(theme::text_muted())
                             .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                    })
+                    .when(crate::liquid_glass::enabled(), |d| {
+                        d.relative()
+                            .children(crate::liquid_glass::button(theme::r_8()))
                     })
                     .when(compact, |d| d.tooltip(super::tooltip(title.to_string())))
                     .child(
@@ -2002,7 +2012,7 @@ impl Workspace {
         let mut appearance = regroup(
             appearance,
             &[
-                (None, &[0, 7, 4, 1, 2, 3, 8, 9]),
+                (None, &[0, 7, 4, 1, 11, 2, 3, 8, 9]),
                 (Some(t!("settings.group_colors")), &[5, 6]),
                 (Some(t!("settings.group_layout")), &[10]),
             ],
@@ -2612,6 +2622,10 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
         .when(!open, |d| {
             d.bg(theme::wash()).hover(|s| s.bg(theme::wash_strong()))
         })
+        .when(crate::liquid_glass::enabled(), |d| {
+            d.relative()
+                .children(crate::liquid_glass::button(theme::r_8()))
+        })
         .child(
             div()
                 .when_some(label_font, gpui::Styled::font_family)
@@ -2787,15 +2801,20 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
             .min_w(min_w)
             .p(theme::s_4())
             .rounded(theme::r_8())
-            .bg(theme::overlay())
+            .bg(crate::liquid_glass::popup_tint())
             .shadow(theme::elev_2())
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
             .child(list)
-            .with_animation((id, usize::MAX - 2), anim(), |el, t| {
-                crate::motion::slide_in(el, t, 0., -ANIM_SLIDE)
-            })
+            .with_animation(
+                (id, usize::MAX - 2),
+                crate::liquid_glass::popup_animation(anim()),
+                |el, t| {
+                    let progress = crate::liquid_glass::popup_motion(t);
+                    crate::motion::slide_in(el, progress, 0., -ANIM_SLIDE)
+                },
+            )
             .into_any_element()
     }));
     let scrim = deferred(
@@ -2850,6 +2869,10 @@ pub(super) fn expander(
                 .gap(theme::s_16())
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::wash()))
+                .when(crate::liquid_glass::enabled(), |d| {
+                    d.relative()
+                        .children(crate::liquid_glass::button(theme::r_8()))
+                })
                 .child(row_icon(icon, theme::text_muted()))
                 .child(row_text(title, Some(row_desc(desc))))
                 .child(div().flex_none().child(summary))
@@ -4249,28 +4272,42 @@ pub(crate) fn switch(
         .map(|(_, serial)| serial);
     // Animation progress 0 to 1; on moves right (0 to 1), off moves left (1 to 0).
     let place = move |t: f32| if on { t } else { 1. - t };
-    let thumb = div()
-        .size(crate::theme::scaled_px(14.))
-        .rounded(theme::R_FULL);
+    let glass = crate::liquid_glass::enabled();
+    let diameter = theme::scaled_px(14.);
+    let knob = div().size(diameter).rounded(theme::R_FULL);
+    let draw_thumb = move |el: gpui::Div, t: f32| {
+        let progress = if glass {
+            crate::liquid_glass::spring(t).clamp(0., 1.05)
+        } else {
+            t
+        };
+        let at = place(progress);
+        let color = theme::blend(thumb_color(false), thumb_color(true), at.clamp(0., 1.));
+        let el = el.ml(theme::scaled_px(TRAVEL) * at);
+        if glass {
+            el.relative().children(crate::liquid_glass::surface(
+                diameter / 2.,
+                crate::liquid_glass::tint(color, 0.69),
+                1.2,
+                0.55,
+            ))
+        } else {
+            el.bg(color)
+        }
+    };
     let thumb = match playing {
-        Some(serial) => thumb
+        Some(serial) => knob
             .with_animation(
                 ("switch-thumb", serial),
-                crate::motion::fast(),
-                move |el, t| {
-                    let at = place(t);
-                    el.ml(px(TRAVEL * at)).bg(theme::blend(
-                        thumb_color(false),
-                        thumb_color(true),
-                        at,
-                    ))
+                if glass {
+                    Animation::new(std::time::Duration::from_millis(230))
+                } else {
+                    crate::motion::fast()
                 },
+                draw_thumb,
             )
             .into_any_element(),
-        None => thumb
-            .ml(px(if on { TRAVEL } else { 0. }))
-            .bg(thumb_color(on))
-            .into_any_element(),
+        None => draw_thumb(knob, 1.).into_any_element(),
     };
     let track = div()
         .id(id)

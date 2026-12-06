@@ -241,8 +241,15 @@ pub(crate) struct PopupState {
     left: Cell<bool>,
     window: Cell<Option<AnyWindowHandle>>,
     group: Group,
+    frost: RefCell<MenuFrost>,
     /// A popup opened at a point that was moved since (a drag image following the pointer).
     moved_to: Cell<Option<Moved>>,
+}
+
+enum MenuFrost {
+    Off,
+    Pending(Pixels),
+    Ready(Pixels, Box<crate::win_blur::PopupFrost>),
 }
 
 /// Where a moved popup goes (physical screen pixels): its top-left corner at `at`, or, where it
@@ -416,12 +423,45 @@ impl PopupState {
         self.frame.set(Some(frame));
         self.left.set(left);
         if let Some(hwnd) = hwnd_of(window) {
+            self.update_frost(hwnd, panel, frame, scale);
             // Not now: the window answers the move at once, and GPUI is drawing it.
             cx.foreground_executor()
                 .spawn(async move { crate::win_popup::move_popup(hwnd, frame) })
                 .detach();
         }
         self.group.refresh(cx);
+    }
+
+    fn update_frost(&self, hwnd: isize, panel: ScreenRect, frame: ScreenRect, scale: f32) {
+        let mut frost = self.frost.borrow_mut();
+        if matches!(*frost, MenuFrost::Off) {
+            return;
+        }
+        if !crate::liquid_glass::enabled() {
+            *frost = MenuFrost::Off;
+            return;
+        }
+        if let MenuFrost::Pending(radius) = *frost {
+            *frost = match crate::win_blur::PopupFrost::new(hwnd) {
+                Ok(visual) => MenuFrost::Ready(radius, Box::new(visual)),
+                Err(error) => {
+                    log::debug!("Popup frost unavailable: {error}");
+                    MenuFrost::Off
+                }
+            };
+        }
+        if let MenuFrost::Ready(radius, visual) = &*frost
+            && let Err(error) = visual.set_shape(
+                (panel.left - frame.left) as f32,
+                (panel.top - frame.top) as f32,
+                panel.width() as f32,
+                panel.height() as f32,
+                f32::from(*radius) * scale,
+            )
+        {
+            log::debug!("Popup frost could not fit its card: {error}");
+            *frost = MenuFrost::Off;
+        }
     }
 
     /// Whether `position` (in its window) is on the panel.
@@ -445,6 +485,52 @@ pub(crate) fn open(
     content: Content,
     dismiss: Dismiss,
     reads_owner: bool,
+    cx: &mut App,
+) -> Option<Rc<PopupState>> {
+    open_impl(
+        owner,
+        anchor,
+        group,
+        content,
+        dismiss,
+        reads_owner,
+        None,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_frosted(
+    owner: AnyWindowHandle,
+    anchor: Anchor,
+    group: &Group,
+    content: Content,
+    dismiss: Dismiss,
+    reads_owner: bool,
+    radius: Pixels,
+    cx: &mut App,
+) -> Option<Rc<PopupState>> {
+    open_impl(
+        owner,
+        anchor,
+        group,
+        content,
+        dismiss,
+        reads_owner,
+        crate::liquid_glass::enabled().then_some(radius),
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_impl(
+    owner: AnyWindowHandle,
+    anchor: Anchor,
+    group: &Group,
+    content: Content,
+    dismiss: Dismiss,
+    reads_owner: bool,
+    frost: Option<Pixels>,
     cx: &mut App,
 ) -> Option<Rc<PopupState>> {
     let monitor = match &anchor {
@@ -473,6 +559,7 @@ pub(crate) fn open(
         left: Cell::new(false),
         window: Cell::new(None),
         group: group.clone(),
+        frost: RefCell::new(frost.map_or(MenuFrost::Off, MenuFrost::Pending)),
         moved_to: Cell::new(None),
     });
     // Made hidden over the monitor's work area, where it gets that monitor's scale, and large
@@ -664,13 +751,14 @@ impl Single {
                     });
                 })
             };
-            let state = open(
+            let state = open_frosted(
                 owner,
                 anchor,
                 &Group::default(),
                 content,
                 dismiss,
                 reads_owner,
+                crate::theme::r_8(),
                 cx,
             );
             let _ = this.update(cx, |owner, cx| {

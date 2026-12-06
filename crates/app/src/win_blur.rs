@@ -9,7 +9,8 @@ use windows::Graphics::Effects::{
 use windows::System::{DispatcherQueue, DispatcherQueueController};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionEffectSourceParameter, CompositionPropertySet, Compositor, SpriteVisual,
+    CompositionEffectSourceParameter, CompositionPropertySet, CompositionRoundedRectangleGeometry,
+    Compositor, SpriteVisual,
 };
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::CLSID_D2D1GaussianBlur;
@@ -182,6 +183,53 @@ impl Backdrop {
             X: (rect.right - rect.left) as f32,
             Y: (rect.bottom - rect.top) as f32,
         })
+    }
+}
+
+/// A native blur clipped to the popup card so its shadow gutters stay transparent.
+pub(crate) struct PopupFrost {
+    backdrop: Backdrop,
+    shape: CompositionRoundedRectangleGeometry,
+}
+
+impl PopupFrost {
+    pub(crate) fn new(handle: isize) -> Result<Self> {
+        BACKDROPS.with_borrow_mut(|backdrops| {
+            let compositor = backdrops.compositor()?;
+            let backdrop = Backdrop::new(compositor, HWND(handle as *mut _))?;
+            let shape = compositor.CreateRoundedRectangleGeometry()?;
+            backdrop
+                .visual
+                .SetClip(&compositor.CreateGeometricClipWithGeometry(&shape)?)?;
+            backdrop
+                .properties
+                .InsertScalar(&HSTRING::from("Blur.Amount"), 11.)?;
+            Ok(Self { backdrop, shape })
+        })
+    }
+
+    pub(crate) fn set_shape(
+        &self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+    ) -> Result<()> {
+        self.shape.SetOffset(Vector2 { X: x, Y: y })?;
+        self.shape.SetSize(Vector2 {
+            X: width,
+            Y: height,
+        })?;
+        self.shape.SetCornerRadius(Vector2 {
+            X: radius,
+            Y: radius,
+        })?;
+        self.backdrop.visual.SetSize(Vector2 {
+            X: x + width,
+            Y: y + height,
+        })?;
+        self.backdrop.visual.SetIsVisible(true)
     }
 }
 

@@ -83,6 +83,22 @@ fn rail_button(
         .cursor_pointer()
         .when(selected, |d| d.bg(theme::selection()))
         .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
+        .when(crate::liquid_glass::enabled(), |d| {
+            d.relative()
+                .children(crate::liquid_glass::navigation_hover(theme::r_8()))
+        })
+        .when(selected, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(theme::s_8())
+                    .bottom(theme::s_8())
+                    .w(theme::s_2())
+                    .rounded(theme::R_FULL)
+                    .bg(theme::signal()),
+            )
+        })
         .child(icon)
         .tooltip(super::sidebar::tooltip_text(label.to_owned()))
 }

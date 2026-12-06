@@ -206,19 +206,6 @@ fn each_pane_keeps_its_own_filter(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("filter-chip").is_none());
 }
 
-#[gpui::test]
-fn the_searched_pane_is_outlined_while_typing(cx: &mut TestAppContext) {
-    let (_ws, view, cx) = open_deep(cx, 1600.);
-    assert!(cx.debug_bounds("search-target").is_none());
-    cx.dispatch_action(FocusFilter);
-    settle(cx);
-    let outline = bounds(cx, "search-target");
-    assert!(outline.top() >= bounds(cx, "title-row").bottom());
-    view.update_in(cx, Explorer::cancel_path_edit);
-    settle(cx);
-    assert!(cx.debug_bounds("search-target").is_none());
-}
-
 /// A click in the preview pane leaves the search box, as one in the list does.
 #[gpui::test]
 fn a_click_in_the_preview_pane_leaves_the_search_box(cx: &mut TestAppContext) {

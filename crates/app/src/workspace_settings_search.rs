@@ -313,6 +313,10 @@ pub(super) fn bar(
                 .flex()
                 .items_center()
                 .gap(theme::s_8())
+                .when(crate::liquid_glass::enabled(), |d| {
+                    d.relative()
+                        .children(crate::liquid_glass::button(theme::r_8()))
+                })
                 .child(
                     svg()
                         .path(Icon::Search.path())
@@ -330,6 +334,10 @@ pub(super) fn bar(
                             .p(theme::s_4())
                             .rounded(theme::r_4())
                             .hover(|d| d.bg(theme::wash()))
+                            .when(crate::liquid_glass::enabled(), |d| {
+                                d.relative()
+                                    .children(crate::liquid_glass::button(theme::r_4()))
+                            })
                             .child(svg().path(Icon::Close.path()).size(theme::icon_sm()))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(page) = &this.settings_panel {
@@ -459,7 +467,9 @@ pub(super) fn results(
                 ),
         );
     }
-    page.wheel.attach(list, page.search_scroll.clone()).into_any_element()
+    page.wheel
+        .attach(list, page.search_scroll.clone())
+        .into_any_element()
 }
 
 #[cfg(test)]

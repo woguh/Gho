@@ -1266,3 +1266,85 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= sprite.opacity * saturate(0.5 - distance);
     return color;
 }
+
+// A rounded lens bends the already-composited scene. The optical profile follows
+// Liquid Glass UI’s rounded bevel (MIT). Five weighted taps frost that bent image.
+cbuffer GlassRegion: register(b2) {
+    float2 glass_origin;
+    float2 glass_extent;
+};
+
+QuadVertexOutput liquid_glass_vertex(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
+    return quad_vertex(vertex_id, instance_id);
+}
+
+float4 sample_glass(float2 pixel_position, float2 reciprocal_size) {
+    float2 local = clamp(pixel_position - glass_origin, 0.5, glass_extent - 0.5);
+    return t_sprite.SampleLevel(s_sprite, local * reciprocal_size, 0);
+}
+
+// Squircle bevel and refracted ray adapted from al1h3n/liquid-rust (MIT).
+float glass_bevel_slope(float depth) {
+    float u = 1.0 - depth;
+    float u3 = u * u * u;
+    return u3 * pow(max(1.0 - u3 * u, 0.00001), -0.75);
+}
+
+float3 glass_refraction(float slope) {
+    float theta = atan(slope);
+    float3 eta = float3(1.46, 1.50, 1.54);
+    return tan(theta - asin(clamp(sin(theta) / eta, -1.0, 1.0)));
+}
+
+float4 liquid_glass_fragment(QuadFragmentInput input) : SV_Target {
+    Quad quad = quads[input.quad_id];
+    float2 pixel_position = input.position.xy;
+    float distance = quad_sdf(pixel_position, quad.bounds, quad.corner_radii);
+    float edge_aa = max(fwidth(distance), 1.0);
+    float coverage = 1.0 - smoothstep(-edge_aa * 0.5, edge_aa * 0.5, distance);
+    float2 gradient = float2(ddx(distance), ddy(distance));
+    if (coverage == 0.0) return 0.0;
+    float2 normal = gradient * rsqrt(max(dot(gradient, gradient), 0.0001));
+    float thickness = clamp(quad.bounds.size.y * 0.3, 4.0, 14.0);
+    float depth = saturate(-distance / thickness);
+    float3 travel = 0.0;
+    if (depth < 1.0) {
+        travel = glass_refraction(glass_bevel_slope(depth)) * (9.0 * quad.border_color.s);
+    }
+    float2 bent = pixel_position - normal * travel.g;
+    float blur = 6.0 * quad.border_color.l;
+    uint width, height;
+    t_sprite.GetDimensions(width, height);
+    float2 inv_size = rcp(float2(width, height));
+    float4 backdrop = sample_glass(bent, inv_size);
+    // Very small kernels are covered by the bilinear center sample.
+    if (blur >= 0.75) {
+        float4 frosted = backdrop * 0.40;
+        frosted += (sample_glass(bent + float2(blur, 0), inv_size)
+            + sample_glass(bent - float2(blur, 0), inv_size)
+            + sample_glass(bent + float2(0, blur), inv_size)
+            + sample_glass(bent - float2(0, blur), inv_size)) * 0.15;
+        backdrop = lerp(backdrop, frosted, smoothstep(0.75, 1.4, blur));
+    }
+    // Separate red and blue samples through the bevel, while green follows the main ray.
+    if (travel.g > 0.1) {
+        float4 red_ray = sample_glass(pixel_position - normal * travel.r, inv_size);
+        float4 blue_ray = sample_glass(pixel_position - normal * travel.b, inv_size);
+        float2 channels = float2(red_ray.r, blue_ray.b) / max(float2(red_ray.a, blue_ray.a), 0.001);
+        backdrop.rb = lerp(backdrop.rb, channels * backdrop.a, saturate(travel.g * 0.12));
+    }
+    float4 tint = input.background_solid;
+    float3 transmitted = backdrop.rgb / max(backdrop.a, 0.001);
+    float3 color = lerp(transmitted, tint.rgb, max(tint.a, 1.0 - backdrop.a));
+    float facing = dot(normal, float2(-0.6, -0.8));
+    float rim = (1.0 - smoothstep(0.20, 2.35, abs(distance))) * quad.border_color.s;
+    // A broad top reflection stays visible even over a uniform backdrop.
+    float y = saturate((pixel_position.y - quad.bounds.origin.y) / quad.bounds.size.y);
+    float sheen = (1.0 - smoothstep(0.0, 0.63, y)) * quad.border_color.s;
+    float light = dot(tint.rgb, float3(0.2126, 0.7152, 0.0722));
+    float inner_edge = (1.0 - smoothstep(0.4, 2.8, abs(distance + 2.8))) * quad.border_color.s;
+    color *= 1.0 - saturate((0.17 + 0.08 * light) * saturate(-facing) * inner_edge);
+    color = lerp(color, float3(0.18, 0.22, 0.26), light * y * 0.10);
+    color = lerp(color, lerp(float3(1.0, 1.0, 1.0), saturate(transmitted + 0.40), 0.24), saturate(0.075 * sheen + rim * (0.10 + 0.54 * saturate(facing))));
+    return float4(color, coverage * max(backdrop.a, tint.a) * smoothstep(0.0, 0.52, quad.border_color.s));
+}

@@ -23,3 +23,50 @@ Residual limits include codec-dependent seeking, third-party shell extensions wi
 - Core and index service suites passed 415 and 31 tests respectively. The targeted settings, audio, preview, copy, menu, and folder-size tests passed. Windows playback was tested with a silent WAV covering playback, seek, pause, resume, and shutdown.
 - The earlier full application comparison reproduced 70 failures on the checkpoint. Two additional failures involved a Settings search jump and the pinned-menu regression setup. The corrected settings and menu cases passed in the focused rerun. The full suite still has pre-existing failures.
 - The preview tests cover rendered-image disposal and the PDF cache budget. Whole-process CPU, RAM, and GPU memory deltas were not benchmarked. Live behavior can vary with installed shell extensions, audio drivers, codecs, and whether the journal service is installed.
+
+## Native Liquid Glass FMEA
+
+| Failure mode | Initial S/O/D (RPN) | Control | Residual S/O/D (RPN) |
+| --- | --- | --- | --- |
+| Extra GPU work slows scrolling | 7/6/5 (210) | No glass primitives on rows or thumbnails. Copy only the clipped lens plus its sampling margin. The shader skips negligible blur kernels and copies only the sampled region. | 7/3/4 (84) |
+| Scratch or pipeline resources accumulate | 7/5/6 (210) | One scratch texture per renderer, bounded at 2048 × 384 BGRA pixels (3 MiB). Allocation is lazy. Disable or close releases it, and device recovery recreates it with the renderer. | 7/2/3 (42) |
+| Blur samples outside the valid or current frame | 6/5/5 (150) | Flush preceding quads in paint order, unbind the texture before copying, clip to the viewport and content mask, and explicitly clamp sampling to the copied region. | 6/2/4 (48) |
+| Shader, device, or resource creation fails | 8/4/5 (160) | Use the existing Direct3D render queue and shader model. A failed optional shader or texture allocation falls back to the same quad’s themed fill. | 8/2/4 (64) |
+| Settings page closes or a switch is orphaned | 8/4/3 (96) | Glass is always enabled on Windows and stale preference values are ignored. | 8/1/2 (16) |
+| Animation continues at idle or interferes with input | 6/5/5 (150) | Springs stop at a finite endpoint. GPUI retains its native hit targets and accessibility semantics, and the Windows animation preference applies. | 6/2/3 (36) |
+| Menus lose contrast or cannot sample their owner | 6/5/4 (120) | Menus are separate Windows surfaces. Clip the OS compositor’s backdrop blur to the rounded card behind a high-opacity theme tint. The in-window shader neither captures the desktop nor reads pixels back to the CPU. | 6/2/4 (48) |
+| High DPI or a narrow window pushes a lens offscreen | 6/5/5 (150) | GPUI supplies device-pixel bounds. Oversized regions fall back to a themed quad, and the compositor clamps the sample kernel at clipped window edges. Exercise Windows builds at different window sizes; mixed-DPI devices remain a separate coverage case. | 6/3/4 (72) |
+
+The reference’s full-screen page Sweep was reviewed as a separate effect. The Gho controls use local lens motion and do not schedule a page-wide wave or apply blur over a scrolling file list.
+
+### Windows benchmark
+
+An RTX 5080 on Direct3D 11.1 ran the existing startup and scroll benchmarks against a synthetic directory with 12,000 text files. Each scroll run produced 300 frame samples. Startup and memory numbers are single-run measurements with possible host load, so small differences are within run-to-run variation. The original executable was the pre-Liquid Glass Gho test build.
+
+| Measurement | Original | Updated, Glass off | Updated, Glass on |
+| --- | ---: | ---: | ---: |
+| Startup first frame | 212.4 ms | 217.7 ms | 213.6 ms |
+| Startup first full listing | 228.4 ms | 239.5 ms | 235.2 ms |
+| Scroll frame time, p50 / p95 | 3.53 / 4.32 ms | 3.53 / 4.15 ms | 3.54 / 4.28 ms |
+| Scroll frames over 33 ms | 0 | 0 | 0 |
+| Scroll process CPU time observed by sampler | 344 ms | 281 ms | 266 ms |
+| Scroll peak sampled RAM (working set) | 99.5 MiB | 97.2 MiB | 99.5 MiB |
+| Idle CPU time over roughly 3 seconds | 31.25 ms | 15.63 ms | 15.63 ms |
+| Idle RAM (working set / private) | 97.6 / 126.1 MiB | 98.6 / 127.6 MiB | 98.9 / 129.8 MiB |
+| Idle GPU utilization / dedicated VRAM | 0.00% / 83.76 MiB | 0.00% / 83.76 MiB | 0.00% / 83.89 MiB |
+
+The sampled CPU times are lower bounds and include initialization. These benchmarks predate the 1.2.0 always-on behavior. The live Windows smoke test covered the Appearance switch, the scale dropdown, light and dark themes, a window resize, and 110% and 150% Gho interface scale. That is separate from testing on multiple monitors with different Windows display DPIs.
+
+The 48,000-file scroll run kept the application active long enough to collect GPU process counters. The GPU value is a sample at approximately one second into the run and sums the process GPU engines. It does not measure GPU frame duration.
+
+| Longer scroll workload | Original | Updated, Glass off | Updated, Glass on |
+| --- | ---: | ---: | ---: |
+| Scroll frame time, p95 (1,200 frames each) | 4.07 ms | 3.99 ms | 4.00 ms |
+| Frames over 33 ms | 0 | 0 | 0 |
+| Scroll process CPU time observed by sampler | 5,125 ms | 5,062 ms | 5,234 ms |
+| Peak sampled RAM (working set) | 116.2 MiB | 117.5 MiB | 117.9 MiB |
+| Active GPU utilization / dedicated VRAM | 4.04% / 83.76 MiB | 4.07% / 83.76 MiB | 4.45% / 83.89 MiB |
+
+### Automated comparison
+
+The unchanged application source passed 841 tests. The implementation added a spring test and passed 842. Both runs reported the same 63 application failures and 30 ignored tests. The Appearance test exercised enabling and disabling Glass. In the workspace run all 415 core tests and all 31 index-service tests passed. One remote-credential test failed in the unchanged remote crate.

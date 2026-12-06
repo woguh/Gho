@@ -49,12 +49,23 @@ pub(crate) fn slider(
                 point(x - px(KNOB / 2.), mid - px(KNOB / 2.)),
                 size(px(KNOB), px(KNOB)),
             );
-            window.paint_quad(
-                gpui::fill(knob, theme::overlay())
-                    .corner_radii(px(KNOB / 2.))
-                    .border_widths(px(1.))
-                    .border_color(theme::line_strong()),
-            );
+            if crate::liquid_glass::enabled() {
+                crate::liquid_glass::paint(
+                    knob,
+                    px(KNOB / 2.),
+                    crate::liquid_glass::tint(theme::overlay(), 0.62),
+                    if dragging.get() { 1.55 } else { 1.05 },
+                    0.55,
+                    window,
+                );
+            } else {
+                window.paint_quad(
+                    gpui::fill(knob, theme::overlay())
+                        .corner_radii(px(KNOB / 2.))
+                        .border_widths(px(1.))
+                        .border_color(theme::line_strong()),
+                );
+            }
             let dot = px(if dragging.get() { 8. } else { 10. });
             let center = Bounds::new(point(x - dot / 2., mid - dot / 2.), size(dot, dot));
             window.paint_quad(gpui::fill(center, theme::signal()).corner_radii(dot / 2.));

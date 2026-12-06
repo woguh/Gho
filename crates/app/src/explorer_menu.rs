@@ -2888,7 +2888,16 @@ impl Explorer {
                     });
                 })
             };
-            let state = crate::popup::open(owner, anchor, &group, content, dismiss, true, cx);
+            let state = crate::popup::open_frosted(
+                owner,
+                anchor,
+                &group,
+                content,
+                dismiss,
+                true,
+                theme::r_12(),
+                cx,
+            );
             let kept = this
                 .update(cx, |this, _| this.keep_menu_popup(serial, path, state))
                 .unwrap_or(false);
@@ -2985,8 +2994,8 @@ impl Explorer {
                 panel
                     .with_animation(
                         ElementId::Name(format!("menu-{serial}-{id}").into()),
-                        crate::motion::menu_enter(),
-                        crate::motion::fade_in,
+                        crate::liquid_glass::popup_animation(crate::motion::menu_enter()),
+                        |el, t| crate::motion::fade_in(el, crate::liquid_glass::popup_motion(t)),
                     )
                     .into_any_element(),
             );
@@ -3038,8 +3047,17 @@ impl Explorer {
             .track_scroll(&scroll)
             .py(theme::s_4())
             .rounded(theme::r_12())
-            .bg(theme::overlay())
-            .shadow(theme::elev_3())
+            .bg(crate::liquid_glass::popup_tint())
+            .shadow(theme::elev_1())
+            .when(crate::liquid_glass::enabled(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(theme::r_12())
+                        .bg(theme::control_glass()),
+                )
+            })
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
@@ -3246,10 +3264,12 @@ impl Explorer {
                 d.text_color(theme::text_disabled())
             })
             .when(danger, |d| d.text_color(theme::danger()))
+            .border_1()
+            .border_color(if enabled && highlighted { theme::signal_line() } else { theme::clear() })
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .when(highlighted, |d| d.bg(theme::wash_strong()))
-                    .hover(|s| s.bg(theme::wash()))
+                    .when(highlighted, |d| d.bg(theme::wash()))
+                    .hover(|s| s.bg(theme::wash()).text_color(if danger { theme::danger() } else { theme::text() }))
                     .on_click(crate::popup::listener_in(
                         menu.owner,
                         cx,

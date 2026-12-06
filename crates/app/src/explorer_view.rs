@@ -130,10 +130,11 @@ impl Explorer {
                 d.bg(theme::surface()).border_color(theme::signal_line())
             })
             .when(!focused, |d| {
-                d.bg(theme::control_glass())
+                d.bg(theme::wash())
                     .border_color(if active { theme::line_strong() } else { theme::line() })
-                    .hover(|style| style.border_color(theme::line_strong()))
             })
+            .relative()
+            .when(!focused, |d| d.children(crate::liquid_glass::search_hover(theme::h_ctl() / 2.)))
             .child(
                 svg()
                     .path(Icon::Search.path())
@@ -313,6 +314,10 @@ impl Explorer {
                     // Same segmented style as the search scope strip: a recessed track with the
                     // current view as a raised pill.
                     .bg(theme::segment_track())
+                    .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::selection(
+                        match self.view_mode { ViewMode::Details => 0, ViewMode::Icons => 1, ViewMode::Columns => 2 },
+                        theme::scaled_px(28.), theme::s_2(), theme::s_2(), theme::r_4(),
+                    )))
                     .child(segment(
                         "view-details",
                         Icon::ViewList,
@@ -671,7 +676,7 @@ impl Explorer {
             badge,
             "selection-footer-enter",
             0.,
-            f32::from(theme::h_ctl()),
+            crate::motion::bottom_notice_rise(),
         ))
     }
 
@@ -1398,7 +1403,18 @@ impl Explorer {
             .justify_center()
             .gap(theme::s_8())
             .px(theme::s_16())
-            .child(div().opacity(0.85).child(icon))
+            .child(
+                div()
+                    .size(theme::scaled_px(64.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme::r_12())
+                    .bg(theme::wash())
+                    .mb(theme::s_4())
+                    .child(icon),
+            )
             .child(
                 div()
                     .text_size(theme::fs_15())
@@ -1410,7 +1426,7 @@ impl Explorer {
             .children(hint.map(|h| {
                 div()
                     .max_w(theme::scaled_px(360.))
-                    .text_size(theme::fs_12())
+                    .text_size(theme::fs_13())
                     .text_color(theme::text_muted())
                     .text_center()
                     .child(h)
@@ -2269,7 +2285,7 @@ fn notice_slide(centered: bool) -> f32 {
     if centered {
         f32::from(theme::scaled_px(144.))
     } else {
-        crate::motion::NUDGE
+        crate::motion::bottom_notice_rise()
     }
 }
 
@@ -2336,7 +2352,7 @@ fn toast(
         div().child(toast_body(id, icon, text, tone, progress, actions)),
         gpui::ElementId::Name(format!("{id}-appear").into()),
         0.,
-        crate::motion::NUDGE,
+        crate::motion::bottom_notice_rise(),
     )
 }
 
@@ -2475,16 +2491,6 @@ fn active_outline() -> impl IntoElement {
         .border_color(theme::signal_line())
 }
 
-fn search_outline() -> impl IntoElement {
-    div()
-        .debug_selector(|| "search-target".to_owned())
-        .absolute()
-        .inset_0()
-        .rounded(theme::r_12())
-        .border_2()
-        .border_color(theme::signal_line())
-}
-
 pub(super) fn vertical_divider() -> impl IntoElement {
     div()
         .w(px(1.))
@@ -2515,8 +2521,14 @@ pub(crate) fn ghost_button(
         .rounded(theme::r_8())
         .when(enabled, |d| {
             d.cursor_pointer()
-                .hover(|s| s.bg(theme::wash()))
-                .active(|s| s.bg(theme::wash_strong()))
+                .when(!crate::liquid_glass::enabled(), |d| {
+                    d.hover(|s| s.bg(theme::wash()))
+                        .active(|s| s.bg(theme::wash_strong()))
+                })
+                .when(crate::liquid_glass::enabled(), |d| {
+                    d.relative()
+                        .children(crate::liquid_glass::button(theme::r_8()))
+                })
                 .on_click(on_click)
         })
         .child(
@@ -2797,7 +2809,9 @@ fn segment(
         .rounded(theme::r_4())
         .cursor_pointer()
         .when(active, |d| {
-            d.bg(theme::segment_thumb()).shadow(theme::elev_thumb())
+            d.when(!crate::liquid_glass::enabled(), |d| {
+                d.bg(theme::segment_thumb()).shadow(theme::elev_thumb())
+            })
         })
         .when(!active, |d| d.hover(|s| s.bg(theme::wash())))
         .on_click(on_click)
@@ -3267,7 +3281,6 @@ impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::a11y::sync(window);
         self.before_render(window, cx);
-        let searching = self.search_box_state(window, cx) == layout::SearchBox::Typing;
         let bottom_summary = Self::selection_summary_at_bottom(cx);
         div()
             .id("explorer")
@@ -3344,7 +3357,6 @@ impl Render for Explorer {
                         })
                     })
                     .children((self.pane.split && self.pane.active).then(active_outline))
-                    .children(searching.then(search_outline))
                     .children(self.render_toast_stack(window, cx).into_iter().flatten()),
             )
             .children(self.render_floating(window, cx))

@@ -24,9 +24,8 @@ use arke_core::index_query as iq;
 use arke_core::index_query::Facet;
 use arke_core::{Entry, EntryKind, SearchHit, SearchResults};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Focusable, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, SharedString, Window, actions, anchored, deferred, div, prelude::*,
-    svg,
+    AnimationExt as _, AnyElement, App, ClickEvent, Context, Focusable, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Window, actions, anchored, deferred, div, prelude::*, svg,
 };
 use rust_i18n::t;
 
@@ -130,27 +129,6 @@ pub(crate) fn step(rows: &[Vec<PanelItem>], at: PanelItem, mv: Move) -> Option<P
         Move::NextRow => rows.get(r + 1).and_then(|n| n.first().copied()),
         Move::PrevRow => r.checked_sub(1).and_then(|p| rows[p].first().copied()),
     }
-}
-
-/// Section heading in the panel, with an optional control on the right.
-pub(super) fn panel_heading(
-    label: impl Into<SharedString>,
-    trailing: Option<AnyElement>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(theme::s_8())
-        .min_h(theme::s_24())
-        .child(
-            div()
-                .text_size(theme::fs_12())
-                .font_weight(theme::FW_STRONG)
-                .text_color(theme::text_muted())
-                .child(label.into()),
-        )
-        .children(trailing)
 }
 
 /// Max "this PC" results (top matches by score).
@@ -1013,11 +991,10 @@ impl Explorer {
             .relative()
             // At least as wide as the box above it, so the two line up.
             .w(panel_width(box_width))
-            .p(theme::s_16())
+            .p(theme::s_12())
             .flex()
             .flex_col()
-            // Sections apart, their parts close: everything on one left edge.
-            .gap(theme::s_16())
+            .gap(theme::s_8())
             // No border: GPUI draws it over the children, through an open filter menu.
             .rounded(theme::r_8())
             .bg(theme::overlay())
@@ -1034,7 +1011,6 @@ impl Explorer {
                     .flex()
                     .flex_col()
                     .gap(theme::s_8())
-                    .child(panel_heading(t!("scope.section"), None))
                     .child(
                         div()
                             .id("scope-group")
@@ -1046,16 +1022,20 @@ impl Explorer {
                             .bg(theme::segment_track())
                             .children(segments),
                     )
-                    .child(status),
+                    .when(current == Scope::Computer, |d| d.child(status)),
             )
             .child(self.render_filter_section(cursor, cx))
-            .child(footer)
+            .when(keyboard, |d| d.child(footer))
             // Last, so it covers what is below its button.
             .children(self.render_filter_menu(keyboard, cx));
         let panel = Self::bind_panel_actions(panel, cx);
         float_under_box(
             box_width,
-            crate::motion::appear(panel, "search-panel-appear", 0., -crate::motion::NUDGE),
+            panel
+                .with_animation("search-panel-appear", crate::motion::fast(), |el, t| {
+                    crate::motion::slide_in(el, t, 0., -3.)
+                })
+                .into_any_element(),
         )
     }
 }

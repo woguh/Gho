@@ -53,6 +53,11 @@ pub(crate) const FLASH: Duration = Duration::from_millis(1600);
 pub(crate) const NUDGE: f32 = 4.;
 /// Entrance offset for menus, the palette and dialogs.
 pub(crate) const SLIDE: f32 = 8.;
+
+/// Short rise used for notifications anchored at the bottom of the file pane.
+pub(crate) fn bottom_notice_rise() -> f32 {
+    f32::from(crate::theme::s_12())
+}
 /// Entrance offset for large surfaces (Quick Look card, preview pane).
 pub(crate) const SLIDE_LG: f32 = 8.;
 
@@ -94,9 +99,14 @@ pub(crate) fn enabled() -> bool {
     }
 }
 
-/// Decelerating curve for entering: quick start, soft landing (quintic).
+/// Decelerating curve for entering: quick start, soft landing (cubic).
 pub(crate) fn ease_out(t: f32) -> f32 {
-    1. - (1. - t).powi(5)
+    1. - (1. - t).powi(3)
+}
+
+/// Symmetric easing for short movements such as a disclosure arrow turning.
+pub(crate) fn ease_in_out(t: f32) -> f32 {
+    t * t * (3. - 2. * t)
 }
 
 /// Accelerating curve for leaving: starts gently, then goes (quadratic).

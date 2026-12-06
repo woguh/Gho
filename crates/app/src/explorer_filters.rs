@@ -445,7 +445,7 @@ impl Explorer {
             .flex()
             .flex_col()
             .gap(theme::s_8())
-            .child(super::scope::panel_heading(t!("filter.section"), clear))
+            .children(clear)
             .child(
                 div()
                     .id("filter-group")
@@ -722,6 +722,7 @@ impl Explorer {
             .a11y(gpui::Role::Switch, label.clone())
             .aria_toggled(crate::a11y::toggled(on))
             .aria_description(detail.clone())
+            .tooltip(crate::workspace::tooltip(detail))
             .a11y_disabled(!usable)
             .when(at, gpui::StatefulInteractiveElement::aria_active_descendant)
             .min_h(theme::h_ctl())
@@ -757,12 +758,6 @@ impl Explorer {
                                 theme::text_muted()
                             })
                             .child(label),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme::fs_12())
-                            .text_color(theme::text_subtle())
-                            .child(detail),
                     ),
             )
             .child(switch_look(on, usable))

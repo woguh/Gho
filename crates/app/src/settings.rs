@@ -437,6 +437,7 @@ pub(crate) struct Settings {
     pub(crate) favorites: Option<Vec<PathBuf>>,
     /// Recycle Bin row at the end of the pinned list.
     pub(crate) recycle_pinned: bool,
+    pub(crate) recycle_as_tile: bool,
     pub(crate) recycle_large_icons: bool,
     /// Recent folders, newest first (for Ctrl+T).
     pub(crate) recent: Vec<PathBuf>,
@@ -651,6 +652,7 @@ impl Default for Settings {
             pinned: Vec::new(),
             favorites: None,
             recycle_pinned: true,
+            recycle_as_tile: false,
             recycle_large_icons: true,
             recent: Vec::new(),
             show_network_sidebar: false,

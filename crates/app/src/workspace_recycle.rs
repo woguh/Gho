@@ -119,13 +119,23 @@ impl Workspace {
         self.close_recycle(window, cx);
     }
 
-    /// Pinned-list row for the Recycle Bin. Click opens it here (Ctrl or middle click: new tab).
-    pub(super) fn render_recycle_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Pinned Recycle Bin shortcut, laid out as a tile or row.
+    pub(super) fn render_recycle_favorite(&self, tile: bool, cx: &mut Context<Self>) -> AnyElement {
         let open = self.recycle_open();
         let menu = vec![
             (
                 t!("sidebar.open_in_new_tab").to_string().into(),
                 SidebarAction::OpenRecycleInNewTab,
+            ),
+            (
+                if tile {
+                    t!("sidebar.move_to_list")
+                } else {
+                    t!("sidebar.move_to_tiles")
+                }
+                .into_owned()
+                .into(),
+                SidebarAction::SetRecycleTile(!tile),
             ),
             (
                 t!("sidebar.remove_favorite").to_string().into(),
@@ -136,34 +146,31 @@ impl Workspace {
             .id("open-recycle")
             .a11y(gpui::Role::TreeItem, t!("recycle.title"))
             .aria_selected(open)
-            .h(theme::h_row())
             .flex()
             .flex_none()
             .items_center()
-            .gap(theme::s_4())
-            .pl(theme::s_4())
-            .pr(theme::s_8())
+            .when(tile, |d| d.h(theme::scaled_px(56.)).flex_col().justify_center().gap(theme::s_4()).px(theme::s_2()).text_size(theme::fs_12()))
+            .when(!tile, |d| d.h(theme::h_row()).gap(theme::s_8()).px(theme::s_8()))
             .rounded(theme::r_8())
             .cursor_pointer()
             // Shown in the active tab: marked like the current folder in the tree above.
             .relative()
             .when(open, |d| d.bg(theme::selection()))
             .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
-            // Same width as a tree chevron, so the icon lines up with the folders above.
-            .child(div().size(theme::s_20()).flex_none())
+            .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::button(theme::r_8())))
             .child(
                 svg()
                     .path(Icon::Trash.path())
-                    .size(theme::icon())
+                    .size(if tile { theme::s_20() } else { theme::icon() })
                     .flex_none()
                     .text_color(theme::text_muted()),
             )
             .child(
                 div()
-                    .flex_1()
+                    .when(!tile, |d| d.flex_1())
+                    .max_w_full()
                     .min_w_0()
                     .truncate()
-                    .pl(theme::s_4())
                     .child(t!("recycle.title").into_owned()),
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {

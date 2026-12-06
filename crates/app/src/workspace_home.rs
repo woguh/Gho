@@ -338,6 +338,7 @@ impl Workspace {
                 d.text_color(theme::text_muted())
                     .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
             })
+            .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::button(theme::r_8())))
             .child(
                 svg().path(Icon::KfHome.path()).size(theme::icon()).flex_none()
                     .text_color(if open { theme::text() } else { theme::text_muted() }),

@@ -80,6 +80,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "Gho.exe"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\crates\app\assets\Liquid-Glass-MIT.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\crates\app\assets\fonts\Allo-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\crates\app\assets\fonts\Inter-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 
