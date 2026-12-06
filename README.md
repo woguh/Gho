@@ -4,7 +4,7 @@ A native Windows file explorer written in Rust. Open folders in tabs, compare tw
 
 **[Download Gho for Windows](https://github.com/woguh/Gho/releases/latest)** · [See what’s new](CHANGELOG.md)
 
-![Gho browsing a demo folder in icon view with an image preview on the right](docs/screenshots/file-browser.jpg)
+![Gho showing the Studio demo folder in Large Icons with a coastal image in the preview pane](docs/screenshots/file-browser.jpg)
 
 ## Get started
 
@@ -14,11 +14,11 @@ A native Windows file explorer written in Rust. Open folders in tabs, compare tw
 
 ## What you can do
 
-- Browse with top or side tabs, split panes, and pinned favorites.
-- Preview images, audio, documents, and PDFs. Scroll through PDF pages in Quick Look.
+- Browse with top tabs, split panes, and sidebar shortcuts with labels below or beside their icons.
+- Preview images, video, audio, documents, and PDFs. Scroll through PDF pages in Quick Look.
 - Switch between details and large icons, and adjust icon size, fonts, and themes.
 
-![Gho Quick Look showing artwork with navigation arrows, file size, and image dimensions](docs/screenshots/quick-look.jpg)
+![Quick Look showing Coastal study with previous and next arrows, image dimensions, and file size](docs/screenshots/quick-look.jpg)
 
 ## Source and license
 
