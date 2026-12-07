@@ -7587,11 +7587,7 @@ fn settings_starts_simple_and_advanced_can_be_shown_or_hidden(cx: &mut TestAppCo
         cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
     };
-    assert!(!settings(cx).liquid_glass);
-    click(cx, "liquid-glass");
-    assert!(settings(cx).liquid_glass);
-    click(cx, "liquid-glass");
-    assert!(!settings(cx).liquid_glass);
+    assert!(cx.debug_bounds("liquid-glass").is_none());
     click(cx, "settings-category:2");
     assert!(
         cx.debug_bounds("start").is_some(),

@@ -61,6 +61,7 @@ pub(crate) fn thumbnail_cache_memory_bytes() -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum MediaKind {
     Thumbnail,
+    FolderPreview,
     SystemIcon,
     /// A video's thumbnail: a frame, from Windows, made in a separate process (`thumb_host.rs`).
     Video,
@@ -203,14 +204,36 @@ impl MediaKey {
     /// extension, shared by every file of that type. Reads no file, so also for folders where
     /// thumbnails and file icons aren't loaded (network shares).
     pub(crate) fn type_icon(entry: &Entry) -> Option<Self> {
-        (wants_type_icon(entry)
-            && (entry.is_cloud_placeholder() || !icon_is_per_file(entry.extension())))
+        (entry.kind == arke_core::EntryKind::File && entry.extension() == "zip"
+            || wants_type_icon(entry)
+                && (entry.is_cloud_placeholder() || !icon_is_per_file(entry.extension())))
         .then(|| Self {
             path: PathBuf::from(format!("{TYPE_ICON_PREFIX}{}", entry.extension())),
             modified: None,
             size: 0,
             kind: MediaKind::SystemIcon,
             px: 0,
+        })
+    }
+
+    /// A local folder preview in the icon grid, independently of the photo load queue.
+    pub(crate) fn folder_preview(
+        dir: &Path,
+        entry: &Entry,
+        thumbnail_px: Option<u32>,
+    ) -> Option<Self> {
+        if thumbnail_px.is_none()
+            || entry.kind != arke_core::EntryKind::Dir
+            || entry.is_cloud_placeholder()
+        {
+            return None;
+        }
+        Some(Self {
+            path: dir.join(&*entry.name),
+            modified: entry.modified,
+            size: 0,
+            kind: MediaKind::FolderPreview,
+            px: 128,
         })
     }
 
@@ -249,6 +272,7 @@ pub(crate) struct MediaStore {
     order: VecDeque<MediaKey>,
     bytes: usize,
     thumbs: Loader<MediaKey>,
+    folders: Loader<MediaKey>,
     icons: Loader<MediaKey>,
     videos: Loader<MediaKey>,
     pdfs: Loader<MediaKey>,
@@ -309,6 +333,65 @@ impl MediaStore {
                         .and_then(|bytes| decode_thumbnail(&bytes, key.px.max(1)).ok())
                 });
                 let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb));
+            })
+        };
+        let folders = {
+            let fs = Arc::clone(&services.fs);
+            let shell = Arc::clone(&services.shell);
+            let tx = tx.clone();
+            Loader::new("folder-preview", 1, move |key: &MediaKey| {
+                let preview = fs.read_dir(&key.path).ok().and_then(|entries| {
+                    let mut fallback = None;
+                    let mut attempts = 0;
+                    for entry in entries.take(24).filter_map(Result::ok) {
+                        if entry.kind != arke_core::EntryKind::File
+                            || entry.is_hidden()
+                            || entry.is_cloud_placeholder()
+                        {
+                            continue;
+                        }
+                        if fallback.is_none() || entry.extension() == "pdf" {
+                            fallback = Some(entry.extension().to_owned());
+                        }
+                        if attempts < 2 && can_thumbnail(&entry) {
+                            attempts += 1;
+                            let path = key.path.join(&*entry.name);
+                            if let Some(thumb) = fs
+                                .read(&path, MAX_THUMBNAIL_SOURCE)
+                                .ok()
+                                .and_then(|data| decode_thumbnail(&data, key.px).ok())
+                            {
+                                return Some(thumb);
+                            }
+                        }
+                    }
+                    let extension = fallback?;
+                    shell.type_icon(&extension).or_else(|| {
+                        // A document silhouette still indicates that an unregistered file is inside.
+                        let size = 24u32;
+                        let mut art = image::RgbaImage::new(size, size);
+                        for (x, y, pixel) in art.enumerate_pixels_mut() {
+                            if (4..20).contains(&x)
+                                && (2..23).contains(&y)
+                                && !(x > 14 && y < x - 12)
+                            {
+                                *pixel = image::Rgba(
+                                    if (7..17).contains(&x) && matches!(y, 10 | 14 | 18) {
+                                        [150, 165, 180, 255]
+                                    } else {
+                                        [240, 245, 250, 255]
+                                    },
+                                );
+                            }
+                        }
+                        Some(Thumbnail {
+                            width: size,
+                            height: size,
+                            rgba: art.into_raw(),
+                        })
+                    })
+                });
+                let _ = tx.send(MediaEvent::Loaded(key.clone(), preview));
             })
         };
         let icons = {
@@ -393,6 +476,7 @@ impl MediaStore {
             order: VecDeque::new(),
             bytes: 0,
             thumbs,
+            folders,
             icons,
             videos,
             pdfs,
@@ -413,6 +497,7 @@ impl MediaStore {
                 // again).
                 match key.kind {
                     MediaKind::Thumbnail => self.thumbs.acknowledge(&key),
+                    MediaKind::FolderPreview => self.folders.acknowledge(&key),
                     MediaKind::SystemIcon => self.icons.acknowledge(&key),
                     MediaKind::Video => self.videos.acknowledge(&key),
                     MediaKind::Pdf => self.pdfs.acknowledge(&key),
@@ -645,18 +730,21 @@ impl MediaStore {
         }
         let (mut thumbs, mut icons, mut videos, mut pdfs) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut folders = Vec::new();
         for key in &keys {
             if self.cache.contains_key(key) {
                 continue;
             }
             match key.kind {
                 MediaKind::Thumbnail => thumbs.push(key.clone()),
+                MediaKind::FolderPreview => folders.push(key.clone()),
                 MediaKind::SystemIcon => icons.push(key.clone()),
                 MediaKind::Video => videos.push(key.clone()),
                 MediaKind::Pdf => pdfs.push(key.clone()),
             }
         }
         self.thumbs.set_wanted(thumbs);
+        self.folders.set_wanted(folders);
         self.icons.set_wanted(icons);
         self.videos.set_wanted(videos);
         self.pdfs.set_wanted(pdfs);

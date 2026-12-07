@@ -170,6 +170,16 @@ fn type_icon(path: &Path, is_dir: bool) -> Option<Thumbnail> {
 /// is better then. Like [`type_icon`], only the extension is looked at (no file read, no
 /// per-file icon handler loaded), so it's the same for every file of that type.
 pub(crate) fn registered_type_icon(ext: &str) -> Option<Thumbnail> {
+    let winrar_zip = if ext == "zip" {
+        // Keep the themed ZIP art when the stock Windows handler owns this association.
+        let handler = registry::user_choice(ext).or_else(|| registry::classes_default(".zip"))?;
+        if handler.is_empty() || handler.eq_ignore_ascii_case("CompressedFolder") {
+            return None;
+        }
+        handler.to_ascii_lowercase().starts_with("winrar")
+    } else {
+        false
+    };
     let _com = Com::init().ok()?;
     let index = icon_index(std::ffi::OsStr::new(&format!("file.{ext}")), 0x80)?;
     // A type nothing registered: Windows' blank document.
@@ -177,7 +187,21 @@ pub(crate) fn registered_type_icon(ext: &str) -> Option<Thumbnail> {
     if index == blank {
         return None;
     }
-    index_icon(index)
+    let mut icon = index_icon(index)?;
+    if winrar_zip {
+        // Keep the full-size icon and clear the translucent tail below the books.
+        let stride = icon.width as usize * 4;
+        if stride != 0
+            && let Some(last_opaque) = icon
+                .rgba
+                .chunks_exact(stride)
+                .rposition(|row| row.chunks_exact(4).any(|pixel| pixel[3] >= 230))
+        {
+            let start = ((last_opaque + 2) * stride).min(icon.rgba.len());
+            icon.rgba[start..].fill(0);
+        }
+    }
+    Some(icon)
 }
 
 /// Windows' type name for files with extension `ext` (no dot), as File Explorer's Type column

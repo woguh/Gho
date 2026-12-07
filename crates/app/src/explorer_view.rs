@@ -1071,7 +1071,8 @@ impl Explorer {
         let key = |ix: usize| {
             entries.get(ix).and_then(|e| {
                 if allowed {
-                    MediaKey::sized(&dir, e, thumb_px)
+                    MediaKey::folder_preview(&dir, e, thumb_px)
+                        .or_else(|| MediaKey::sized(&dir, e, thumb_px))
                 } else {
                     MediaKey::type_icon(e)
                 }
@@ -3080,6 +3081,11 @@ fn plain_visual(
     icon_size: Pixels,
 ) -> AnyElement {
     if let Some(image) = image {
+        match file_kind(entry) {
+            FileKind::Folder => return folder_with_preview(image, image_size),
+            FileKind::Video => return film_frame(image, image_size),
+            _ => {}
+        }
         // System icons are small squares and keep icon size; thumbnails fill the image area.
         let size = if image.size(0).width.0 <= 64 {
             icon_size
@@ -3093,7 +3099,77 @@ fn plain_visual(
             .object_fit(ObjectFit::Contain)
             .into_any_element();
     }
-    kind_icon_for_extension(file_kind(entry), entry.extension(), icon_size)
+    let size = (icon_size * 1.30).min(image_size);
+    kind_icon_for_extension(file_kind(entry), entry.extension(), size)
+}
+
+fn folder_with_preview(image: Arc<RenderImage>, size: Pixels) -> AnyElement {
+    div()
+        .relative()
+        .size(size)
+        .flex_none()
+        .child(kind_icon(FileKind::Folder, size))
+        .child(
+            div()
+                .absolute()
+                .left(size * 0.14)
+                .top(size * 0.28)
+                .w(size * 0.72)
+                .h(size * 0.40)
+                .rounded(size * 0.035)
+                .bg(gpui::rgb(0xffefbd))
+                .overflow_hidden()
+                .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(file_art_image(crate::assets::folder_front_art(), size)),
+        )
+        .into_any_element()
+}
+
+fn film_frame(image: Arc<RenderImage>, size: Pixels) -> AnyElement {
+    let decoded = image.size(0);
+    let ratio = decoded.width.0.max(1) as f32 / decoded.height.0.max(1) as f32;
+    let rail = size * 0.075;
+    let width = (size - rail * 2.).min(size * ratio);
+    let height = width / ratio;
+    let strip = || {
+        div()
+            .w(rail)
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_evenly()
+            .children((0..4).map(|_| {
+                div()
+                    .size(rail * 0.48)
+                    .rounded(px(1.))
+                    .bg(gpui::rgb(0xd0d4dc))
+            }))
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(height)
+        .rounded(theme::r_4())
+        .overflow_hidden()
+        .bg(gpui::rgb(0x171a21))
+        .child(strip())
+        .child(
+            img(image)
+                .w(width)
+                .h(height)
+                .flex_none()
+                .object_fit(ObjectFit::Contain),
+        )
+        .child(strip())
+        .into_any_element()
 }
 
 /// The artwork for a file category when the extension is unavailable.
@@ -3101,16 +3177,20 @@ pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
     kind_icon_for_extension(kind, "", size)
 }
 
+fn file_art_image(art: Arc<gpui::Image>, size: Pixels) -> AnyElement {
+    img(move |window: &mut Window, cx: &mut App| {
+        let width = crate::assets::file_art_device_size(size, window.scale_factor());
+        window.use_asset::<crate::assets::FileArtAtSize>(&(art.clone(), width), cx)
+    })
+    .size(size)
+    .flex_none()
+    .object_fit(ObjectFit::Contain)
+    .into_any_element()
+}
+
 pub(crate) fn kind_icon_for_extension(kind: FileKind, extension: &str, size: Pixels) -> AnyElement {
     if let Some(art) = crate::assets::sculpted_file_art(kind, extension) {
-        return img(move |window: &mut Window, cx: &mut App| {
-            let width = crate::assets::file_art_device_size(size, window.scale_factor());
-            window.use_asset::<crate::assets::FileArtAtSize>(&(art.clone(), width), cx)
-        })
-        .size(size)
-        .flex_none()
-        .object_fit(ObjectFit::Contain)
-        .into_any_element();
+        return file_art_image(art, size);
     }
     let layer = |icon: Icon, color: gpui::Rgba| {
         svg()

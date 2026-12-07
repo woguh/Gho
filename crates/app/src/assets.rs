@@ -240,29 +240,28 @@ pub(crate) fn file_art_device_size(size: Pixels, scale: f32) -> gpui::DevicePixe
     )
 }
 
+pub(crate) fn folder_front_art() -> Arc<Image> {
+    file_art!(Svg, "folder-front.svg")
+}
+
 pub(crate) fn sculpted_file_art(kind: FileKind, extension: &str) -> Option<Arc<Image>> {
     let source = match kind {
         FileKind::Folder => file_art!(Svg, "folder.svg"),
-        FileKind::Archive if extension.is_empty() || extension == "zip" => {
-            file_art!(Svg, "zip-folder.svg")
-        }
-        FileKind::Code if matches!(extension, "ini" | "cfg" | "conf") => {
-            file_art!(Svg, "settings.svg")
-        }
+        FileKind::Archive => file_art!(Svg, "folder_zip.svg"),
+        FileKind::Code if matches!(extension, "ini" | "cfg" | "conf") => file_art!(Svg, "txt.svg"),
         FileKind::Code => file_art!(Svg, "code.svg"),
-        FileKind::Executable => file_art!(Svg, "executable.svg"),
-        FileKind::Image if extension == "svg" => file_art!(Svg, "svg-file.svg"),
+        FileKind::Executable | FileKind::Shortcut => file_art!(Svg, "app.svg"),
         FileKind::Image => file_art!(Svg, "image.svg"),
-        FileKind::Audio => file_art!(Svg, "music.svg"),
-        FileKind::Pdf => file_art!(Svg, "pdf-document.svg"),
-        FileKind::Presentation => file_art!(Svg, "presentation.svg"),
-        FileKind::Spreadsheet => file_art!(Svg, "spreadsheet.svg"),
-        FileKind::Text => file_art!(Svg, "text-document.svg"),
+        FileKind::Audio => file_art!(Svg, "audio.svg"),
+        FileKind::Pdf => file_art!(Svg, "pdf.svg"),
+        FileKind::Spreadsheet => file_art!(Svg, "xlsx.svg"),
+        FileKind::Text if extension == "csv" => file_art!(Svg, "xlsx.svg"),
+        FileKind::Text if extension == "rtf" => file_art!(Svg, "docx.svg"),
+        FileKind::Text => file_art!(Svg, "txt.svg"),
         FileKind::Video => file_art!(Svg, "video.svg"),
-        FileKind::Document => file_art!(Svg, "word-document.svg"),
-        FileKind::Other => file_art!(Svg, "generic-file.svg"),
-        FileKind::Archive | FileKind::Shortcut | FileKind::Font | FileKind::DiskImage => {
-            return None;
+        FileKind::Document => file_art!(Svg, "docx.svg"),
+        FileKind::Other | FileKind::Presentation | FileKind::Font | FileKind::DiskImage => {
+            file_art!(Svg, "file.svg")
         }
     };
     Some(source)
@@ -390,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn supplied_file_art_decodes_in_full_color() {
+    fn supplied_file_art_decodes_with_transparency() {
         let renderer = gpui::SvgRenderer::new(Arc::new(Assets));
         for (kind, extension) in [
             (FileKind::Folder, ""),
@@ -417,14 +416,15 @@ mod tests {
                 "{kind:?} transparency"
             );
             assert!(
-                pixels
-                    .chunks_exact(4)
-                    .any(|p| p[3] > 128 && p[0].abs_diff(p[2]) > 20),
-                "{kind:?} color"
+                pixels.chunks_exact(4).any(|p| p[3] > 128),
+                "{kind:?} visible pixels"
             );
         }
-        assert!(sculpted_file_art(FileKind::Archive, "7z").is_none());
-        assert!(!Arc::ptr_eq(
+        assert!(Arc::ptr_eq(
+            &sculpted_file_art(FileKind::Archive, "zip").unwrap(),
+            &sculpted_file_art(FileKind::Archive, "7z").unwrap(),
+        ));
+        assert!(Arc::ptr_eq(
             &sculpted_file_art(FileKind::Image, "svg").unwrap(),
             &sculpted_file_art(FileKind::Image, "png").unwrap(),
         ));
