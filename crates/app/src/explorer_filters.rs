@@ -243,7 +243,7 @@ impl Explorer {
     /// Replaces the box text the way a filter does and reruns the search, keeping the panel open.
     /// Focus stays in the panel when it has it (keyboard use); `focus_box` moves it to the box
     /// with the caret at `caret` (default: the end), for terms that need typing.
-    fn write_query(
+    pub(super) fn write_query(
         &mut self,
         text: String,
         caret: Option<usize>,

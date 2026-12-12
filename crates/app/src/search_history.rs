@@ -168,6 +168,8 @@ fn recordable(path: &Path) -> bool {
 
 /// The app-wide history. Explorers record into it; global search reads a snapshot.
 pub(crate) struct SearchHistory {
+    // Session-only. Never put typed queries into StoredFile or the ranking index.
+    recent_queries: Vec<String>,
     frecency: Frecency,
     /// Values as of the last change, handed to queries on background threads.
     snapshot: Arc<FrecencySnapshot>,
@@ -189,6 +191,7 @@ impl SearchHistory {
     /// it in memory only (tests, benchmarks).
     pub(crate) fn init(path: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
         let store = cx.new(|_| Self {
+            recent_queries: Vec::new(),
             frecency: Frecency::default(),
             snapshot: Arc::default(),
             loaded: path.is_none(),
@@ -235,6 +238,33 @@ impl SearchHistory {
         }
     }
 
+    pub(crate) fn recent_queries(cx: &App) -> &[String] {
+        if !SettingsStore::try_global(cx).is_some_and(|s| s.read(cx).settings.search_history) {
+            return &[];
+        }
+        cx.try_global::<GlobalHistory>().map_or(&[], |g| g.0.read(cx).recent_queries.as_slice())
+    }
+
+    pub(crate) fn remember_query(query: &str, cx: &mut App) {
+        let query = query.trim();
+        if query.is_empty() || query.len() > 128 || query.contains(['/', '\\', ':'])
+            || !SettingsStore::global(cx).read(cx).settings.search_history
+        {
+            return;
+        }
+        Self::global(cx).update(cx, |store, _| {
+            store.recent_queries.retain(|s| !s.eq_ignore_ascii_case(query));
+            store.recent_queries.insert(0, query.to_owned());
+            store.recent_queries.truncate(8);
+        });
+    }
+
+    pub(crate) fn forget_queries(cx: &mut App) {
+        if let Some(store) = cx.try_global::<GlobalHistory>().map(|g| g.0.clone()) {
+            store.update(cx, |store, _| store.recent_queries.clear());
+        }
+    }
+
     /// Values for ranking, or `None` while history is off (or nothing is remembered).
     pub(crate) fn snapshot_for_search(cx: &App) -> Option<Arc<FrecencySnapshot>> {
         if SettingsStore::try_global(cx).is_some_and(|s| !s.read(cx).settings.search_history) {
@@ -275,6 +305,7 @@ impl SearchHistory {
     /// Forgets everything ("Clear history").
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         self.frecency.clear();
+        self.recent_queries.clear();
         self.resets += 1;
         self.refresh_snapshot();
         self.schedule_save(cx);

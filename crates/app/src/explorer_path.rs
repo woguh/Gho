@@ -552,7 +552,7 @@ impl Explorer {
         let text_w = |text: &str, size: Pixels, weight: gpui::FontWeight| {
             super::top_bar::text_width(text, size, weight, window)
         };
-        let pad = theme::s_6() * 2.;
+        let pad = theme::s_8() * 2.;
         let last = crumbs.len().saturating_sub(1);
         let widths: Vec<Pixels> = crumbs
             .iter()
@@ -944,13 +944,12 @@ fn more_piece(i: usize, hidden: Vec<(String, PathBuf)>, cx: &mut Context<Explore
         .id(("crumb-more", i))
         .a11y_button(t!("a11y.more_folders"))
         .flex_none()
-        .px(theme::s_6())
-        .rounded(theme::r_4())
+        .px(theme::s_8())
+        .py(theme::s_2())
+        .rounded(theme::r_8())
         .cursor_pointer()
         .text_color(theme::text_subtle())
-        .relative()
-        .children(crate::liquid_glass::soft_hover(theme::r_4()))
-        .hover(|s| s.text_color(theme::text()))
+        .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
         .child("…")
         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -985,9 +984,9 @@ fn crumb_piece(
         .id(("crumb", i))
         .a11y_lazy(gpui::Role::Link, || label.clone())
         .relative()
-        .px(theme::s_6())
+        .px(theme::s_8())
         .py(theme::s_2())
-        .rounded(theme::r_4())
+        .rounded(theme::r_8())
         .cursor_pointer()
         .whitespace_nowrap()
         // When space runs out earlier segments truncate first; the current folder truncates last.
@@ -998,8 +997,7 @@ fn crumb_piece(
                 .text_color(theme::text())
         })
         .when(!is_last, |d| d.text_color(theme::text_muted()))
-        .children(crate::liquid_glass::soft_hover(theme::r_4()))
-        .hover(|s| s.text_color(theme::text()))
+        .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
         .can_drop({
             let check = target.clone();
             move |value, _, cx| super::accepts_drop(value, &check, cx)
@@ -1051,7 +1049,7 @@ fn chevron_button(id: impl Into<gpui::ElementId>, open: bool) -> gpui::Stateful<
         .rounded(theme::r_4())
         .cursor_pointer()
         .when(open, |d| d.bg(theme::wash_strong()))
-        .when(!open, |d| d.relative().children(crate::liquid_glass::soft_hover(theme::r_4())))
+        .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
         .child(
             svg()
                 .path(Icon::ChevronRight.path())

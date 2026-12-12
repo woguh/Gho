@@ -546,7 +546,7 @@ impl Explorer {
                 }
                 Col::Size => {
                     let text = super::view::size_text(entry, self.folder_size(&entry.name)).0;
-                    text_w(&text, theme::fs_14())
+                    text_w(&text, theme::fs_12())
                 }
                 Col::Type => text_w(&arke_core::format::type_label(entry), theme::fs_12()),
                 Col::Extension => text_w(&shown_extension(entry), theme::fs_12()),
@@ -785,6 +785,7 @@ fn text_cell(col: Col, text: impl Into<SharedString>) -> AnyElement {
         .flex_none()
         .truncate()
         .text_size(theme::fs_12())
+        .font_weight(gpui::FontWeight::NORMAL)
         .text_color(theme::text_muted())
         .child(text.into())
         .into_any_element()

@@ -183,6 +183,7 @@ enum Msg {
 }
 
 pub(crate) struct Properties {
+    backdrop: crate::win_blur::WindowBackdrop,
     index: Option<Arc<arke_core::index_service::IndexService>>,
     table_times: std::collections::BTreeMap<String, crate::settings::TableTime>,
     services: Services,
@@ -335,7 +336,8 @@ impl Properties {
         cx: &mut Context<Self>,
     ) -> Self {
         // Light or dark, the accent and the material, as the main window has them.
-        crate::workspace::apply_theme(window, cx);
+        let mut backdrop = crate::win_blur::WindowBackdrop::default();
+        crate::workspace::apply_theme(window, cx, &mut backdrop);
         let (tx, rx) = flume::unbounded::<Msg>();
         let name = match targets.as_slice() {
             [(path, _)] => leaf(path),
@@ -349,7 +351,8 @@ impl Properties {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let input_focus = name_input.read(cx).focus_handle(cx);
-        let user_sized = SettingsStore::global(cx)
+        let store = SettingsStore::global(cx);
+        let user_sized = store
             .read(cx)
             .settings
             .properties_window
@@ -370,13 +373,26 @@ impl Properties {
             ),
             // Clicking elsewhere applies the name, like pressing Enter.
             cx.on_blur(&input_focus, window, |this, _, cx| this.commit_name(cx)),
-            cx.observe_window_appearance(window, |_, window, cx| {
-                crate::workspace::apply_theme(window, cx);
+            cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
+                this.backdrop.sync(window, &store.read(cx).settings);
+                cx.notify();
+            }),
+            cx.subscribe_in(
+                &store,
+                window,
+                |this: &mut Self, store, _: &crate::settings::FrameChanged, window, cx| {
+                    this.backdrop.sync(window, &store.read(cx).settings);
+                    cx.notify();
+                },
+            ),
+            cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
+                crate::workspace::apply_theme(window, cx, &mut this.backdrop);
                 window.refresh();
             }),
             cx.observe_window_bounds(window, |this, window, cx| this.bounds_changed(window, cx)),
         ];
         let this = Self {
+            backdrop,
             index: crate::global_search::GlobalSearch::local_service(cx),
             table_times: crate::settings::SettingsStore::global(cx)
                 .read(cx)
@@ -429,7 +445,7 @@ impl Properties {
     /// (a change the window did not make itself).
     fn bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(handle) = crate::explorer::Explorer::owner_from(window) {
-            crate::win_blur::resize(handle);
+            self.backdrop.resize(handle);
         }
         if self.fit_at.elapsed() < OWN_RESIZE {
             return;

@@ -92,6 +92,7 @@ pub(crate) enum PanelItem {
     Filter(Facet),
     ClearFilters,
     Contents,
+    Suggestion(usize),
 }
 
 /// A move inside the panel.
@@ -318,6 +319,10 @@ impl Explorer {
 
     /// Keyboard stops of the panel, row by row, as drawn.
     pub(crate) fn panel_rows(&self, cx: &App) -> Vec<Vec<PanelItem>> {
+        self.panel_rows_for(cx, self.query_suggestions(cx).len())
+    }
+
+    fn panel_rows_for(&self, cx: &App, count: usize) -> Vec<Vec<PanelItem>> {
         let mut rows = vec![Scope::ALL.map(PanelItem::Scope).to_vec()];
         if self.scope() == Scope::Computer {
             let (service, rebuild) = index_control_state(cx);
@@ -338,6 +343,9 @@ impl Explorer {
         }
         rows.push(filters);
         rows.push(vec![PanelItem::Contents]);
+        if count > 0 {
+            rows.push((0..count).map(PanelItem::Suggestion).collect());
+        }
         rows
     }
 
@@ -426,6 +434,11 @@ impl Explorer {
         let rows = self.panel_rows(cx);
         match self.panel_at(&rows) {
             PanelItem::Scope(scope) => self.set_scope(scope, cx),
+            PanelItem::Suggestion(ix) => {
+                if let Some(text) = self.query_suggestions(cx).get(ix) {
+                    self.accept_suggestion(text.clone(), window, cx);
+                }
+            }
             PanelItem::Filter(facet) => self.toggle_filter_menu(facet, true, window, cx),
             PanelItem::ClearFilters => {
                 self.clear_filters(window, cx);
@@ -842,7 +855,7 @@ impl Explorer {
                             theme::signal()
                         }),
                 )
-                .child(self.scope_chip_label())
+                .child(div().min_w_0().truncate().max_w(theme::scaled_px(112.)).child(self.scope_chip_label()))
                 // No tooltip while the strip it opens is showing: it would cover the strip.
                 .when(
                     !(focused && (self.query.is_empty() || self.scope_strip_open)),
@@ -859,9 +872,84 @@ impl Explorer {
         )
     }
 
+    /// Complete from memory only. Do not walk the disk or launch another index query.
+    fn query_suggestions(&self, cx: &App) -> Vec<String> {
+        let prefix = self.query.trim();
+        let mut hits = Vec::with_capacity(3);
+        let mut add = |text: &str| {
+            if hits.len() < 3 && text.len() > prefix.len()
+                && text.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+                && !hits.iter().any(|s: &String| s.eq_ignore_ascii_case(text))
+            {
+                hits.push(text.to_owned());
+            }
+            hits.len() == 3
+        };
+        for term in crate::search_history::SearchHistory::recent_queries(cx) {
+            if add(term) { return hits; }
+        }
+        if prefix.chars().nth(1).is_some() && !prefix.contains(':') {
+            if self.search_mode {
+                if let Some(results) = &self.search_results {
+                    for hit in results.hits.iter().take(32) {
+                        if add(&hit.entry.name) { break; }
+                    }
+                }
+            } else if let Some(entries) = self.view() {
+                for entry in entries.iter().take(32) {
+                    if add(&entry.name) { break; }
+                }
+            }
+        }
+        hits
+    }
+
+    fn accept_suggestion(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_query(text, None, true, window, cx);
+        self.scope_strip_open = false;
+        self.panel_dismissed = true;
+        self.panel_cursor = PanelItem::Scope(self.scope());
+    }
+
+    fn suggestion_row(
+        &self, terms: Vec<String>, cursor: Option<PanelItem>, cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = if self.query.trim().is_empty() { t!("scope.recent") } else { t!("scope.suggestions") };
+        div()
+            .flex()
+            .items_center()
+            .gap(theme::s_4())
+            .text_size(theme::fs_12())
+            .text_color(theme::text_muted())
+            .child(div().flex_none().pr(theme::s_4()).child(label.into_owned()))
+            .children(terms.into_iter().enumerate().map(|(ix, text)| {
+                let at = cursor == Some(PanelItem::Suggestion(ix));
+                div()
+                    .id(("search-suggestion", ix))
+                    .debug_selector(move || format!("search-suggestion-{ix}"))
+                    .a11y_button(text.clone())
+                    .when(at, gpui::StatefulInteractiveElement::aria_active_descendant)
+                    .min_w_0()
+                    .truncate()
+                    .py(theme::s_4())
+                    .px(theme::s_8())
+                    .rounded(theme::r_8())
+                    .text_color(theme::text())
+                    .bg(if at { theme::selection() } else { theme::wash() })
+                    .hover(|s| s.bg(theme::wash_strong()))
+                    .cursor_pointer()
+                    .child(text.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.accept_suggestion(text.clone(), window, cx);
+                    }))
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn search_panel_open(&self, cx: &App) -> bool {
         !self.panel_dismissed
-            && (self.query.is_empty() || self.scope_strip_open)
+            && (self.query.is_empty() || self.scope_strip_open || !self.query_suggestions(cx).is_empty())
             && !self.filter_input.read(cx).menu_open()
     }
 
@@ -888,7 +976,7 @@ impl Explorer {
             .gap(theme::s_6())
             .rounded(theme::r_4())
             .border_1()
-            .border_color(if at {
+            .border_color(if at || on {
                 theme::signal_line()
             } else {
                 theme::clear()
@@ -940,10 +1028,27 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = self.scope();
+        let terms = self.query_suggestions(cx);
         let keyboard = self.panel_focus.is_focused(window);
-        let rows = self.panel_rows(cx);
-        // The keyboard position, while the panel has focus and no menu is open.
-        let cursor = (keyboard && self.filter_menu.is_none()).then(|| self.panel_at(&rows));
+        if !keyboard && !self.query.is_empty() && !self.scope_strip_open {
+            if terms.is_empty() {
+                return div().into_any_element();
+            }
+            return float_under_box(box_width, div()
+                .w(panel_width(box_width))
+                .p(theme::s_8())
+                .rounded(theme::r_8())
+                .bg(theme::overlay())
+                .shadow(theme::elev_2())
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(super::filters::panel_measure(&self.panel_geometry))
+                .child(self.suggestion_row(terms, None, cx))
+                .into_any_element());
+        }
+        // Only build keyboard stops when the panel owns focus.
+        let cursor = (keyboard && self.filter_menu.is_none())
+            .then(|| self.panel_at(&self.panel_rows_for(cx, terms.len())));
         let segments = Scope::ALL.map(|scope| {
             Self::scope_segment(
                 scope,
@@ -1022,9 +1127,10 @@ impl Explorer {
                             .bg(theme::segment_track())
                             .children(segments),
                     )
-                    .when(current == Scope::Computer, |d| d.child(status)),
+                    .when(current == Scope::Computer || self.search_in.is_some(), |d| d.child(status)),
             )
             .child(self.render_filter_section(cursor, cx))
+            .when(!terms.is_empty(), |d| d.child(self.suggestion_row(terms, cursor, cx)))
             .when(keyboard, |d| d.child(footer))
             // Last, so it covers what is below its button.
             .children(self.render_filter_menu(keyboard, cx));

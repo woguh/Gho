@@ -487,6 +487,7 @@ pub(crate) struct Settings {
     pub(crate) sidebar_collapsed: bool,
     pub(crate) accent: Accent,
     pub(crate) tint: Tint,
+    pub(crate) blur_enabled: bool,
     pub(crate) window_transparency: u8,
     #[serde(deserialize_with = "deserialize_window_blur")]
     pub(crate) window_blur: u8,
@@ -678,6 +679,7 @@ impl Default for Settings {
             custom_theme_color: None,
             accent: Accent::Color(0x0e_8a_8a),
             tint: Tint::default(),
+            blur_enabled: true,
             window_transparency: 20,
             window_blur: DEFAULT_WINDOW_BLUR,
             window_blur_color: None,
@@ -1008,6 +1010,17 @@ impl Settings {
     }
 }
 
+/// Only the outer frame needs to update while a material slider moves.
+pub(crate) struct FrameChanged;
+impl gpui::EventEmitter<FrameChanged> for SettingsStore {}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FrameControl {
+    Transparency(u8),
+    Blur(u8),
+    Tint(Option<u32>),
+}
+
 pub(crate) struct SettingsStore {
     pub(crate) settings: Settings,
     /// The settings file has been read; defaults are used until then.
@@ -1154,9 +1167,34 @@ impl SettingsStore {
         if self.settings == before {
             return;
         }
+        if before.search_history && !self.settings.search_history {
+            crate::search_history::SearchHistory::forget_queries(cx);
+        }
         cx.notify();
         if self.loaded {
             self.schedule_save(cx);
+        }
+    }
+
+    pub(crate) fn set_frame(&mut self, control: FrameControl, cx: &mut Context<Self>) {
+        fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
+            if *slot == value {
+                return false;
+            }
+            *slot = value;
+            true
+        }
+        let s = &mut self.settings;
+        let changed = match control {
+            FrameControl::Transparency(p) => replace(&mut s.window_transparency, p.min(100)),
+            FrameControl::Blur(p) => replace(&mut s.window_blur, p.min(100)),
+            FrameControl::Tint(color) => replace(&mut s.window_blur_color, color),
+        };
+        if changed {
+            cx.emit(FrameChanged);
+            if self.loaded {
+                self.schedule_save(cx);
+            }
         }
     }
 
@@ -1530,6 +1568,34 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Settings, BackupError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blur_toggle_preserves_existing_profiles_and_slider_values() {
+        let mut settings: Settings = serde_json::from_str(r#"{"window_blur":64,"window_transparency":42}"#).unwrap();
+        assert!(settings.blur_enabled);
+        settings.blur_enabled = false;
+        let saved = serde_json::to_string(&settings).unwrap();
+        let restored: Settings = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.blur_enabled);
+        assert_eq!((restored.window_blur, restored.window_transparency), (64, 42));
+    }
+
+    #[gpui::test]
+    fn frame_controls_keep_their_values_when_opaque(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::init(None, cx);
+            store.update(cx, |store, cx| {
+                store.set_frame(FrameControl::Blur(255), cx);
+                store.set_frame(FrameControl::Tint(Some(0x176881)), cx);
+                store.set_frame(FrameControl::Transparency(0), cx);
+                assert_eq!(store.settings.window_transparency, 0);
+                store.set_frame(FrameControl::Transparency(55), cx);
+                assert_eq!(store.settings.window_blur, 100);
+                assert_eq!(store.settings.window_blur_color, Some(0x176881));
+                assert_eq!(store.settings.window_transparency, 55);
+            });
+        });
+    }
 
     /// Global search network locations: user-added plus, when auto is on, network drives and recent shares,
     /// minus exclusions, without duplicates.

@@ -778,10 +778,8 @@ pub(crate) fn set_transparency(percent: u8) {
     }
 }
 
-pub(crate) fn set_blur_color(color: Option<u32>, amount: u8) {
-    let value = color.map_or(0, |rgb| {
-        (u32::from(amount.min(100)) << 24) | (rgb & 0x00ff_ffff)
-    });
+pub(crate) fn set_blur_color(color: Option<u32>) {
+    let value = color.map_or(0, |rgb| 0xff00_0000 | (rgb & 0x00ff_ffff));
     if BLUR_TINT.swap(value, Ordering::Relaxed) != value {
         touch();
     }
@@ -795,8 +793,19 @@ pub(crate) fn window_background() -> gpui::WindowBackgroundAppearance {
     }
 }
 
-fn background_opacity() -> f32 {
-    1. - TRANSPARENCY.load(Ordering::Relaxed) as f32 / 100.
+/// One backing for the whole frame. Above halfway, ease toward a minimum
+/// backing so labels stay visible over high-contrast wallpaper.
+fn frame_color(base: Rgba, percent: u32, tint: u32) -> Rgba {
+    let t = percent.min(100) as f32 / 100.;
+    let through = t - (t - 0.5).max(0.).powi(2);
+    let color = if tint == 0 || percent == 0 {
+        base
+    } else {
+        // Change hue independently from both the opacity and the blur radius.
+        let tone = tint_like(hex(tint & 0x00ff_ffff), base, 0.12);
+        mix(base, tone, (t * 2.).min(0.68))
+    };
+    alpha(color, 1. - through)
 }
 
 // --- Background tint ---
@@ -992,23 +1001,11 @@ fn mix(base: Rgba, other: Rgba, t: f32) -> Rgba {
 
 /// Frame behind the sidebar and top bar.
 pub(crate) fn frame() -> Rgba {
-    let base = frame_solid();
-    let opacity = background_opacity();
-    let tint = BLUR_TINT.load(Ordering::Relaxed);
-    let strength = tint >> 24;
-    if strength == 0 || opacity == 1. {
-        return alpha(base, opacity);
-    }
-    let color = tint_like(hex(tint & 0x00ff_ffff), base, 0.12);
-    // Composite a thin color layer over the portion of desktop visible through the frame.
-    let tint_alpha = (1. - opacity) * 0.30 * (strength as f32 / 100.);
-    let combined = opacity + tint_alpha;
-    alpha(mix(base, color, tint_alpha / combined), combined)
-}
-
-/// A light backing under sidebar text when the desktop would otherwise show through.
-pub(crate) fn sidebar_legibility() -> Rgba {
-    alpha(frame_solid(), (1. - background_opacity()) * 0.88)
+    frame_color(
+        frame_solid(),
+        TRANSPARENCY.load(Ordering::Relaxed),
+        BLUR_TINT.load(Ordering::Relaxed),
+    )
 }
 
 /// Full-strength frame color for overlays.
@@ -1515,6 +1512,24 @@ fn to_oklch(color: Rgba) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_transparency_is_continuous_and_independent_of_tint() {
+        for base in [LIGHT.ground, GRAY.ground] {
+            let tint = 0xff00_dabc;
+            assert_eq!(frame_color(base, 0, tint), base);
+            let mut last = 1.;
+            for n in 1..=100 {
+                let plain = frame_color(base, n, 0);
+                let colored = frame_color(base, n, tint);
+                assert_eq!(plain.a, colored.a);
+                assert!(plain.a < last && last - plain.a < 0.011);
+                last = plain.a;
+            }
+            assert_eq!(last, 0.25);
+            assert_eq!(frame_color(base, 255, tint), frame_color(base, 100, tint));
+        }
+    }
 
     #[test]
     fn custom_theme_color_preserves_readability() {

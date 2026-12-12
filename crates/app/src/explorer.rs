@@ -2611,12 +2611,16 @@ impl Explorer {
                 let query = self.filter_input.read(cx).committed_text();
                 if query != self.query {
                     self.query = query;
+                    self.panel_dismissed = false;
                     self.scope_strip_open = false;
                     self.filter_menu = None;
                     self.on_query_changed(cx);
                 }
             }
             InputEvent::Confirm => {
+                if self.list_len() == 0 {
+                    crate::search_history::SearchHistory::remember_query(&self.query, cx);
+                }
                 // Enter opens the item under the cursor, or the first one if there's no cursor.
                 let ix = if self.search_mode {
                     self.search_cursor
@@ -3408,6 +3412,7 @@ impl Explorer {
         let Some((path, is_dir)) = self.path_at(ix) else {
             return;
         };
+        crate::search_history::SearchHistory::remember_query(&self.query, cx);
         if is_dir {
             self.navigate(path, NavKind::New, cx);
         } else {

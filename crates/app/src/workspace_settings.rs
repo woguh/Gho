@@ -1077,8 +1077,10 @@ impl Workspace {
             .cursor_pointer()
             .when(open, |d| d.child(self.sidebar_highlight(std::path::Path::new(":settings"))))
             .text_color(if open { theme::text() } else { theme::text_muted() })
-            .hover(|s| s.text_color(theme::text()))
-            .when(!crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
+            .hover(|s| {
+                let s = s.text_color(theme::text());
+                if crate::liquid_glass::enabled() { s } else { s.bg(theme::wash()) }
+            })
             .children(crate::liquid_glass::shortcut_hover(theme::r_8()))
             .child(
                 svg()
@@ -1165,8 +1167,10 @@ impl Workspace {
                     .when(on, |d| d.bg(theme::wash()))
                     .when(!on, |d| {
                         d.text_color(theme::text_muted())
-                            .hover(|s| s.text_color(theme::text()))
-                            .when(!crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
+                            .hover(|s| {
+                                let s = s.text_color(theme::text());
+                                if crate::liquid_glass::enabled() { s } else { s.bg(theme::wash()) }
+                            })
                     })
                     .when(crate::liquid_glass::enabled(), |d| {
                         d.relative()
@@ -1514,27 +1518,50 @@ impl Workspace {
             Icon::Theme,
             t!("settings.theme"),
             t!("settings.theme_desc"),
-            text_summary(theme_label(s.theme, s.dark_shade)),
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s_12())
+                .when(window.viewport_size().width > theme::scaled_px(920.), |d| {
+                    d.child(div()
+                        .h(theme::scaled_px(48.))
+                        .rounded(theme::r_8())
+                        .overflow_hidden()
+                        .bg(theme::wash_strong())
+                        .child(mini_window(TileLook::current(
+                            (theme::frame(), theme::paper()), theme::signal()
+                        ), 108.)))
+                })
+                .child(text_summary(theme_label(s.theme, s.dark_shade)))
+                .into_any_element(),
             page.expanded.contains("theme"),
             theme_body(s, page, window, cx),
             cx,
         )];
-        let (color, label) = s.window_blur_color.map_or_else(
-            || (theme::frame_solid(), t!("tint.none").into_owned()),
-            |rgb| (theme::accent_preview(rgb), color_label(rgb)),
-        );
-        appearance.push(expander(
-            "blur-color",
-            Icon::Accent,
-            t!("settings.blur_color"),
-            t!("settings.blur_color_desc"),
-            look_summary(color, label),
-            page.expanded.contains("blur-color"),
-            blur_color_body(s),
-            cx,
-        ));
-        appearance.push(transparency_card(s, page));
-        appearance.push(blur_card(s, page));
+        let mut frame = vec![card(
+            Icon::Window,
+            t!("settings.blur_enabled"),
+            Some(t!("settings.blur_enabled_desc")),
+            switch("blur-enabled", s.blur_enabled, |s| s.blur_enabled = !s.blur_enabled),
+        )];
+        if s.blur_enabled {
+            frame.push(frame_slider(s, page, false, window));
+            frame.push(frame_slider(s, page, true, window));
+            let (color, label) = s.window_blur_color.map_or_else(
+                || (theme::frame_solid(), t!("tint.none").into_owned()),
+                |rgb| (theme::accent_preview(rgb), color_label(rgb)),
+            );
+            frame.push(expander(
+                "blur-color",
+                Icon::Accent,
+                t!("settings.blur_color"),
+                t!("settings.blur_color_desc"),
+                look_summary(color, label),
+                page.expanded.contains("blur-color"),
+                blur_color_body(s),
+                cx,
+            ));
+        }
         appearance.extend([
             expander(
                 "accent",
@@ -2036,11 +2063,13 @@ impl Workspace {
         let mut appearance = regroup(
             appearance,
             &[
-                (None, &[0, 7, 4, 1, 11, 2, 3, 8, 9]),
-                (Some(t!("settings.group_colors")), &[5, 6]),
-                (Some(t!("settings.group_layout")), &[10]),
+                (None, &[0, 4, 1]),
+                (Some(t!("settings.group_layout")), &[5, 6]),
+                (Some(t!("settings.group_colors")), &[2, 3]),
+                (None, &[7]),
             ],
         );
+        appearance.insert(1, group(Some(t!("settings.group_frame")), frame));
         let mut files = regroup(
             files,
             &[
@@ -2065,7 +2094,7 @@ impl Workspace {
                 startup.extend(start_menu.map(|card| group(None, vec![card])));
             }
         } else {
-            appearance.truncate(1);
+            appearance.truncate(3);
             files.truncate(1);
             startup.truncate(1);
             about.truncate(1);
@@ -4071,34 +4100,60 @@ fn set_backdrop_opacity(value: u8, cx: &mut App) {
     }
 }
 
-fn transparency_card(s: &Settings, page: &SettingsPage) -> AnyElement {
-    let value = s.window_transparency.min(100);
+fn set_frame(cx: &mut App, change: crate::settings::FrameControl) {
+    SettingsStore::global(cx).update(cx, |store, cx| store.set_frame(change, cx));
+}
+
+fn frame_slider(s: &Settings, page: &SettingsPage, blur: bool, window: &Window) -> AnyElement {
+    use crate::settings::FrameControl;
+    let (id, title, hint, value, drag) = if blur {
+        (
+            "window-blur",
+            t!("settings.window_blur"),
+            if s.window_transparency == 0 {
+                t!("settings.window_blur_hidden")
+            } else {
+                t!("settings.window_blur_desc")
+            },
+            s.window_blur,
+            &page.blur_drag,
+        )
+    } else {
+        (
+            "window-transparency",
+            t!("settings.window_transparency"),
+            t!("settings.window_transparency_desc"),
+            s.window_transparency,
+            &page.transparency_drag,
+        )
+    };
+    let value = value.min(100);
     let slider = crate::slider::slider(
         f32::from(value) / 100.,
-        Rc::clone(&page.transparency_drag),
-        Rc::new(|fraction, _, cx| {
+        Rc::clone(drag),
+        Rc::new(move |fraction, _, cx| {
             let percent = (fraction * 100.).round() as u8;
-            if SettingsStore::global(cx)
-                .read(cx)
-                .settings
-                .window_transparency
-                != percent
-            {
-                set(cx, |settings| settings.window_transparency = percent);
-            }
+            let change = if blur {
+                FrameControl::Blur(percent)
+            } else {
+                FrameControl::Transparency(percent)
+            };
+            set_frame(cx, change);
         }),
     )
-    .w(slider_w());
+    .w((window.viewport_size().width * 0.20)
+        .clamp(theme::scaled_px(96.), slider_w()));
     card(
-        Icon::Window,
-        t!("settings.window_transparency"),
-        Some(t!("settings.window_transparency_desc")),
+        if blur { Icon::Image } else { Icon::Window },
+        title.clone(),
+        Some(hint),
         div()
-            .id("window-transparency")
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .a11y(gpui::Role::Slider, format!("{title} {value}%"))
             .flex()
             .items_center()
             .gap(theme::s_8())
-            .a11y(gpui::Role::Slider, t!("settings.window_transparency"))
             .child(slider)
             .child(
                 div()
@@ -4106,42 +4161,6 @@ fn transparency_card(s: &Settings, page: &SettingsPage) -> AnyElement {
                     .whitespace_nowrap()
                     .text_right()
                     .child(format!("{value}%")),
-            )
-            .into_any_element(),
-    )
-}
-
-fn blur_card(s: &Settings, page: &SettingsPage) -> AnyElement {
-    let percent = s.window_blur.min(100);
-    let slider = crate::slider::slider(
-        f32::from(percent) / 100.,
-        Rc::clone(&page.blur_drag),
-        Rc::new(|fraction, _, cx| {
-            let percent = (fraction * 100.).round() as u8;
-            if SettingsStore::global(cx).read(cx).settings.window_blur != percent {
-                set(cx, |settings| settings.window_blur = percent);
-            }
-        }),
-    )
-    .w(slider_w());
-    let label = format!("{percent}%");
-    card(
-        Icon::Window,
-        t!("settings.window_blur"),
-        Some(t!("settings.window_blur_desc")),
-        div()
-            .id("window-blur")
-            .a11y(gpui::Role::Slider, t!("settings.window_blur"))
-            .flex()
-            .items_center()
-            .gap(theme::s_8())
-            .child(slider)
-            .child(
-                div()
-                    .w(theme::scaled_px(46.))
-                    .whitespace_nowrap()
-                    .text_right()
-                    .child(label),
             )
             .into_any_element(),
     )
@@ -4190,7 +4209,7 @@ fn blur_color_body(settings: &Settings) -> AnyElement {
                     )
                 })
                 .child(label)
-                .on_click(move |_, _, cx| set(cx, |s| s.window_blur_color = color))
+                .on_click(move |_, _, cx| set_frame(cx, crate::settings::FrameControl::Tint(color)))
         }))
         .into_any_element()
 }
@@ -4425,7 +4444,7 @@ fn search_history_card(s: &Settings, cx: &mut App) -> AnyElement {
     let remembered = crate::search_history::SearchHistory::global(cx)
         .read(cx)
         .len();
-    let clear = if remembered > 0 {
+    let clear = if remembered > 0 || !crate::search_history::SearchHistory::recent_queries(cx).is_empty() {
         text_button(
             "clear-search-history",
             t!("settings.search_history_clear"),

@@ -112,8 +112,10 @@ pub(super) fn joined_tab_surface(animate: bool) -> AnyElement {
             d.children(crate::liquid_glass::soft_hover(theme::r_8()))
         });
     if animate && crate::motion::enabled() {
-        face.with_animation("active-tab-face", crate::motion::fast(), |el, t| {
+        face.with_animation("active-tab-face", crate::motion::enter(), |el, t| {
             el.bg(theme::blend(theme::wash(), theme::selection(), t))
+                .border_color(theme::blend(theme::clear(), theme::signal_line(), t))
+                .top(theme::s_4() + theme::s_2() * (1. - t))
         })
         .into_any_element()
     } else {

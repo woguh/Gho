@@ -366,8 +366,10 @@ impl Workspace {
             .when(open, |d| d.child(self.sidebar_highlight(std::path::Path::new(":home"))).text_color(theme::text()))
             .when(!open, |d| {
                 d.text_color(theme::text_muted())
-                    .hover(|s| s.text_color(theme::text()))
-                    .when(!crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
+                    .hover(|s| {
+                        let s = s.text_color(theme::text());
+                        if crate::liquid_glass::enabled() { s } else { s.bg(theme::wash()) }
+                    })
             })
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::button(theme::r_8())))
             .child(

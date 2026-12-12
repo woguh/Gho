@@ -111,7 +111,7 @@ impl Workspace {
 
 /// One tree indent level.
 fn tree_indent() -> gpui::Pixels {
-    crate::theme::scaled_px(16.)
+    (theme::sidebar_width() * 0.08).clamp(theme::s_12(), theme::s_20())
 }
 /// Drive usage bar: thin, under the label, inside the row (the row keeps its height).
 fn usage_bar_h() -> gpui::Pixels {
@@ -374,11 +374,8 @@ fn sidebar_group(items: Vec<AnyElement>) -> AnyElement {
         .flex()
         .flex_col()
         .gap(theme::s_4())
-        .p(theme::s_4())
-        .rounded(theme::r_12())
-        .border_1()
-        .border_color(theme::line())
-        .bg(theme::wash())
+        .px(theme::s_4())
+        .py(theme::s_2())
         .children(items)
         .into_any_element()
 }
@@ -391,8 +388,8 @@ fn section_label(text: impl Into<SharedString>) -> impl IntoElement {
         .flex()
         .items_end()
         .px(theme::s_8())
-        .pb(theme::s_6())
-        .text_size(theme::fs_13())
+        .pb(theme::s_4())
+        .text_size(theme::fs_12())
         .font_weight(theme::FW_STRONG)
         .text_color(theme::text_muted())
         .child(text)
@@ -1000,7 +997,7 @@ impl Workspace {
             .id("sidebar-places")
             .flex()
             .flex_col()
-            .gap(theme::s_8());
+            .gap(theme::s_12());
         let places_area = scrolling(
             places,
             items,
@@ -1237,8 +1234,10 @@ impl Workspace {
             // No background by default (six gray tiles look heavy), only on hover. The current location gets the paper surface.
             .when(!here, |d| {
                 d.text_color(theme::text_muted())
-                    .hover(|s| s.text_color(theme::text()))
-                    .when(!crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
+                    .hover(|s| {
+                        let s = s.text_color(theme::text());
+                        if crate::liquid_glass::enabled() { s } else { s.bg(theme::wash()) }
+                    })
             })
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8())))
             .child(crate::assets::tinted(
@@ -1434,7 +1433,9 @@ impl Workspace {
         let tab_path = path.to_path_buf();
         let menu = self.tree_menu(path, depth, cx);
         let renaming = self.sidebar_rename_box(path);
-        let indent = tree_indent() * depth as f32;
+        // Keep room for the label and disclosure button even in a deep tree.
+        let indent = (tree_indent() * depth as f32)
+            .min((theme::sidebar_width() - theme::scaled_px(132.)).max(theme::s_12()));
         let draggable = depth == 0
             && renaming.is_none()
             && self
@@ -1467,7 +1468,7 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .gap(theme::s_4())
-                .pl(indent + theme::s_6())
+                .pl(indent + theme::s_4())
                 .pr(theme::s_8())
                 .rounded(theme::r_8())
                 .cursor_pointer()
@@ -2390,7 +2391,7 @@ impl Workspace {
         clippy::too_many_lines,
         reason = "one tab's look, drag and menu together"
     )]
-    pub(super) fn render_tab(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tab(&self, ix: usize, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let tab: &Tab = &self.tabs[ix];
         let active = ix == self.active;
         let split = tab.is_split();
@@ -2408,6 +2409,7 @@ impl Workspace {
             .id(("tab", tab.id as usize))
             .debug_selector(|| format!("tab-{ix}"))
             .map(super::tabghost::tab_content_style)
+            .when(compact, |d| d.pl(theme::s_8()).pr(theme::s_4()).gap(theme::s_4()))
             .when(tab.pinned, |d| d.text_size(theme::fs_13()))
             .flex_none()
             .when(!active, |d| d.rounded(theme::r_8()))
@@ -2415,9 +2417,9 @@ impl Workspace {
             // Slides from the old position after a reorder (the offset is relative).
             .relative()
             // The active tab shares the paper surface with the list.
-            .font_weight(theme::FW_STRONG)
+            .when(!active, |d| d.text_color(theme::text_muted()))
             .when(active, |d| {
-                d.child(super::tabghost::joined_tab_surface(true)).text_color(theme::text())
+                d.font_weight(theme::FW_STRONG).child(super::tabghost::joined_tab_surface(true)).text_color(theme::text())
             })
             .when(!active, |d| d.child(super::tabghost::tab_hover_surface()))
             // Asked for again in the background (middle click): fades out from the accent color.

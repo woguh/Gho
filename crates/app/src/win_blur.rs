@@ -1,6 +1,5 @@
 //! A Windows compositor backdrop with an adjustable Gaussian blur.
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{
@@ -23,7 +22,7 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::{
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsWindow};
+use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, Result, implement};
 use windows_collections::IIterable;
 use windows_numerics::Vector2;
@@ -99,14 +98,13 @@ struct Backdrop {
     _target: DesktopWindowTarget,
     visual: SpriteVisual,
     properties: CompositionPropertySet,
-    percent: Cell<Option<u8>>,
+    extent: Cell<(i32, i32)>,
 }
 
 #[derive(Default)]
 struct Backdrops {
     queue: Option<DispatcherQueueController>,
     compositor: Option<Compositor>,
-    windows: HashMap<isize, Option<Backdrop>>,
 }
 
 thread_local! {
@@ -169,7 +167,7 @@ impl Backdrop {
             _target: target,
             visual,
             properties: brush.Properties()?,
-            percent: Cell::new(None),
+            extent: Cell::new((-1, -1)),
         };
         backdrop.resize(hwnd)?;
         Ok(backdrop)
@@ -179,10 +177,12 @@ impl Backdrop {
         let mut rect = RECT::default();
         // SAFETY: The HWND belongs to the window being laid out and rect is a writable output.
         unsafe { GetClientRect(hwnd, &raw mut rect)? };
-        self.visual.SetSize(Vector2 {
-            X: (rect.right - rect.left) as f32,
-            Y: (rect.bottom - rect.top) as f32,
-        })
+        let size = (rect.right - rect.left, rect.bottom - rect.top);
+        if self.extent.get() != size && size.0 > 0 && size.1 > 0 {
+            self.visual.SetSize(Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
+            self.extent.set(size);
+        }
+        Ok(())
     }
 }
 
@@ -233,82 +233,100 @@ impl PopupFrost {
     }
 }
 
-/// Fade in the host brush near zero, then adjust only the radius. Keeping a sharp
-/// layer mixed in at normal strengths would leave background text readable even
-/// through a large Gaussian blur.
+/// Windows already softens the host brush. Ease it in before growing the
+/// Gaussian radius more aggressively at the frosted end of the slider.
 fn blur_parameters(percent: u8) -> (f32, f32) {
-    let percent = f32::from(percent.min(100));
-    let fade = (percent / 15.).min(1.);
-    let opacity = fade * fade * (3. - 2. * fade);
-    (percent * 0.48, opacity)
+    let t = f32::from(percent.min(100)) / 100.;
+    let fade = (t / 0.35).min(1.);
+    (48. * t * t, fade * fade * (3. - 2. * fade))
 }
 
-/// Returns whether this window supports adjustable blur. Clear transparency is the fallback.
-pub(crate) fn apply(handle: isize, amount: u8) -> bool {
-    let hwnd = HWND(handle as *mut _);
-    BACKDROPS.with_borrow_mut(|backdrops| {
-        // SAFETY: IsWindow checks the handle without dereferencing it.
-        backdrops
-            .windows
-            .retain(|handle, _| unsafe { IsWindow(Some(HWND(*handle as *mut _))).as_bool() });
-        if amount > 0 && !backdrops.windows.contains_key(&handle) {
-            let backdrop = backdrops.compositor().and_then(|c| Backdrop::new(c, hwnd));
-            if backdrop.is_ok() {
-                log::debug!("Adjustable backdrop initialized");
-            }
-            if let Err(error) = &backdrop {
-                log::debug!("Adjustable backdrop unavailable: {error}");
-            }
-            backdrops.windows.insert(handle, backdrop.ok());
+/// Owned by one window. The visual and target drop with their HWND, even
+/// when the resident process stays alive. Only the compositor is shared.
+#[derive(Default)]
+pub(crate) struct WindowBackdrop {
+    layer: Option<Backdrop>,
+    transparent: Option<bool>,
+    amount: u8,
+    unavailable: bool,
+}
+
+impl WindowBackdrop {
+    pub(crate) fn sync(&mut self, window: &gpui::Window, settings: &crate::settings::Settings) {
+        let transparency = if settings.blur_enabled { settings.window_transparency } else { 0 };
+        let transparent = transparency > 0;
+        let amount = if transparent { settings.window_blur.min(100) } else { 0 };
+        crate::theme::set_transparency(transparency);
+        crate::theme::set_blur_color(settings.window_blur_color);
+        if self.transparent != Some(transparent) {
+            window.set_background_appearance(crate::theme::window_background());
+            self.transparent = Some(transparent);
+            self.unavailable = false;
         }
-        let Some(Some(backdrop)) = backdrops.windows.get(&handle) else {
-            return false;
-        };
-        if backdrop.percent.get() == Some(amount) {
-            return true;
+        if !settings.blur_enabled {
+            self.amount = 0;
+            self.layer = None;
+            return;
         }
-        let (radius, weight) = blur_parameters(amount);
-        let result = if amount == 0 {
-            backdrop.visual.SetIsVisible(false)
+        if self.amount == amount || self.unavailable {
+            return;
+        }
+        let Some(handle) = crate::explorer::Explorer::owner_from(window) else { return };
+        if let Err(error) = self.update(HWND(handle as *mut _), amount) {
+            self.layer = None;
+            self.amount = 0;
+            self.unavailable = true;
+            log::debug!("Using clear frame until next material change: {error}");
+        }
+    }
+
+    fn update(&mut self, hwnd: HWND, amount: u8) -> Result<()> {
+        if amount == 0 {
+            if let Some(layer) = &self.layer {
+                layer.visual.SetIsVisible(false)?;
+            }
         } else {
-            // Windows may pre-blur its host backdrop. Fade that layer in over the clear
-            // background so a tiny radius cannot reveal the full effect all at once.
-            backdrop
-                .properties
-                .InsertScalar(&HSTRING::from("Blur.Amount"), radius)
-                .and_then(|()| backdrop.visual.SetOpacity(weight))
-                .and_then(|()| backdrop.visual.SetIsVisible(true))
-        };
-        if let Err(error) = result {
-            let _ = backdrop.visual.SetIsVisible(false);
-            backdrop.percent.set(None);
-            log::debug!("Could not apply adjustable backdrop: {error}");
-            return false;
+            if self.layer.is_none() {
+                self.layer = Some(BACKDROPS.with_borrow_mut(|shared| {
+                    Backdrop::new(shared.compositor()?, hwnd)
+                })?);
+            }
+            let layer = self.layer.as_ref().expect("initialized above");
+            let (radius, weight) = blur_parameters(amount);
+            layer.properties.InsertScalar(&HSTRING::from("Blur.Amount"), radius)?;
+            if self.amount == 0 || weight != blur_parameters(self.amount).1 {
+                layer.visual.SetOpacity(weight)?;
+            }
+            if self.amount == 0 {
+                layer.resize(hwnd)?;
+                layer.visual.SetIsVisible(true)?;
+            }
         }
-        backdrop.percent.set(Some(amount));
-        log::debug!("Adjustable backdrop set to {amount}% (layer opacity {weight:.2})");
-        true
-    })
+        self.amount = amount;
+        Ok(())
+    }
+
+    pub(crate) fn resize(&self, handle: isize) {
+        if self.amount > 0 && let Some(layer) = &self.layer {
+            let _ = layer.resize(HWND(handle as *mut _));
+        }
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn blur_strength_scales_across_the_full_range() {
     assert_eq!(blur_parameters(0), (0., 0.));
-    let (radius, weight) = blur_parameters(1);
-    assert!(radius > 0. && radius <= 0.5);
-    assert!(weight > 0. && weight < 0.02);
-    assert!(blur_parameters(5).1 > weight);
-    assert_eq!(blur_parameters(15).1, 1.);
-    assert_eq!(blur_parameters(30).1, 1.);
-    assert!((blur_parameters(50).0 - 24.).abs() < f32::EPSILON * 16.);
-    assert_eq!(blur_parameters(100).1, 1.);
-}
-
-pub(crate) fn resize(handle: isize) {
-    BACKDROPS.with_borrow(|backdrops| {
-        if let Some(Some(backdrop)) = backdrops.windows.get(&handle) {
-            let _ = backdrop.resize(HWND(handle as *mut _));
-        }
-    });
+    assert!(blur_parameters(1).1 < 0.005);
+    assert!(blur_parameters(15).1 < 0.5);
+    assert_eq!(blur_parameters(35).1, 1.);
+    assert_eq!(blur_parameters(50), (12., 1.));
+    assert_eq!(blur_parameters(100), (48., 1.));
+    assert_eq!(blur_parameters(255), blur_parameters(100));
+    for step in 1..=100 {
+        let (r, w) = blur_parameters(step);
+        let (prev_r, prev_w) = blur_parameters(step - 1);
+        assert!(r > prev_r && r - prev_r < 1.);
+        assert!((prev_w..=1.).contains(&w) && w - prev_w < 0.045);
+    }
 }

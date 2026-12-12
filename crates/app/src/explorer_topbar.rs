@@ -149,9 +149,10 @@ impl Explorer {
         state: SearchBox,
         content: Pixels,
         title: &TitleLayout,
-        tabs_on_top: bool,
+        tab_count: usize,
         window: &Window,
     ) -> Pixels {
+        let tabs_on_top = tab_count > 0;
         let measured_row = title.row.get().size.width;
         let measured_room = title.middle.get().size.width;
         let (room, rest) = if tabs_on_top {
@@ -163,9 +164,15 @@ impl Explorer {
             } else {
                 available
             };
-            // Reserve part of the row for tabs even when a long search query expands.
+            // Leave one compact tab plus the new-tab and workspace controls.
+            // While typing let search borrow space from the scrollable tab strip.
+            let reserve = if tab_count == 1 || state == SearchBox::Typing {
+                theme::scaled_px(174.)
+            } else {
+                theme::scaled_px(300.).min((room - theme::scaled_px(160.)).max(theme::scaled_px(174.)))
+            };
             (
-                (room * 0.58).min((room - theme::scaled_px(300.)).max(theme::h_ctl())),
+                (room * 0.68).min((room - reserve).max(theme::h_ctl())),
                 (row * 0.33).clamp(theme::scaled_px(220.), theme::scaled_px(360.)),
             )
         } else {
@@ -261,14 +268,16 @@ impl Explorer {
     pub(crate) fn render_title_row(
         &mut self,
         title: &TitleLayout,
-        tabs: Option<AnyElement>,
+        tabs: Option<(AnyElement, usize)>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = self.search_box_state(window, cx);
         let content = self.search_content_width(window, cx);
         let tabs_on_top = tabs.is_some();
-        let width = self.search_box_width(state, content, title, tabs_on_top, window);
+        let count = tabs.as_ref().map_or(0, |(_, count)| *count);
+        let width = self.search_box_width(state, content, title, count, window);
+        let tabs = tabs.map(|(row, _)| row);
         let shortcut = self.sync_search_placeholder(state, width, window, cx);
         // Centered on the row, kept between the buttons on either side.
         let row = title.row.get();

@@ -188,13 +188,11 @@ impl Explorer {
             .w(width)
             .min_w(theme::h_ctl())
             .child(filter_box)
-            // While the box has focus, the scope strip shows below (this folder / subfolders / this
-            // PC). It collapses once typing starts so it doesn't cover the list (Tab or the scope
-            // chip reopens it).
+            // Typing collapses the options into a single row of local completions.
             // Not while the box's edit menu is open (right-click on the empty box): the menu is
             // what was asked for.
             .when(
-                focused && self.search_panel_open(cx),
+                focused && !self.panel_dismissed && !self.filter_input.read(cx).menu_open(),
                 |d| d.child(self.render_scope_strip(width, window, cx)),
             )
     }
@@ -295,14 +293,14 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // All layouts remain available in the flyout, even in a narrow single pane.
+        let fold = self.pane.split || (self.bar_width > px(0.) && self.bar_width < theme::scaled_px(680.));
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(theme::s_4())
-            // Split panes are half width: the switcher folds into the view options button (the
-            // flyout has the same choices), leaving room for Copy to/Move to.
-            .when(!self.pane.split, |d| {
+            .gap(if fold { theme::s_2() } else { theme::s_4() })
+            .when(!fold, |d| {
                 d.child(
                 div()
                     .flex()
@@ -346,7 +344,7 @@ impl Explorer {
                     .child(self.render_view_options(true, window, cx)),
             )
             })
-            .when(self.pane.split, |d| {
+            .when(fold, |d| {
                 d.child(self.render_view_options(false, window, cx))
             })
             .when(self.pane.pair_toggles, |d| d.child(self.render_dual_toggles(cx)))
@@ -1693,6 +1691,7 @@ impl Explorer {
                             .text_ellipsis_start()
                             .text_size(theme::fs_12())
                             .text_color(theme::text_muted())
+                            .font_weight(gpui::FontWeight::NORMAL)
                             .child(location),
                     )
                     .child(
@@ -3073,6 +3072,7 @@ fn name_cell(
                     })
                     .min_w_0()
                     .truncate()
+                    .text_size(theme::fs_14())
                     .child(shown_name(entry, show_ext))
                     .when_some(on_press, |d, press| {
                         d.on_mouse_down(MouseButton::Left, press)
@@ -3362,6 +3362,8 @@ pub(super) fn size_cell(entry: &Entry, folder: super::sizes::FolderSize) -> impl
     let (text, subtle) = size_text(entry, folder);
     div()
         .w(crate::prefs::size_width())
+        .text_size(theme::fs_12())
+        .font_weight(gpui::FontWeight::NORMAL)
         .flex_none()
         .flex()
         .justify_end()
@@ -3839,6 +3841,7 @@ pub(super) fn date_cell(
         .flex_none()
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
+        .font_weight(gpui::FontWeight::NORMAL)
         .child(time.map_or_default(|t| {
             if full {
                 shell.format_time(t)

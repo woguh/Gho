@@ -6562,6 +6562,60 @@ fn search_box_scopes_reach_the_whole_computer(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn blur_switch_hides_and_restores_the_frame_controls(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\k", vec![]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\k");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\k"));
+    cx.simulate_resize(gpui::size(gpui::px(1350.), gpui::px(1100.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    for step in 0..=2 {
+        let enabled = step != 1;
+        #[cfg(windows)]
+        assert!(crate::liquid_glass::enabled());
+        assert_eq!(cx.debug_bounds("window-transparency").is_some(), enabled);
+        assert_eq!(cx.debug_bounds("window-blur").is_some(), enabled);
+        if step == 2 {
+            break;
+        }
+        let bounds = cx.debug_bounds("blur-enabled").expect("blur toggle");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn search_panel_completes_names_and_honors_history_privacy(cx: &mut TestAppContext) {
+    use crate::search_history::SearchHistory;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\k", vec![file("memo.txt", 1), file("notes.txt", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\k");
+    wait_until(cx, &view, "load", loaded(r"C:\k"));
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("mem");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("search-suggestion-0").is_some());
+    cx.simulate_keystrokes("shift-tab enter");
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "memo.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(SearchHistory::recent_queries(cx), ["memo.txt"]);
+        SearchHistory::remember_query("Memo.txt", cx);
+        SearchHistory::remember_query("content:private", cx);
+        assert_eq!(SearchHistory::recent_queries(cx), ["Memo.txt"]);
+        let store = crate::settings::SettingsStore::global(cx);
+        store.update(cx, |s, cx| s.update(|s| s.search_history = false, cx));
+        SearchHistory::remember_query("private", cx);
+        store.update(cx, |s, cx| s.update(|s| s.search_history = true, cx));
+        assert!(SearchHistory::recent_queries(cx).is_empty());
+    });
+}
+
 /// The search panel works from the keyboard: Tab from the box onto the scopes, arrows between
 /// rows, Enter opens a filter's menu and picks, Delete removes the filter, Space switches
 /// Contents (the box takes focus to type), letters go on into the box, Esc closes the panel.

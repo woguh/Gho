@@ -361,7 +361,10 @@ impl Render for DraggedTab {
         let row = div()
             .map(tabghost::tab_content_style)
             .relative()
-            .when_some(self.width, |d, width| d.w(width))
+            .when_some(self.width, |d, width| d.w(width)
+                .when(self.pinned || width < theme::scaled_px(148.), |d| {
+                    d.pl(theme::s_8()).pr(theme::s_4()).gap(theme::s_4())
+                }))
             .when_some(strip_offset, |d, (snap, offset)| {
                 d.left(snap).top(offset)
                     .child(tabghost::joined_tab_surface(false))
@@ -531,6 +534,8 @@ pub(crate) struct Workspace {
     bounds_task: Option<gpui::Task<()>>,
     /// Look version this window last rendered ([`theme::look`]).
     look_seen: u32,
+    backdrop: crate::win_blur::WindowBackdrop,
+    _frame_changes: Subscription,
     /// How this window's start is timed; handed to the pane its first frame shows.
     start_clock: StartClock,
 }
@@ -717,7 +722,11 @@ pub(crate) fn chosen_accent(accent: crate::settings::Accent) -> Option<u32> {
 }
 
 /// Applies light/dark mode and accent. Mode priority: GHO_THEME, then settings, then system.
-pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
+pub(crate) fn apply_theme(
+    window: &mut Window,
+    cx: &mut App,
+    backdrop: &mut crate::win_blur::WindowBackdrop,
+) {
     let forced = std::env::var("GHO_THEME")
         .ok()
         .and_then(|v| match v.as_str() {
@@ -726,6 +735,7 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
             _ => None,
         });
     let look = SettingsStore::global(cx).read(cx).settings.clone();
+    // Control lenses are independent of the desktop backdrop.
     crate::liquid_glass::set_enabled(true);
     let accent = chosen_accent(look.accent);
     // Before the accent and tint: they are worked out against the dark palette.
@@ -757,16 +767,7 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
             f32::from(look.background_opacity.clamp(5, 100)) / 100.,
         )
     }));
-    theme::set_transparency(look.window_transparency);
-    let blur = if look.window_transparency == 0 {
-        0
-    } else {
-        look.window_blur.min(100)
-    };
-    window.set_background_appearance(theme::window_background());
-    let adjustable =
-        Explorer::owner_from(window).is_some_and(|handle| crate::win_blur::apply(handle, blur));
-    theme::set_blur_color(look.window_blur_color, if adjustable { blur } else { 0 });
+    backdrop.sync(window, &look);
     let chosen = match SettingsStore::global(cx).read(cx).settings.theme {
         crate::settings::ThemeMode::Light => Some(false),
         crate::settings::ThemeMode::Dark | crate::settings::ThemeMode::Custom => Some(true),
@@ -807,7 +808,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         // Mode priority: GHO_THEME (for screenshots and tests), then settings, then system.
-        apply_theme(window, cx);
+        let mut backdrop = crate::win_blur::WindowBackdrop::default();
+        apply_theme(window, cx, &mut backdrop);
         let appearance =
             cx.observe_window_appearance(window, move |this: &mut Self, window, cx| {
                 this.sync_look(window, cx);
@@ -868,6 +870,14 @@ impl Workspace {
         });
         // Repaint when settings change (pins, favorites, tab behavior, ...).
         let store = SettingsStore::global(cx);
+        let frame_changes = cx.subscribe_in(
+            &store,
+            window,
+            |this: &mut Self, store, _: &crate::settings::FrameChanged, window, cx| {
+                this.backdrop.sync(window, &store.read(cx).settings);
+                cx.notify();
+            },
+        );
         let settings = cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
             this.sync_look(window, cx);
             this.sync_accent_input(window, cx);
@@ -884,7 +894,7 @@ impl Workspace {
         let bounds = cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
             this.remember_bounds(window, cx);
             if let Some(handle) = Explorer::owner_from(window) {
-                crate::win_blur::resize(handle);
+                this.backdrop.resize(handle);
             }
         });
         let mut this = Self {
@@ -947,6 +957,8 @@ impl Workspace {
             _bounds: bounds,
             bounds_task: None,
             look_seen: theme::look(),
+            backdrop,
+            _frame_changes: frame_changes,
             start_clock: StartClock::for_window(started_at),
         };
         let pane = this.make_pane(start_path, bench, started_at, window, cx);
@@ -971,7 +983,7 @@ impl Workspace {
     /// Applies the configured mode and accent, and repaints everything if it differs from what this
     /// window last drew. The look is app-wide, so another window may have applied it first.
     fn sync_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        apply_theme(window, cx);
+        apply_theme(window, cx, &mut self.backdrop);
         let look = theme::look();
         if look != self.look_seen {
             self.look_seen = look;
@@ -2601,7 +2613,7 @@ impl Workspace {
         let title = self.title_layout.clone();
         let tabs = self.render_tab_strip(window, cx);
         let title_row = view.update(cx, |e, cx| {
-            e.render_title_row(&title, Some(tabs), window, cx)
+            e.render_title_row(&title, Some((tabs, self.tabs.len())), window, cx)
         });
         div()
             .flex()
@@ -2905,7 +2917,6 @@ impl Render for Workspace {
         // Left column: title row (window drag area) and sidebar, or the column of icons it
         // collapses to.
         let left = div()
-            .when(!theme::is_dark(), |d| d.bg(theme::sidebar_legibility()))
             .id("sidebar-column")
             .debug_selector(|| "sidebar-column".to_owned())
             .w(theme::sidebar_width())
@@ -3340,8 +3351,14 @@ impl Workspace {
             window.request_animation_frame();
             Some((change, crate::motion::ease_in_out(t)))
         });
-        let pinned_width = theme::scaled_px(132.);
-        let tab_width = theme::scaled_px(184.);
+        // Use the viewport for preferred sizes. Using the last tab's own width here
+        // would cause a feedback loop when the strip grows or shrinks.
+        let room = (window.viewport_size().width - theme::sidebar_width()).max(px(0.));
+        let tab_width = (room * 0.19).clamp(theme::scaled_px(132.), theme::scaled_px(196.));
+        let pinned_width = (tab_width * 0.78).max(theme::scaled_px(104.));
+        let compact = tab_width < theme::scaled_px(156.)
+            || (self.sidebar_ui.strip_scroll.bounds().size.width > px(0.)
+                && self.sidebar_ui.strip_scroll.bounds().size.width < theme::scaled_px(148.) * self.tabs.len() as f32);
         let gap = theme::s_4();
         let mut preferred_width = gap * self.tabs.len().saturating_sub(1) as f32;
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
@@ -3349,7 +3366,7 @@ impl Workspace {
                 // Pinned tabs are narrow and don't shrink, like a browser's.
                 let tab = &self.tabs[ix];
                 let pinned = tab.pinned;
-                let mut minimum = theme::scaled_px(96.);
+                let mut minimum = theme::scaled_px(if tab.is_split() { 132. } else { 96. });
                 let mut width = if pinned { pinned_width } else { tab_width };
                 let mut slot = div();
                 if let Some((change, t)) = change {
@@ -3376,7 +3393,7 @@ impl Workspace {
                 slot.w(width)
                     .when(pinned, |d| d.flex_none())
                     .when(!pinned, |d| d.min_w(minimum).flex_shrink(1.))
-                    .child(self.render_tab(ix, cx))
+                    .child(self.render_tab(ix, compact || pinned, cx))
                     .into_any_element()
             })
             .collect();
