@@ -43,6 +43,47 @@ fn photo_strip_is_bounded_clickable_and_closes(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("photo-strip").is_none());
 }
 
+#[gpui::test]
+fn photo_zoom_shares_one_decode_and_resets_on_navigation(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\photos", vec![file("a.png", 100), file("b.png", 100)]);
+    fs.set_content(PathBuf::from(r"C:\photos\a.png"), png_bytes(2048, 80));
+    fs.set_content(PathBuf::from(r"C:\photos\b.png"), png_bytes(120, 80));
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\photos");
+    wait_until(cx, &view, "load", loaded(r"C:\photos"));
+    cx.simulate_resize(gpui::size(px(980.), px(700.)));
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    cx.simulate_keystrokes("space");
+    wait_until(cx, &view, "preview", previewed);
+    let state = |cx: &mut VisualTestContext| view.update(cx, |v, _| v.zoom.photo_state());
+    let (level, generation) = state(cx);
+    assert!(level.is_none());
+    let stage = cx.debug_bounds("ql-image").unwrap();
+    let controls = cx.debug_bounds("ql-zoom").unwrap();
+    assert!(controls.origin.y >= stage.origin.y + stage.size.height);
+    click_drawn(cx, "ql-zoom");
+    assert_eq!(state(cx), (Some(1.), generation + 1));
+    for _ in 0..4 {
+        wheel(cx, 3., Modifiers::none());
+    }
+    let (level, reads) = state(cx);
+    assert!(level.unwrap() > 2.);
+    assert_eq!(reads, generation + 1);
+    click_drawn(cx, "ql-zoom-out");
+    assert!(state(cx).0 < level);
+    cx.simulate_keystrokes("ctrl-0");
+    assert!(state(cx).0.is_none());
+    click_drawn(cx, "ql-zoom-in");
+    assert!(state(cx).0.is_some());
+    click_drawn(cx, "photo-thumb-1");
+    wait_until(cx, &view, "second photo", previewed);
+    assert!(state(cx).0.is_none());
+    click_drawn(cx, "ql-image");
+    assert_eq!(state(cx).0, Some(2.));
+    click_drawn(cx, "ql-zoom");
+    assert!(state(cx).0.is_none());
+}
+
 fn previewed(v: &Explorer) -> bool {
     v.preview
         .as_ref()

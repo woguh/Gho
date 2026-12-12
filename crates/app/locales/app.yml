@@ -2243,8 +2243,6 @@ preview.next_item:
   en: Next item
 preview.zoom_fit:
   en: Fit
-preview.zoom_tip:
-  en: Switch between fit and actual size (the wheel zooms too)
 preview.doc_zoom_tip:
   en: Back to 100% (Ctrl+wheel or Ctrl+= and Ctrl+- zoom)
 preview.pages_n_one:

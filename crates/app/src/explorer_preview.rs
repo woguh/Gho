@@ -33,7 +33,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arke_core::archive::{ArchiveListing, archive_kind};
 use arke_core::filetype::{FileKind, file_kind};
@@ -890,6 +890,14 @@ impl Explorer {
             );
             return;
         }
+        // Opening a local photo is deliberate. Keep a debounce when scrubbing a list.
+        let delay = if self.quick_look && file_kind(&entry) == FileKind::Image
+            && !arke_core::remote::is_remote(&path)
+        {
+            if self.preview.is_none() { Duration::ZERO } else { PREVIEW_DELAY / 2 }
+        } else {
+            PREVIEW_DELAY
+        };
         self.set_preview(
             Some(Preview {
                 path: path.clone(),
@@ -918,8 +926,8 @@ impl Explorer {
         let tx = self.events_tx.clone();
         let svg = cx.svg_renderer();
         self.preview_task = Some(cx.spawn(async move |this, cx| {
-            if !PREVIEW_DELAY.is_zero() {
-                cx.background_executor().timer(PREVIEW_DELAY).await;
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
             }
             let still = this
                 .read_with(cx, |this, _| this.preview_gen == generation)
@@ -2902,7 +2910,7 @@ impl Explorer {
                     .children(self.quick_look_arrow(true, cx)),
             )
             .children(strip)
-            .child(self.quick_look_footer(preview, size.width));
+            .child(self.quick_look_footer(preview, size.width, window.scale_factor(), cx));
         if let Some(id) = leaving {
             // Dismissed: veil and card fade out together. The veil lets clicks through to the list
             // at once; only the card is covered.
@@ -2982,19 +2990,22 @@ impl Explorer {
                 .absolute()
                 .top(gpui::relative(0.5))
                 .mt(-theme::h_ctl() / 2.)
-                .when(forward, |d| d.right(theme::s_8()))
-                .when(!forward, |d| d.left(theme::s_8()))
+                .when(forward, |d| d.right(theme::s_12()))
+                .when(!forward, |d| d.left(theme::s_12()))
                 .size(theme::h_ctl())
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(theme::R_FULL)
+                .occlude()
                 .bg(theme::preview_arrow_fill())
                 .border_1()
                 .border_color(theme::preview_arrow_edge())
                 .shadow(theme::elev_float())
                 .cursor_pointer()
                 .hover(|d| d.bg(theme::media_white()))
+                .active(|d| d.bg(theme::preview_arrow_fill()))
+                .children(crate::liquid_glass::soft_hover(theme::R_FULL))
                 .a11y_button(label.clone())
                 .tooltip(super::tooltip(label.into_owned()))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3180,48 +3191,82 @@ impl Explorer {
         )
     }
 
-    /// Image zoom chip: "Fit · 38%" or the zoom level; a click switches between fit and actual
-    /// size, like a click on the image.
-    fn zoom_chip(&self, width: u32, height: u32, scale: f32, cx: &mut Context<Self>) -> AnyElement {
-        let actual = actual_size(width, height, scale);
-        let label = if self.zoom.on {
-            format!("{:.0}%", self.zoom.scale * 100.)
-        } else {
-            let shown = shown_rect(
-                Bounds::new(Point::default(), self.look_area()),
-                width,
-                height,
-                scale,
-            );
-            let percent = shown.size.width / actual.width * 100.;
-            if percent >= 99.5 {
-                "100%".to_owned()
+    /// Keep photo controls off the image. The center control alternates between fit and 1:1.
+    fn photo_controls(&self, width: u32, height: u32, scale: f32, cx: &mut Context<Self>) -> AnyElement {
+        let fit = self.photo_fit(width, height, scale);
+        let min = fit.size.width / actual_size(width, height, scale).width;
+        let level = if self.zoom.on { self.zoom.scale.max(min) } else { min };
+        let step = |up: bool, cx: &mut Context<Self>| {
+            let (id, label, symbol, enabled) = if up {
+                ("ql-zoom-in", "Zoom in (Ctrl++)", "+", level < ZOOM_MAX)
             } else {
-                format!("{} · {percent:.0}%", t!("preview.zoom_fit"))
-            }
+                ("ql-zoom-out", "Zoom out (Ctrl+-)", "−", level > min)
+            };
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .a11y_button(label)
+                .a11y_disabled(!enabled)
+                .size(theme::h_ctl_sm())
+                .rounded(theme::R_FULL)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(theme::fs_14())
+                .tooltip(super::tooltip(label))
+                .when(!enabled, |d| d.opacity(0.4))
+                .when(enabled, |d| d.cursor_pointer()
+                    .hover(|s| s.bg(theme::wash_strong()))
+                    .active(|s| s.bg(theme::selection()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let center = this.zoom.view.get().center();
+                        this.wheel_zoom(center, if up { 1. } else { -1. }, window.scale_factor(), cx);
+                        cx.stop_propagation();
+                    })))
+                .child(symbol)
         };
-        let tip = SharedString::from(t!("preview.zoom_tip").into_owned());
-        floating(
-            div().id("ql-zoom-pill").child(
-                div()
-                    .id("ql-zoom")
-                    .a11y_button(tip.clone())
-                    .h(theme::h_ctl())
-                    .px(theme::s_12())
-                    .flex()
-                    .items_center()
-                    .rounded(theme::R_FULL)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
-                    .tooltip(super::tooltip(tip))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        let view = this.zoom.view.get();
-                        this.toggle_zoom(view.center(), window.scale_factor(), cx);
-                    }))
-                    .child(label),
-            ),
-            true,
-        )
+        let tip = if self.zoom.on {
+            "Fit to window (Ctrl+0)"
+        } else if min >= 1. {
+            "Zoom to 200%"
+        } else {
+            "Actual size (100%)"
+        };
+        let label = if !self.zoom.on && min < 0.995 {
+            format!("{}  {:.0}%", t!("preview.zoom_fit"), level * 100.)
+        } else {
+            format!("{:.0}%", level * 100.)
+        };
+        div()
+            .id("ql-zoom-pill")
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded(theme::R_FULL)
+            .p(theme::s_2())
+            .bg(theme::wash())
+            .text_color(theme::text())
+            .child(step(false, cx))
+            .child(div()
+                .id("ql-zoom")
+                .debug_selector(|| "ql-zoom".into())
+                .a11y_button(format!("{label}, {tip}"))
+                .tooltip(super::tooltip(tip))
+                .w(theme::scaled_px(68.))
+                .h(theme::h_ctl_sm())
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::R_FULL)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::wash_strong()))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_zoom(this.zoom.view.get().center(), window.scale_factor(), cx);
+                    cx.stop_propagation();
+                }))
+                .child(label))
+            .child(step(true, cx))
+            .into_any_element()
     }
 
     /// Quick Look title bar: kind icon, name over a details line (type, size, modified...), then
@@ -3356,7 +3401,14 @@ impl Explorer {
     }
 
     /// Keep file metadata centered, even when the optional hints or item counter change width.
-    fn quick_look_footer(&self, preview: &Preview, width: Pixels) -> impl IntoElement {
+    fn quick_look_footer(&self, preview: &Preview, width: Pixels, scale: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let controls = match &preview.body {
+            PreviewBody::Image { width: w, height: h, .. } if file_kind(&preview.entry) == FileKind::Image =>
+                Some(self.photo_controls(*w, *h, scale, cx)),
+            _ => None,
+        };
+        let photo = controls.is_some();
+        let compact = photo && width < theme::scaled_px(540.);
         let entry = &preview.entry;
         let details = if entry.is_dir_like() {
             None
@@ -3402,13 +3454,15 @@ impl Explorer {
                     .items_center()
                     .gap(theme::s_8())
                     .overflow_hidden()
-                    .when(width >= look_hints_min_w() + theme::scaled_px(120.), |d| {
+                    .when(compact, |d| d.flex_none())
+                    .children(controls)
+                    .when(!photo && width >= look_hints_min_w() + theme::scaled_px(120.), |d| {
                         d.child(hint(&["↑", "↓"], t!("preview.ql_key_move").into_owned()))
                             .when(pages, |d| {
                                 d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
                             })
                     })
-                    .when(width >= theme::scaled_px(640.), |d| {
+                    .when(!photo && width >= theme::scaled_px(640.), |d| {
                         d.child(
                             if self.audio_look.is_some()
                                 || crate::video_preview::supports(&preview.path, &preview.entry)
@@ -3426,6 +3480,7 @@ impl Explorer {
                     .id("ql-file-details")
                     .debug_selector(|| "ql-file-details".into())
                     .max_w(width / 2.)
+                    .when(compact, |d| d.flex_1().min_w_0().text_right())
                     .truncate()
                     .text_color(theme::text_muted())
                     .child(details)
@@ -3435,6 +3490,7 @@ impl Explorer {
                     .flex_1()
                     .min_w_0()
                     .flex()
+                    .when(compact, |d| d.hidden())
                     .justify_end()
                     .overflow_hidden()
                     .child(
@@ -3765,6 +3821,9 @@ fn pdf_pad_bottom() -> gpui::Pixels {
 /// documents, listings, PDF pages) zooms in steps with Ctrl+wheel, kept from item to item until
 /// Quick Look closes.
 pub(crate) struct Zoom {
+    // Wheel ticks accumulate against the target. Paint samples the motion independently.
+    motion: Cell<Option<ZoomMotion>>,
+    pending_full: bool,
     strip_height: Cell<Pixels>,
     /// Step in [`DOC_ZOOMS`] for everything but images
     doc: usize,
@@ -3789,6 +3848,8 @@ pub(crate) struct Zoom {
 impl Default for Zoom {
     fn default() -> Self {
         Self {
+            motion: Cell::new(None),
+            pending_full: false,
             strip_height: Cell::new(px(0.)),
             doc: DOC_ZOOM_NORMAL,
             wheel: 0.,
@@ -3800,6 +3861,58 @@ impl Default for Zoom {
             press: None,
             view: Rc::default(),
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ZoomMotion {
+    from: Bounds<Pixels>,
+    start: Instant,
+    duration: Duration,
+}
+
+impl ZoomMotion {
+    fn sample(self, target: Bounds<Pixels>, now: Instant) -> Bounds<Pixels> {
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed >= self.duration {
+            return target;
+        }
+        // Interpolate origin and size together so the point beneath the pointer stays fixed.
+        let t = crate::motion::ease_out(elapsed.as_secs_f32() / self.duration.as_secs_f32());
+        let lerp = |a: Pixels, b: Pixels| a + (b - a) * t;
+        Bounds::new(
+            point(lerp(self.from.origin.x, target.origin.x), lerp(self.from.origin.y, target.origin.y)),
+            gpui::size(
+                lerp(self.from.size.width, target.size.width),
+                lerp(self.from.size.height, target.size.height),
+            ),
+        )
+    }
+}
+
+impl Zoom {
+    #[cfg(test)]
+    pub(crate) fn photo_state(&self) -> (Option<f32>, u64) {
+        (self.on.then_some(self.scale), self.generation)
+    }
+
+    fn target(&self, fit: Bounds<Pixels>, actual: gpui::Size<Pixels>, area: gpui::Size<Pixels>) -> Bounds<Pixels> {
+        if !self.on {
+            return fit;
+        }
+        let ratio = self.scale.max(fit.size.width / actual.width);
+        let size = gpui::size(actual.width * ratio, actual.height * ratio);
+        Bounds::new(clamp_pan(self.pan, size, area), size)
+    }
+
+    fn sample(&self, target: Bounds<Pixels>, now: Instant) -> Bounds<Pixels> {
+        if let Some(motion) = self.motion.get() {
+            if crate::motion::enabled() && now.saturating_duration_since(motion.start) < motion.duration {
+                return motion.sample(target, now);
+            }
+            self.motion.set(None);
+        }
+        target
     }
 }
 
@@ -3861,6 +3974,13 @@ fn hugged_frame_h(
 }
 /// Long side of the high-res image for "actual size" (4096² × 4 ≈ 64 MB)
 const ZOOM_SIDE: u32 = 4096;
+#[derive(Clone, Copy)]
+enum PhotoZoom {
+    Fit,
+    Actual,
+    Step(f32),
+}
+
 /// Zoom change per wheel notch
 const ZOOM_STEP: f32 = 1.2;
 /// Largest zoom (relative to actual size)
@@ -3934,6 +4054,8 @@ impl Explorer {
             crate::media::drop_image_later(image, cx);
         }
         self.zoom.on = false;
+        self.zoom.motion.set(None);
+        self.zoom.pending_full = false;
         self.zoom.press = None;
         self.zoom.generation += 1;
     }
@@ -3944,6 +4066,9 @@ impl Explorer {
         image: Option<Arc<RenderImage>>,
         cx: &mut Context<Self>,
     ) {
+        if generation == self.zoom.generation {
+            self.zoom.pending_full = false;
+        }
         match image {
             Some(image) if generation == self.zoom.generation && self.zoom.on => {
                 if let Some(old) = self.zoom.full.replace(image) {
@@ -3956,94 +4081,70 @@ impl Explorer {
         }
     }
 
-    /// Click toggles fit and actual size. When zooming in, the clicked point stays centered.
     fn toggle_zoom(&mut self, at: Point<Pixels>, scale: f32, cx: &mut Context<Self>) {
-        let Some(Preview {
-            path,
-            body: PreviewBody::Image { width, height, .. },
-            ..
-        }) = &self.preview
-        else {
-            return;
-        };
-        let (width, height, path) = (*width, *height, path.clone());
-        if self.zoom.on {
-            self.zoom.on = false;
-            cx.notify();
-            return;
-        }
-        let view = self.zoom.view.get();
-        let fit = shown_rect(view, width, height, scale);
-        let fx = ((at.x - fit.origin.x) / fit.size.width).clamp(0., 1.);
-        let fy = ((at.y - fit.origin.y) / fit.size.height).clamp(0., 1.);
-        let content = actual_size(width, height, scale);
-        let pan = point(
-            view.size.width / 2. - content.width * fx,
-            view.size.height / 2. - content.height * fy,
-        );
-        self.zoom.pan = clamp_pan(pan, content, view.size);
-        self.zoom.on = true;
-        self.zoom.scale = 1.;
-        self.load_full_image(path, width, height);
-        cx.notify();
+        let action = if self.zoom.on { PhotoZoom::Fit } else { PhotoZoom::Actual };
+        self.change_photo_zoom(at, action, scale, cx);
     }
 
-    /// Wheel over the image: zoom in or out by `notches` (positive = in), keeping the image point
-    /// under the pointer `at` in place. Zooming out past fit-to-window goes back to fit.
     fn wheel_zoom(&mut self, at: Point<Pixels>, notches: f32, scale: f32, cx: &mut Context<Self>) {
-        let Some(Preview {
-            path,
-            body: PreviewBody::Image { width, height, .. },
-            ..
-        }) = &self.preview
-        else {
-            return;
-        };
-        let (width, height, path) = (*width, *height, path.clone());
+        if notches.is_finite() && notches != 0. {
+            self.change_photo_zoom(at, PhotoZoom::Step(notches), scale, cx);
+        }
+    }
+
+    fn change_photo_zoom(&mut self, at: Point<Pixels>, action: PhotoZoom, scale: f32, cx: &mut Context<Self>) {
+        let Some(PreviewBody::Image { width, height, .. }) = self.preview.as_ref().map(|p| &p.body)
+        else { return };
+        let (width, height) = (*width, *height);
         let view = self.zoom.view.get();
-        if view.size.width <= px(0.) || notches == 0. {
+        if view.size.width <= px(0.) || view.size.height <= px(0.) || width == 0 || height == 0 {
             return;
         }
         let actual = actual_size(width, height, scale);
-        // Everything below is relative to the image area's top-left.
-        let fit = shown_rect(
-            Bounds::new(Point::default(), view.size),
-            width,
-            height,
-            scale,
-        );
-        let fit_scale = fit.size.width / actual.width;
-        let (current, pan) = if self.zoom.on {
-            (self.zoom.scale, self.zoom.pan)
-        } else {
-            (fit_scale, fit.origin)
+        let fit = shown_rect(Bounds::new(Point::default(), view.size), width, height, scale);
+        let min = fit.size.width / actual.width;
+        let target = self.zoom.target(fit, actual, view.size);
+        let current = target.size.width / actual.width;
+        let (next, duration) = match action {
+            PhotoZoom::Step(n) => ((current * ZOOM_STEP.powf(n)).clamp(min, ZOOM_MAX), crate::motion::FAST),
+            // When fit is already 1:1, make a click useful on small images too.
+            PhotoZoom::Actual => (if min >= 1. { 2. } else { 1. }, crate::motion::BASE),
+            PhotoZoom::Fit => (min, crate::motion::BASE),
         };
-        let next = (current * ZOOM_STEP.powf(notches)).min(ZOOM_MAX);
-        if next <= fit_scale {
-            self.zoom.on = false;
-            cx.notify();
+        if (next - current).abs() < f32::EPSILON && self.zoom.on == (next > min) {
             return;
         }
+        let now = Instant::now();
+        let shown = self.zoom.sample(target, now);
         let pointer = at - view.origin;
-        let shown = gpui::size(actual.width * current, actual.height * current);
-        let fx = (pointer.x - pan.x) / shown.width;
-        let fy = (pointer.y - pan.y) / shown.height;
-        let content = gpui::size(actual.width * next, actual.height * next);
+        let anchor = if matches!(action, PhotoZoom::Actual) {
+            point(view.size.width / 2., view.size.height / 2.)
+        } else {
+            pointer
+        };
+        let size = gpui::size(actual.width * next, actual.height * next);
         let pan = point(
-            pointer.x - content.width * fx,
-            pointer.y - content.height * fy,
+            anchor.x - size.width * ((pointer.x - shown.origin.x) / shown.size.width).clamp(0., 1.),
+            anchor.y - size.height * ((pointer.y - shown.origin.y) / shown.size.height).clamp(0., 1.),
         );
-        self.zoom.pan = clamp_pan(pan, content, view.size);
+        self.zoom.pan = clamp_pan(pan, size, view.size);
+        self.zoom.on = next > min;
         self.zoom.scale = next;
-        self.zoom.on = true;
-        self.load_full_image(path, width, height);
+        self.zoom.motion.set(crate::motion::enabled().then_some(ZoomMotion {
+            from: shown, start: now, duration,
+        }));
+        if self.zoom.on && width.max(height) as f32 * next > IMAGE_SIDE as f32 {
+            self.load_full_image(width, height);
+        }
         cx.notify();
     }
 
     /// The preview image is at most `IMAGE_SIDE` on the long side; when zoomed, load a sharp one
     /// in the background if the original is larger.
-    fn load_full_image(&mut self, path: PathBuf, width: u32, height: u32) {
-        if self.zoom.full.is_none() && width.max(height) > IMAGE_SIDE {
+    fn load_full_image(&mut self, width: u32, height: u32) {
+        if !self.zoom.pending_full && self.zoom.full.is_none() && width.max(height) > IMAGE_SIDE {
+            let Some(path) = self.preview.as_ref().map(|p| p.path.clone()) else { return };
+            self.zoom.pending_full = true;
             self.zoom.generation += 1;
             let generation = self.zoom.generation;
             let fs = Arc::clone(&self.services.fs);
@@ -4059,22 +4160,16 @@ impl Explorer {
         }
     }
 
-    /// Displayed image size while zoomed.
-    fn zoomed_size(&self, width: u32, height: u32, scale: f32) -> gpui::Size<Pixels> {
-        let actual = actual_size(width, height, scale);
-        gpui::size(
-            actual.width * self.zoom.scale,
-            actual.height * self.zoom.scale,
-        )
-    }
-
     fn pan_zoom(&mut self, delta: Point<Pixels>, scale: f32, cx: &mut Context<Self>) {
         let Some(PreviewBody::Image { width, height, .. }) = self.preview.as_ref().map(|p| &p.body)
-        else {
-            return;
-        };
-        let content = self.zoomed_size(*width, *height, scale);
-        self.zoom.pan = clamp_pan(self.zoom.pan + delta, content, self.zoom.view.get().size);
+        else { return };
+        let area = self.zoom.view.get().size;
+        let actual = actual_size(*width, *height, scale);
+        let fit = shown_rect(Bounds::new(Point::default(), area), *width, *height, scale);
+        let shown = self.zoom.sample(self.zoom.target(fit, actual, area), Instant::now());
+        self.zoom.motion.set(None);
+        self.zoom.scale = shown.size.width / actual.width;
+        self.zoom.pan = clamp_pan(shown.origin + delta, shown.size, area);
         cx.notify();
     }
 
@@ -4082,6 +4177,16 @@ impl Explorer {
     /// window rather than measured, so the first frame and the PDF render size already match.
     fn look_area(&self) -> gpui::Size<Pixels> {
         look_stage(self.screen.0)
+    }
+
+    fn photo_area(&self) -> gpui::Size<Pixels> {
+        let mut stage = self.look_area();
+        stage.height = (stage.height - self.zoom.strip_height.get()).max(px(1.));
+        stage
+    }
+
+    fn photo_fit(&self, width: u32, height: u32, scale: f32) -> Bounds<Pixels> {
+        shown_rect(Bounds::new(Point::default(), self.photo_area()), width, height, scale)
     }
 
     fn look_pdf_list_frame(&self) -> gpui::Size<Pixels> {
@@ -4182,10 +4287,9 @@ impl Explorer {
                 self.wheel_zoom(center, steps as f32, window.scale_factor(), cx);
             }
             Some(steps) => self.step_doc_zoom(steps, cx),
-            None if image => {
-                self.zoom.on = false;
-                cx.notify();
-            }
+            None if image => self.change_photo_zoom(
+                self.zoom.view.get().center(), PhotoZoom::Fit, window.scale_factor(), cx,
+            ),
             None => self.reset_doc_zoom(cx),
         }
     }
@@ -4424,6 +4528,7 @@ impl Explorer {
             // Pictures, video frames, PDFs and slides wait on the stage with the same pulsing
             // frame as the side pane: bars would flash where the picture lands.
             PreviewBody::Loading(since) if media_loading(&preview.entry) => {
+                // Keep small thumbnails in the filmstrip. Only show the decoded photo on stage.
                 return div()
                     .size_full()
                     .p(theme::s_8())
@@ -4469,33 +4574,29 @@ impl Explorer {
         let capture = canvas(move |bounds, _, _| view.set(bounds), |_, (), _, _| {})
             .absolute()
             .size_full();
-        let picture = if self.zoom.on {
-            let content = self.zoomed_size(width, height, window.scale_factor());
-            let source = self.zoom.full.clone().unwrap_or_else(|| Arc::clone(image));
-            img(source)
-                .absolute()
-                .left(self.zoom.pan.x)
-                .top(self.zoom.pan.y)
-                .w(content.width)
-                .h(content.height)
-                .into_any_element()
+        let scale = window.scale_factor();
+        let fit = self.photo_fit(width, height, scale);
+        let area = self.photo_area();
+        let target = self.zoom.target(fit, actual_size(width, height, scale), area);
+        let rect = self.zoom.sample(target, Instant::now());
+        let moving = self.zoom.motion.get().is_some();
+        if moving {
+            window.request_animation_frame();
+        }
+        let source = if self.zoom.on || moving {
+            self.zoom.full.as_ref().unwrap_or(image)
         } else {
-            // Compute the fit rect ourselves; GPUI's img sizes by the image ratio and crops
-            // portrait photos.
-            let mut stage = self.look_area();
-            stage.height = (stage.height - self.zoom.strip_height.get()).max(px(1.));
-            let area = Bounds::new(Point::default(), stage);
-            let fit = shown_rect(area, width, height, window.scale_factor());
-            img(Arc::clone(image))
-                .absolute()
-                .left(fit.origin.x)
-                .top(fit.origin.y)
-                .w(fit.size.width)
-                .h(fit.size.height)
-                .into_any_element()
+            image
         };
+        let picture = img(Arc::clone(source))
+            .absolute()
+            .left(rect.origin.x)
+            .top(rect.origin.y)
+            .w(rect.size.width)
+            .h(rect.size.height);
         let stage = div()
             .id("ql-image")
+            .debug_selector(|| "ql-image".into())
             .relative()
             .size_full()
             .overflow_hidden()
@@ -4545,12 +4646,7 @@ impl Explorer {
                 this.wheel_zoom(e.position, notches, window.scale_factor(), cx);
                 cx.stop_propagation();
             }));
-        div()
-            .relative()
-            .size_full()
-            .child(stage)
-            .child(self.zoom_chip(width, height, window.scale_factor(), cx))
-            .into_any_element()
+        stage.into_any_element()
     }
 
     /// Modified-date range of the selection (a single value if all share the same minute).
@@ -4763,6 +4859,22 @@ mod pdf_tests {
 #[cfg(test)]
 mod zoom_tests {
     use super::*;
+
+    #[test]
+    fn photo_zoom_keeps_the_pointer_fixed_and_lands_exactly() {
+        let start = Instant::now();
+        let from = Bounds::new(point(px(0.), px(0.)), gpui::size(px(400.), px(300.)));
+        let end = Bounds::new(point(px(-200.), px(-300.)), gpui::size(px(1200.), px(900.)));
+        let motion = ZoomMotion { from, start, duration: crate::motion::FAST };
+        assert_eq!(motion.sample(end, start), from);
+        for tick in 1..10 {
+            let frame = motion.sample(end, start + motion.duration * tick / 10);
+            assert!(frame.size.width > from.size.width && frame.size.width < end.size.width);
+            assert!((frame.origin.x + frame.size.width * 0.25 - px(100.)).abs() < px(0.001));
+            assert!((frame.origin.y + frame.size.height * 0.5 - px(150.)).abs() < px(0.001));
+        }
+        assert_eq!(motion.sample(end, start + motion.duration), end);
+    }
 
     #[test]
     fn fit_and_clamp() {

@@ -45,6 +45,7 @@ fn narrow_preview_pane_shows_every_detail_in_full(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\p");
     wait_until(cx, &view, "load", loaded(r"C:\p"));
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+    let previous_width = crate::prefs::preview_width();
     crate::prefs::set_preview_width(Some(px(220.)));
     view.update(cx, |v, cx| {
         v.preview_pane = true;
@@ -91,6 +92,7 @@ fn narrow_preview_pane_shows_every_detail_in_full(cx: &mut TestAppContext) {
         "the type wraps: {kind:?} / {size:?}"
     );
     assert!(kind.right() <= name.right() + px(1.), "inside the pane");
+    crate::prefs::set_preview_width(previous_width);
 }
 
 /// A short window: the preview gives up height so the name and every detail below it stay inside
@@ -113,6 +115,7 @@ fn a_short_window_keeps_the_details_on_screen(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(dir));
     let height = px(560.);
     cx.simulate_resize(gpui::size(px(1400.), height));
+    let previous_width = crate::prefs::preview_width();
     crate::prefs::set_preview_width(Some(px(360.)));
     view.update(cx, |v, cx| {
         v.preview_pane = true;
@@ -140,6 +143,7 @@ fn a_short_window_keeps_the_details_on_screen(cx: &mut TestAppContext) {
         tall.top() > name.top(),
         "the preview grew: {tall:?} / {name:?}"
     );
+    crate::prefs::set_preview_width(previous_width);
 }
 
 /// With room for a wide pane, the name and the actions share one line again.
@@ -184,10 +188,8 @@ fn a_search_hit_reads_its_creation_time(cx: &mut TestAppContext) {
         r"C:\proj",
     );
     wait_until(cx, &view, "load", loaded(r"C:\proj"));
-    view.update(cx, |v, cx| {
-        v.preview_pane = true;
-        cx.notify();
-    });
+    // The first hit is selected automatically. Open the pane only after the
+    // fake stat data is ready, or the background read can win the race.
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("report");
     wait_until(cx, &view, "search results", |v| final_hits(v).len() == 1);
@@ -197,6 +199,10 @@ fn a_search_hit_reads_its_creation_time(cx: &mut TestAppContext) {
         Path::new(r"C:\proj\docs"),
         file("report.txt", 5).with_created(Some(at)),
     );
+    view.update(cx, |v, cx| {
+        v.preview_pane = true;
+        cx.notify();
+    });
     cx.simulate_keystrokes("down");
     wait_until(cx, &view, "creation time read", |v| {
         v.preview
