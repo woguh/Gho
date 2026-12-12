@@ -208,6 +208,13 @@ struct Tab {
     compare: Option<saved::CompareState>,
 }
 
+#[derive(Clone, Copy)]
+enum StripChange {
+    Opening(u64),
+    Closing(usize, gpui::Pixels),
+    Resizing(u64, gpui::Pixels),
+}
+
 impl Tab {
     fn view(&self) -> &Entity<Explorer> {
         &self.panes[self.active_pane].view
@@ -1294,7 +1301,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Pane {
         let services = self.services.clone();
-        let view = cx.new(|cx| Explorer::new(services, path, bench, started_at, window, cx));
+        // The new pane's shell query is asynchronous. Seed it before Home or the
+        // sidebar can render a frame with generic icons for known folders.
+        let places = self.tabs.get(self.active)
+            .map(|tab| tab.view().read(cx).places.clone())
+            .unwrap_or_default();
+        let view = cx.new(|cx| {
+            let mut explorer = Explorer::new(services, path, bench, started_at, window, cx);
+            explorer.places = places;
+            explorer
+        });
         let events = cx.subscribe_in(&view, window, Self::on_explorer_event);
         // Tab titles and the sidebar follow the current folder.
         let observe = cx.observe(&view, |_, _, cx| cx.notify());
@@ -1593,6 +1609,7 @@ impl Workspace {
         let pane = self.make_pane(path, None, Instant::now(), window, cx);
         let at = at.clamp(self.pinned_count(), self.tabs.len());
         self.tabs.insert(at, Tab::new(pane));
+        self.animate_strip(StripChange::Opening(self.tabs[at].id));
         if activate {
             self.activate(at, window, cx);
         } else {
@@ -1655,6 +1672,9 @@ impl Workspace {
             return;
         }
         self.remember_closed(ix, cx);
+        if let Some(slot) = self.tab_slot_bounds(ix) {
+            self.animate_strip(StripChange::Closing(ix, slot.size.width));
+        }
         // Dropping the tab stops its directory service, watchers and searches.
         self.tabs.remove(ix);
         if self.active > ix || self.active >= self.tabs.len() {
@@ -1805,6 +1825,9 @@ impl Workspace {
         } else {
             pinned
         };
+        if let Some(slot) = self.tab_slot_bounds(ix) {
+            self.animate_strip(StripChange::Resizing(self.tabs[ix].id, slot.size.width));
+        }
         self.move_tab(ix, to, cx);
         self.sync_locks(cx);
         cx.notify();
@@ -2817,6 +2840,7 @@ impl Render for Workspace {
         self.sync_dropdown_popup(window, cx);
         self.after_drag(cx);
         self.tab_drag.frame();
+        self.sidebar_ui.highlight.begin_frame();
         self.tab_layout.borrow_mut().clear();
         self.pin_shown = pindrop::current(window, cx);
         self.pin_mark = pindrop::current_mark(window, cx);
@@ -3249,7 +3273,23 @@ impl Workspace {
             .child(div().pr(theme::s_8()).child(Self::sidebar_toggle(cx)))
     }
 
+    fn animate_strip(&self, change: StripChange) {
+        self.sidebar_ui.strip_change.set(
+            (crate::motion::enabled() && self.dragging_tab.is_none()).then(|| (change, Instant::now()))
+        );
+    }
+
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let change = self.sidebar_ui.strip_change.get().and_then(|(change, start)| {
+            let t = start.elapsed().as_secs_f32() / crate::motion::BASE.as_secs_f32();
+            if t >= 1. || self.dragging_tab.is_some() || !crate::motion::enabled() {
+                self.sidebar_ui.strip_change.set(None);
+                self.sidebar_ui.strip_revealed.set(None);
+                return None;
+            }
+            window.request_animation_frame();
+            Some((change, crate::motion::ease_out(t)))
+        });
         let pinned_width = theme::scaled_px(132.);
         let tab_width = theme::scaled_px(184.);
         let gap = theme::s_4();
@@ -3257,15 +3297,34 @@ impl Workspace {
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|ix| {
                 // Pinned tabs are narrow and don't shrink, like a browser's.
-                let pinned = self.tabs[ix].pinned;
-                preferred_width += if pinned { pinned_width } else { tab_width };
-                div()
-                    .when(pinned, |d| d.w(pinned_width).flex_none())
-                    .when(!pinned, |d| {
-                        d.w(tab_width)
-                            .min_w(crate::theme::scaled_px(96.))
-                            .flex_shrink(1.)
-                    })
+                let tab = &self.tabs[ix];
+                let pinned = tab.pinned;
+                let minimum = theme::scaled_px(96.);
+                let mut width = if pinned { pinned_width } else { tab_width };
+                let mut slot = div();
+                if let Some((change, t)) = change {
+                    match change {
+                        StripChange::Opening(id) if id == tab.id => {
+                            width = minimum + (width - minimum) * t;
+                            slot = slot.opacity(t);
+                        }
+                        StripChange::Resizing(id, old) if id == tab.id => {
+                            width = old + (width - old) * t;
+                        }
+                        // Collapse the space without a ghost tab that would intercept input
+                        // or change ScrollHandle's child indexes.
+                        StripChange::Closing(at, old) if ix == at.min(self.tabs.len() - 1) => {
+                            let space = (old + gap) * (1. - t);
+                            preferred_width += space;
+                            slot = if ix == at { slot.ml(space) } else { slot.mr(space) };
+                        }
+                        _ => {}
+                    }
+                }
+                preferred_width += width;
+                slot.w(width)
+                    .when(pinned, |d| d.flex_none())
+                    .when(!pinned, |d| d.min_w(minimum).flex_shrink(1.))
                     .child(self.render_tab(ix, cx))
                     .into_any_element()
             })
@@ -3339,8 +3398,9 @@ impl Workspace {
             .child(
                 div()
                     .id("strip-new-tab")
-                    .a11y_button(t!("sidebar.new_tab"))
-                    .aria_keyshortcuts("Ctrl+T")
+                    .debug_selector(|| "strip-new-tab".to_owned())
+                    .a11y_button(t!("settings.new_tab_home"))
+                    .tooltip_below(t!("settings.new_tab_home").into_owned())
                     .size(theme::h_ctl_sm())
                     .flex()
                     .flex_none()
@@ -3349,8 +3409,8 @@ impl Workspace {
                     .rounded(theme::r_8())
                     .bg(theme::wash())
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::wash_strong()).border_color(theme::line_strong()))
-                    .active(|s| s.bg(theme::selection()))
+                    .relative()
+                    .children(crate::liquid_glass::soft_hover(theme::r_8()))
                     .child(
                         gpui::svg()
                             .path(crate::assets::Icon::Plus.path())
@@ -3358,7 +3418,7 @@ impl Workspace {
                             .text_color(theme::text_muted()),
                     )
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_palette(&OpenPalette, window, cx);
+                        this.open_home_tab(window, cx);
                     })),
             )
             .child(

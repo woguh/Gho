@@ -27,6 +27,88 @@ use crate::shell::{KnownFolder, Place, PlaceKind};
 use crate::theme::{self, UiFont as _};
 use crate::workspace::{Tooltip, TooltipBelowExt as _};
 
+/// A single highlight per window. Only the selected row records geometry.
+#[derive(Default)]
+pub(super) struct SidebarHighlight {
+    used: Cell<bool>,
+    state: Rc<std::cell::RefCell<Option<HighlightFrame>>>,
+}
+
+struct HighlightFrame {
+    key: PathBuf,
+    from: gpui::Bounds<Pixels>,
+    drawn: gpui::Bounds<Pixels>,
+    target: gpui::Bounds<Pixels>,
+    start: std::time::Instant,
+}
+
+impl SidebarHighlight {
+    pub(super) fn begin_frame(&self) {
+        if !self.used.replace(false) {
+            self.state.borrow_mut().take();
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn sidebar_highlight(&self, key: &Path) -> AnyElement {
+        let highlight = &self.sidebar_ui.highlight;
+        // The same directory can be pinned and also visible in the tree.
+        if highlight.used.replace(true) || !crate::motion::enabled() {
+            return div().absolute().inset_0().rounded(theme::r_8()).bg(theme::selection()).into_any_element();
+        }
+        let state = highlight.state.clone();
+        let key = key.to_owned();
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let now = std::time::Instant::now();
+                let mut last = state.borrow_mut();
+                let frame = last.get_or_insert_with(|| HighlightFrame {
+                    key: key.clone(), from: bounds, drawn: bounds, target: bounds, start: now,
+                });
+                if frame.key != key {
+                    frame.key.clone_from(&key);
+                    // Nearby items slide. Distant destinations such as Settings
+                    // settle locally instead of crossing unrelated sidebar rows.
+                    let dy = frame.drawn.origin.y - bounds.origin.y;
+                    frame.from = if dy.abs() > theme::h_row() * 1.6 {
+                        let mut local = bounds;
+                        local.origin.y += dy.clamp(-theme::s_4(), theme::s_4());
+                        local
+                    } else {
+                        frame.drawn
+                    };
+                    frame.target = bounds;
+                    frame.start = now;
+                } else if frame.target != bounds {
+                    // Resizing, tree expansion and scrolling follow the layout immediately.
+                    frame.from = bounds;
+                    frame.target = bounds;
+                }
+                let duration = if (frame.from.origin.y - bounds.origin.y).abs() <= theme::s_4() {
+                    crate::motion::MENU
+                } else {
+                    crate::motion::FAST
+                };
+                let t = now.duration_since(frame.start).as_secs_f32() / duration.as_secs_f32();
+                let mut drawn = bounds;
+                if frame.from != bounds && t < 1. {
+                    let p = crate::motion::ease_out(t);
+                    let mix = |a: Pixels, b: Pixels| a + (b - a) * p;
+                    drawn.origin.x = mix(frame.from.origin.x, bounds.origin.x);
+                    drawn.origin.y = mix(frame.from.origin.y, bounds.origin.y);
+                    drawn.size.width = mix(frame.from.size.width, bounds.size.width);
+                    drawn.size.height = mix(frame.from.size.height, bounds.size.height);
+                    window.request_animation_frame();
+                }
+                frame.drawn = drawn;
+                window.paint_quad(gpui::fill(drawn, theme::selection()).corner_radii(theme::r_8()));
+            },
+        ).absolute().inset_0().into_any_element()
+    }
+}
+
 /// One tree indent level.
 fn tree_indent() -> gpui::Pixels {
     crate::theme::scaled_px(16.)
@@ -721,7 +803,7 @@ impl Workspace {
             .enumerate()
             .map(|(ix, (path, label, icon))| {
                 let here = current == Some(path.as_path());
-                let tile = Self::render_tile(ix, &path, label, icon, here, large, cx);
+                let tile = self.render_tile(ix, &path, label, icon, here, large, cx);
                 self.tile_drag_shell(ix, &path, tile, cx)
             })
             .collect();
@@ -1117,6 +1199,7 @@ impl Workspace {
         reason = "a tile needs its place, label, icon and state"
     )]
     fn render_tile(
+        &self,
         ix: usize,
         path: &Path,
         label: String,
@@ -1149,12 +1232,13 @@ impl Workspace {
             .cursor_pointer()
             .text_size(theme::fs_12())
             .when(here, |d| {
-                d.relative().child(here_layer()).text_color(theme::text())
+                d.relative().child(self.sidebar_highlight(path)).text_color(theme::text())
             })
             // No background by default (six gray tiles look heavy), only on hover. The current location gets the paper surface.
             .when(!here, |d| {
                 d.text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+                    .hover(|s| s.text_color(theme::text()))
+                    .when(!crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
             })
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8())))
             .child(crate::assets::tinted(
@@ -1389,7 +1473,7 @@ impl Workspace {
                 .cursor_pointer()
                 // Current location: neutral wash.
                 .when(here, |d| {
-                    d.bg(theme::signal_wash()).child(div().absolute().left_0().top(theme::s_8()).bottom(theme::s_8()).w(theme::s_2()).rounded(theme::R_FULL).bg(theme::signal()))
+                    d.child(self.sidebar_highlight(path)).child(div().absolute().left_0().top(theme::s_8()).bottom(theme::s_8()).w(theme::s_2()).rounded(theme::R_FULL).bg(theme::signal()))
                 })
                 .when(!here && (depth != 0 || !crate::liquid_glass::enabled()), |d| d.hover(|s| s.bg(theme::wash())))
                 .when(depth == 0, |d| d.when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8()))))
@@ -2237,7 +2321,8 @@ impl Workspace {
             .justify_center()
             .rounded(theme::r_4())
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash_strong()))
+            .relative()
+            .children(crate::liquid_glass::soft_hover(theme::r_4()))
             .child(
                 svg()
                     .path(Icon::Pin.path())
@@ -2578,23 +2663,7 @@ fn tree_label(label: String, space: Option<DriveSpace>) -> impl IntoElement {
         })
 }
 
-/// Highlight for the current location (favorite tile, tab): a paper surface. Background and border
-/// are drawn on this layer, text above it. It moves at once when the tab or folder changes, like a
-/// selection (no fade: a tab or folder switch never waits on an animation).
-fn here_layer() -> AnyElement {
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .rounded(theme::r_8())
-        .bg(theme::paper())
-        // The outline goes inside: a shadow outside is cut off where a tile or a row touches the
-        // edge of the scrolling sidebar (#220).
-        .border_1()
-        .border_color(theme::line())
-        .into_any_element()
-}
+
 
 /// Whether `path` is on the drive whose root is `drive` (letters in any case).
 fn on_drive(path: &Path, drive: &Path) -> bool {

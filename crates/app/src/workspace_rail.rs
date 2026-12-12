@@ -24,12 +24,14 @@ pub(super) struct SidebarUi {
     pub(super) motion: Option<(bool, u64)>,
     motion_task: Option<gpui::Task<()>>,
     /// Places scroll independently in the full and collapsed sidebar.
+    pub(super) highlight: super::sidebar::SidebarHighlight,
     pub(super) places_scroll: gpui::ScrollHandle,
     pub(super) places_wheel: crate::wheel_scroll::WheelScroll,
     rail_places_scroll: gpui::ScrollHandle,
     rail_places_wheel: crate::wheel_scroll::WheelScroll,
     /// Tabs on top: the strip, which scrolls sideways when the tabs don't fit, and the tab last
     /// scrolled into view there (the active one, once each time it changes).
+    pub(super) strip_change: std::cell::Cell<Option<(super::StripChange, std::time::Instant)>>,
     pub(super) strip_scroll: gpui::ScrollHandle,
     pub(super) strip_wheel: crate::wheel_scroll::WheelScroll,
     pub(super) strip_revealed: std::cell::Cell<Option<(usize, gpui::Pixels)>>,
@@ -64,6 +66,7 @@ fn rail_button(
     icon: AnyElement,
     label: &str,
     selected: bool,
+    quick: bool,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -82,10 +85,14 @@ fn rail_button(
         .rounded(theme::r_8())
         .cursor_pointer()
         .when(selected, |d| d.bg(theme::selection()))
-        .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
+        .when(!selected && !crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
         .when(crate::liquid_glass::enabled(), |d| {
             d.relative()
-                .children(crate::liquid_glass::navigation_hover(theme::r_8()))
+                .children(if quick {
+                    crate::liquid_glass::shortcut_hover(theme::r_8())
+                } else {
+                    crate::liquid_glass::navigation_hover(theme::r_8())
+                })
         })
         .when(selected, |d| {
             d.child(
@@ -238,6 +245,7 @@ impl Workspace {
                     icon(Icon::KfHome, home_open),
                     &t!("home.title"),
                     home_open,
+                    false,
                 )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     if home_open {
@@ -270,6 +278,7 @@ impl Workspace {
             icon(Icon::Settings, settings_open),
             &t!("settings.title"),
             settings_open,
+            true,
         )
         .children(update_dot(cx))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -332,7 +341,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (open, background) = (path.clone(), path);
-        rail_button(id, icon_el, label, here)
+        rail_button(id, icon_el, label, here, false)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.navigate_active(open.clone(), window, cx);
             }))
@@ -371,6 +380,7 @@ impl Workspace {
                     icon(Icon::Trash, open),
                     &t!("recycle.title"),
                     open,
+                    true,
                 )
                 .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                     this.open_recycle(e.modifiers().control, window, cx);
@@ -398,6 +408,7 @@ impl Workspace {
             "rail-shelf",
             icon(Icon::Shelf, false),
             &t!("shelf.title"),
+            false,
             false,
         )
         .when(held > 0, |d| {

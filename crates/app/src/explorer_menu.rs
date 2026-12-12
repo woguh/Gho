@@ -2608,7 +2608,7 @@ impl Explorer {
 
     /// Zips into the same folder, named after the first item (made unique). Runs in the background
     /// with cancellable progress in the banner.
-    fn start_compress(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
+    pub(super) fn start_compress(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
         if self.extract_job.is_some() {
             self.notice = Some(t!("extract.busy").into_owned());
             return;

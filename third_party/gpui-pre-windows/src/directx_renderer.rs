@@ -44,12 +44,14 @@ pub fn liquid_glass_quad(
     tint: Rgba,
     strength: f32,
     frost: f32,
+    focus: f32,
 ) -> PaintQuad {
     fill(bounds, tint).corner_radii(radius).border_color(Hsla {
         h: GLASS_MARKER,
         s: strength.clamp(0., 2.),
         l: frost.clamp(0., 1.),
-        a: 0.,
+        // Glass quads have no border. Carry the light position in its unused alpha.
+        a: focus.clamp(0., 1.),
     })
 }
 
@@ -752,8 +754,9 @@ impl DirectXRenderer {
         if visible.size.width.0 <= 0. || visible.size.height.0 <= 0. {
             return true;
         }
-        // The refracted ray is bounded by 11 pixels per unit of optical strength.
-        let padding = (11. * quad.border_color.s + 6. * quad.border_color.l).ceil() + 2.;
+        // Maximum ray travel is sqrt(1.5² - 1) times the shader's lens scale.
+        let scale = (quad.bounds.size.width.0.min(quad.bounds.size.height.0) * 0.32).min(8.);
+        let padding = (1.12 * scale * quad.border_color.s + 5. * quad.border_color.l).ceil() + 2.;
         let x = (visible.left().0.floor() - padding).max(0.) as u32;
         let y = (visible.top().0.floor() - padding).max(0.) as u32;
         let right = ((visible.right().0.ceil() + padding) as u32).min(self.width);

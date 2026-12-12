@@ -4,6 +4,45 @@ use super::*;
 use crate::explorer::PreviewBody;
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px};
 
+#[gpui::test]
+fn photo_strip_is_bounded_clickable_and_closes(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let mut entries = vec![file("00.txt", 5)];
+    for n in 1..=12 {
+        let name = format!("{n:02}.png");
+        entries.push(file(&name, 100));
+        fs.set_content(PathBuf::from(r"C:\photos").join(name), png_bytes(120, 80));
+    }
+    fs.insert_dir(r"C:\photos", entries);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\photos");
+    wait_until(cx, &view, "load", loaded(r"C:\photos"));
+    view.update(cx, |v, cx| v.select_index(1, cx));
+    cx.simulate_keystrokes("space");
+    wait_until(cx, &view, "preview", previewed);
+    assert!(cx.debug_bounds("photo-strip").is_some());
+    assert!(cx.debug_bounds("photo-thumb-0").is_none());
+    assert!(cx.debug_bounds("photo-thumb-8").is_none());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let loaded = loaded_media(&view, cx);
+        let photos = loaded.iter().filter(|(_, kind)| *kind == MediaKind::Thumbnail).count();
+        assert!(photos <= 7, "strip requested too many photos");
+        if loaded.iter().any(|(path, kind)| path.ends_with("02.png") && *kind == MediaKind::Thumbnail) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "neighbor did not decode: {loaded:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    click_drawn(cx, "photo-thumb-2");
+    wait_until(cx, &view, "next photo", |v| {
+        v.preview.as_ref().is_some_and(|p| p.entry.name.as_ref() == "02.png")
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("photo-strip").is_none());
+}
+
 fn previewed(v: &Explorer) -> bool {
     v.preview
         .as_ref()

@@ -948,7 +948,9 @@ fn more_piece(i: usize, hidden: Vec<(String, PathBuf)>, cx: &mut Context<Explore
         .rounded(theme::r_4())
         .cursor_pointer()
         .text_color(theme::text_subtle())
-        .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+        .relative()
+        .children(crate::liquid_glass::soft_hover(theme::r_4()))
+        .hover(|s| s.text_color(theme::text()))
         .child("…")
         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -996,7 +998,8 @@ fn crumb_piece(
                 .text_color(theme::text())
         })
         .when(!is_last, |d| d.text_color(theme::text_muted()))
-        .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+        .children(crate::liquid_glass::soft_hover(theme::r_4()))
+        .hover(|s| s.text_color(theme::text()))
         .can_drop({
             let check = target.clone();
             move |value, _, cx| super::accepts_drop(value, &check, cx)
@@ -1048,7 +1051,7 @@ fn chevron_button(id: impl Into<gpui::ElementId>, open: bool) -> gpui::Stateful<
         .rounded(theme::r_4())
         .cursor_pointer()
         .when(open, |d| d.bg(theme::wash_strong()))
-        .hover(|s| s.bg(theme::wash_strong()))
+        .when(!open, |d| d.relative().children(crate::liquid_glass::soft_hover(theme::r_4())))
         .child(
             svg()
                 .path(Icon::ChevronRight.path())

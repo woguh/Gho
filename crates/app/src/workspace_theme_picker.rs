@@ -141,7 +141,7 @@ impl ThemePicker {
                             value: 1.,
                         };
                         window
-                            .paint_quad(fill(bounds, gradient(90., rgb(0xffffff), rgb(hue.rgb()))));
+                            .paint_quad(fill(bounds, gradient(90., theme::media_white(), rgb(hue.rgb()))));
                         window.paint_quad(fill(bounds, gradient(180., rgba(0), rgb(0))));
                         let marker = point(
                             (bounds.left() + bounds.size.width * color.saturation)
@@ -155,7 +155,7 @@ impl ThemePicker {
                             fill(dot, rgb(color.rgb()))
                                 .corner_radii(px(5.))
                                 .border_widths(px(1.5))
-                                .border_color(rgb(0xffffff)),
+                                .border_color(theme::media_white()),
                         );
                     }
                     Surface::Hue => {
@@ -185,7 +185,7 @@ impl ThemePicker {
                             size(bounds.size.width, px(4.)),
                         );
                         window.paint_quad(
-                            fill(tick, rgb(0xffffff))
+                            fill(tick, theme::media_white())
                                 .border_widths(px(1.))
                                 .border_color(rgb(0)),
                         );

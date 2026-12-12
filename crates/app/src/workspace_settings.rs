@@ -1057,14 +1057,11 @@ impl Workspace {
             .gap(theme::s_8())
             .rounded(theme::r_8())
             .cursor_pointer()
-            .when(open, |d| {
-                d.text_color(theme::text())
-                    .hover(|s| s.bg(theme::wash()))
-            })
-            .when(!open, |d| {
-                d.text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
-            })
+            .when(open, |d| d.child(self.sidebar_highlight(std::path::Path::new(":settings"))))
+            .text_color(if open { theme::text() } else { theme::text_muted() })
+            .hover(|s| s.text_color(theme::text()))
+            .when(!crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
+            .children(crate::liquid_glass::shortcut_hover(theme::r_8()))
             .child(
                 svg()
                     .path(Icon::Settings.path())
@@ -1150,7 +1147,8 @@ impl Workspace {
                     .when(on, |d| d.bg(theme::wash()))
                     .when(!on, |d| {
                         d.text_color(theme::text_muted())
-                            .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                            .hover(|s| s.text_color(theme::text()))
+                            .when(!crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
                     })
                     .when(crate::liquid_glass::enabled(), |d| {
                         d.relative()
@@ -1227,7 +1225,9 @@ impl Workspace {
                     .rounded(theme::r_8())
                     .cursor_pointer()
                     .text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                    .relative()
+                    .children(crate::liquid_glass::soft_hover(theme::r_8()))
+                    .hover(|s| s.text_color(theme::text()))
                     .tooltip(super::tooltip(advanced_label.to_string()))
                     .child(
                         svg()
@@ -2992,12 +2992,12 @@ fn mini_window(look: TileLook, width: f32) -> gpui::Div {
     let bar = |width: f32, color: gpui::Rgba| {
         div()
             .h(crate::theme::scaled_px(3.))
-            .w(px(width))
+            .w(theme::scaled_px(width))
             .rounded(theme::R_FULL)
             .bg(color)
     };
     div()
-        .w(px(width))
+        .w(theme::scaled_px(width))
         .h_full()
         .flex_none()
         .p(theme::s_6())
@@ -3089,7 +3089,7 @@ fn tile(
         .id(id)
         .a11y_lazy(gpui::Role::RadioButton, || label.clone())
         .aria_toggled(crate::a11y::toggled(selected))
-        .w(px(width))
+        .w(theme::scaled_px(width) + px(4.))
         .flex()
         .flex_col()
         .rounded(theme::r_8())
@@ -3101,7 +3101,7 @@ fn tile(
             d.border_color(theme::line())
                 .hover(|s| s.border_color(theme::line_strong()))
         })
-        .child(div().h(px(height)).flex().overflow_hidden().child(preview))
+        .child(div().h(theme::scaled_px(height)).flex().overflow_hidden().child(preview))
         .child(
             div()
                 .h(crate::theme::scaled_px(26.))
@@ -3110,7 +3110,12 @@ fn tile(
                 .items_center()
                 .justify_center()
                 .text_size(theme::fs_12())
-                .when(selected, |d| d.font_weight(theme::FW_STRONG))
+                .when(selected, |d| {
+                    d.font_weight(theme::FW_STRONG)
+                        .gap(theme::s_4())
+                        .child(svg().path(Icon::Check.path()).size(theme::icon_sm())
+                            .flex_none().text_color(theme::signal()))
+                })
                 .when(!selected, |d| d.text_color(theme::text_muted()))
                 .child(
                     div()
@@ -3134,19 +3139,19 @@ fn theme_body(
     let (width, height) = THEME_TILE;
     let window = |shade| mini_window(TileLook::mode(shade, s.theme != ThemeMode::Custom), width);
     // The dark half shows the right side of the same window, so the two halves line up.
-    let half = width / 2.;
+    let half = theme::scaled_px(width) / 2.;
     let system = div()
         .flex()
         .child(
             div()
-                .w(px(half))
+                .w(half)
                 .h_full()
                 .overflow_hidden()
                 .child(window(None)),
         )
         .child(
             div()
-                .w(px(half))
+                .w(half)
                 .h_full()
                 .relative()
                 .overflow_hidden()
@@ -3155,7 +3160,7 @@ fn theme_body(
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .left(px(-half))
+                        .left(-half)
                         .child(window(Some(s.dark_shade))),
                 ),
         )
@@ -4449,7 +4454,8 @@ pub(super) fn text_button(
         .border_color(theme::line_strong())
         .cursor_pointer()
         .text_size(theme::fs_12())
-        .hover(|s| s.bg(theme::wash()))
+        .relative()
+        .children(crate::liquid_glass::soft_hover(theme::r_8()))
         .child(label)
         .on_click(on_click)
         .into_any_element()

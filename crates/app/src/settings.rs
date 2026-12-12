@@ -49,7 +49,7 @@ pub(crate) enum PinSlot {
     List(usize),
 }
 
-/// What Ctrl+T and the New tab buttons do (#90).
+/// What Ctrl+T does. The tab strip plus always opens Home.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NewTabAction {
@@ -681,7 +681,7 @@ impl Default for Settings {
             window_transparency: 20,
             window_blur: DEFAULT_WINDOW_BLUR,
             window_blur_color: None,
-            dark_shade: DarkShade::Gray,
+            dark_shade: DarkShade::Black,
             sidebar_collapsed: false,
             font: String::new(),
             added_fonts: Vec::new(),
@@ -1578,12 +1578,12 @@ mod tests {
 
     /// Missing shade uses Gho’s standard Dark theme, and explicit alternatives are kept.
     #[test]
-    fn dark_shade_defaults_to_gray() {
+    fn dark_shade_defaults_to_dark() {
         let old = parse_settings(br#"{"theme": "dark"}"#, Path::new("settings.json")).unwrap();
-        assert_eq!(old.dark_shade, DarkShade::Gray);
-        let black =
-            parse_settings(br#"{"dark_shade": "black"}"#, Path::new("settings.json")).unwrap();
-        assert_eq!(black.dark_shade, DarkShade::Black);
+        assert_eq!(old.dark_shade, DarkShade::Black);
+        let gray =
+            parse_settings(br#"{"dark_shade": "gray"}"#, Path::new("settings.json")).unwrap();
+        assert_eq!(gray.dark_shade, DarkShade::Gray);
     }
 
     /// Settings from before 0.7 kept one window's tabs and the last placement: they become the one

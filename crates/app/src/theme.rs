@@ -497,16 +497,14 @@ pub(crate) const LIGHT: Palette = Palette {
     kind_c: 0.15,
 };
 
-/// Dark: a near-black ground with small steps up for paper and floating layers, and text well
-/// below white (like Linear), so the window stays calm and only what matters is bright. The text
-/// roles still meet their targets. Contrast on surface/ground: muted 7.2/7.6, subtle 4.6/4.8,
-/// signal 7.8/8.4.
-pub(crate) const DARK: Palette = Palette {
+/// Dark gray keeps the frame darker than the file pane. The colored presets
+/// inherit its neutral text and control weights.
+pub(crate) const GRAY: Palette = Palette {
     ground: hex(0x191919),
-    surface: hex(0x222222),
+    surface: hex(0x272727),
     // Floating layers sit clearly above the paper.
-    overlay: hex(0x2c2c2c),
-    ink: hex(0xcdd0d5),
+    overlay: hex(0x353535),
+    ink: hex(0xf3f3f3),
     // Tailwind orange-400: saturated orange, not salmon.
     signal: hex(0xfb923c),
     danger: hex(0xf07a8c),
@@ -530,24 +528,23 @@ pub(crate) const DARK: Palette = Palette {
     kind_c: 0.12,
 };
 
-/// Dark, gray: the dark theme of Gho 0.4 and earlier, a softer gray with white text, kept for
-/// those who prefer it. Contrast on surface/ground: muted 7.6/8.1, subtle 4.8/5.0, signal 6.6/7.5.
-pub(crate) const GRAY: Palette = Palette {
-    ground: hex(0x191919),
-    surface: hex(0x272727),
-    // Floating layers sit clearly above the paper (#272727); at #2c2c2c menus melted into it.
-    overlay: hex(0x353535),
-    ink: hex(0xf3f3f3),
+/// Default Dark preset. Keep the file pane distinct from the frame.
+pub(crate) const DARK: Palette = Palette {
+    ground: hex(0x464646),
+    surface: hex(0x303030),
+    overlay: hex(0x505050),
+    ink: hex(0xffffff),
+    signal: hex(0xffab62),
     danger_surface: hex(0x442726),
-    a_muted: 0.70,
-    a_subtle: 0.52,
+    a_muted: 0.89,
+    a_subtle: 0.69,
     a_disabled: 0.32,
     a_line: 0.09,
     a_line_strong: 0.20,
     a_wash: 0.05,
     a_wash_strong: 0.09,
-    a_signal_wash: 0.15,
-    ..DARK
+    a_signal_wash: 0.10,
+    ..GRAY
 };
 
 const MIDNIGHT: Palette = Palette {
@@ -557,7 +554,7 @@ const MIDNIGHT: Palette = Palette {
     ink: hex(0xe2ecfa),
     signal: hex(0x8abaff),
     on_signal: hex(0x101a2c),
-    ..DARK
+    ..GRAY
 };
 
 const PINE: Palette = Palette {
@@ -567,7 +564,7 @@ const PINE: Palette = Palette {
     ink: hex(0xe0eee6),
     signal: hex(0x73d9ad),
     on_signal: hex(0x0d2017),
-    ..DARK
+    ..GRAY
 };
 
 const PLUM: Palette = Palette {
@@ -577,7 +574,7 @@ const PLUM: Palette = Palette {
     ink: hex(0xece3f4),
     signal: hex(0xd1a7f2),
     on_signal: hex(0x22162e),
-    ..DARK
+    ..GRAY
 };
 
 const DARK_PALETTES: [Palette; 5] = [DARK, GRAY, MIDNIGHT, PINE, PLUM];
@@ -1031,6 +1028,19 @@ pub(crate) fn control_glass() -> gpui::Background {
 /// The content pane and the active top tab use the same background.
 pub(crate) fn paper() -> Rgba {
     surface()
+}
+
+// Fixed artwork and overlay colors must remain legible over arbitrary media.
+pub(crate) fn media_white() -> Rgba { gpui::rgb(0xffffff) }
+pub(crate) fn preview_arrow_fill() -> Rgba { gpui::rgba(0xf6f6f6e6) }
+pub(crate) fn preview_arrow_edge() -> Rgba { gpui::rgba(0x10101470) }
+pub(crate) fn preview_arrow_ink() -> Rgba { gpui::rgb(0x202026) }
+pub(crate) fn folder_liner() -> Rgba { gpui::rgb(0xffefbd) }
+pub(crate) fn film_hole() -> Rgba { gpui::rgb(0xd0d4dc) }
+pub(crate) fn film_edge() -> Rgba { gpui::rgb(0x171a21) }
+
+pub(crate) fn footer_corners<T: gpui::Styled>(el: T) -> T {
+    el.rounded_tl(r_12()).rounded_tr(r_12())
 }
 
 /// Selected items in navigation-style lists (sidebar, recycle bin rows, settings pages): a
@@ -1554,6 +1564,18 @@ mod tests {
 
     /// Every text role meets its contrast target in both themes on both backgrounds.
     #[test]
+    fn dark_preset_frames_match_their_settings_tiles() {
+        for (shade, frame, paper) in [
+            (DarkShade::Black, 0x464646, 0x303030),
+            (DarkShade::Gray, 0x191919, 0x272727),
+        ] {
+            let tile = mode_preview(Some(shade), false);
+            assert_eq!(pack(tile.frame), frame);
+            assert_eq!(pack(tile.paper), paper);
+        }
+    }
+
+    #[test]
     fn text_roles_meet_contrast_targets() {
         // Read the palettes directly instead of the global mode and accent, which other tests change concurrently.
         let shades = [
@@ -1568,7 +1590,7 @@ mod tests {
             for bg in [p.surface, p.ground] {
                 assert!(
                     contrast(alpha(p.ink, p.a_muted), bg) >= 7.0,
-                    "muted dark={dark}"
+                    "muted dark={dark} background={:06x}", pack(bg)
                 );
                 assert!(
                     contrast(alpha(p.ink, p.a_subtle), bg) >= 4.5,

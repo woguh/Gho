@@ -68,13 +68,13 @@ fn icon_sizes_by_keys_and_ctrl_wheel(cx: &mut TestAppContext) {
     ctrl_wheel(cx, &view, 20.);
     assert_eq!(
         icons_of(&view, cx),
-        (ViewMode::Icons, IconSize::EXTRA_LARGE),
+        (ViewMode::Icons, IconSize::LARGEST),
         "the largest"
     );
     ctrl_wheel(cx, &view, 1.);
     assert_eq!(
         icons_of(&view, cx),
-        (ViewMode::Icons, IconSize::EXTRA_LARGE)
+        (ViewMode::Icons, IconSize::LARGEST)
     );
     // Wheel down past small icons lands in Details, and up again comes back to small icons.
     cx.simulate_keystrokes("ctrl-shift-3");
@@ -98,8 +98,11 @@ fn icon_sizes_by_keys_and_ctrl_wheel(cx: &mut TestAppContext) {
     let between = IconSize::LADDER[1];
     assert_eq!(icons_of(&view, cx), (ViewMode::Icons, between));
 
-    // Remembered for this folder, sizes between Explorer's too: another folder opens with the
-    // defaults, coming back restores.
+    // Exercise per-folder restoration without the global grid-size override.
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.icon_grid_size = None, cx));
+    });
+    cx.run_until_parked();
     let remembered = cx.update(|_, cx| {
         FolderViewStore::global(cx)
             .read(cx)
@@ -195,7 +198,7 @@ fn thumbnails_follow_the_icon_size(cx: &mut TestAppContext) {
     };
     let scale = cx.update(|window, _| window.scale_factor());
     let expect =
-        |logical: f32| i32::try_from(arke_core::thumbs::source_size(logical, scale)).unwrap();
+        |logical: f32| i32::try_from(arke_core::thumbs::source_size(f32::from(crate::theme::scaled_px(logical)), scale)).unwrap();
     assert_eq!(width_at(&view, cx, "ctrl-shift-4"), expect(48.));
     assert_eq!(width_at(&view, cx, "ctrl-shift-1"), expect(192.));
     assert!(expect(192.) > expect(48.));
@@ -599,7 +602,13 @@ fn tree_folder_menu_creates_inside_nested_folders(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("home right");
     wait_until(cx, &view, "alpha listed", |v| view_names(v).len() == 5);
 
-    // alpha\inner, collapsed: the group sits right under Open, as at the top of VS Code's menu.
+    // Exercise the full folder group, including the optional search command.
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.menu_hidden.retain(|k| k != "search_folder"), cx);
+        });
+    });
+    cx.run_until_parked();
     right_click(&view, cx, Some(1));
     let labels = menu_labels(&view, cx).unwrap();
     assert_eq!(

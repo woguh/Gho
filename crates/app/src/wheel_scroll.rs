@@ -24,6 +24,8 @@ struct WheelMotion {
     position: Pixels,
     target: Pixels,
     last_frame: Instant,
+    // Keyboard tab reveals have a fixed duration, independent of the distance.
+    reveal: Option<(Pixels, Instant)>,
 }
 
 impl WheelScroll {
@@ -124,10 +126,12 @@ impl WheelScroll {
         .clamp(-scroll.max_offset().x, px(0.));
         self.cancel();
         if from != target {
+            let now = Instant::now();
             self.0.motion.set(Some(WheelMotion {
                 position: from,
                 target,
-                last_frame: Instant::now(),
+                last_frame: now,
+                reveal: Some((from, now)),
             }));
             self.schedule(scroll.clone(), Axis::Horizontal, owner, window);
         }
@@ -156,7 +160,7 @@ impl WheelScroll {
         let motion = self.0.motion.get().filter(|motion| {
             (motion.position - from).abs() <= px(0.5)
         });
-        let pending = motion.map(|motion| motion.target).filter(|target| {
+        let pending = motion.filter(|m| m.reveal.is_none()).map(|motion| motion.target).filter(|target| {
             (*target - from > px(0.)) == (step > px(0.))
         });
         let target = (pending.unwrap_or(from) + step).clamp(min, px(0.));
@@ -164,6 +168,7 @@ impl WheelScroll {
         self.0.motion.set(Some(WheelMotion {
             position: from,
             target,
+            reveal: None,
             last_frame: motion.map_or_else(Instant::now, |motion| motion.last_frame),
         }));
         self.schedule(scroll.clone(), axis, owner, window);
@@ -193,7 +198,12 @@ impl WheelScroll {
             let seconds = now.duration_since(motion.last_frame).as_secs_f32().min(0.05);
             motion.last_frame = now;
             motion.target = motion.target.clamp(-scroll.max_offset().along(axis), px(0.));
-            motion.position += (motion.target - motion.position) * (1. - (-seconds / 0.040).exp());
+            if let Some((start, since)) = motion.reveal {
+                let t = now.duration_since(since).as_secs_f32() / crate::motion::BASE.as_secs_f32();
+                motion.position = start + (motion.target - start) * crate::motion::ease_out(t.min(1.));
+            } else {
+                motion.position += (motion.target - motion.position) * (1. - (-seconds / 0.040).exp());
+            }
             let done = (motion.target - motion.position).abs() <= px(0.5);
             if done {
                 motion.position = motion.target;

@@ -57,6 +57,30 @@ fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> 
 }
 
 #[gpui::test]
+fn smart_folder_button_opens_a_tab_and_close_restores_the_parent(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let sub = format!(r"{DEEP}\sub");
+    fs.insert_dir(DEEP, vec![dir("sub")]);
+    fs.insert_many(&sub, 2);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), DEEP);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "parent", loaded(DEEP));
+    cx.simulate_resize(size(px(1440.), px(760.)));
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    settle(cx);
+    crate::motion::force_for_test(true);
+    click_drawn(cx, "sel-suggested");
+    settle(cx);
+    let child = ws.update(cx, |ws, _| ws.active_view().clone());
+    assert_ne!(child, view);
+    wait_until(cx, &child, "child", loaded(&sub));
+    cx.simulate_keystrokes("ctrl-w");
+    settle(cx);
+    assert_eq!(ws.update(cx, |ws, _| ws.active_view().clone()), view);
+    crate::motion::force_for_test(false);
+}
+
+#[gpui::test]
 fn caption_buttons_fill_the_top_right_corner(cx: &mut TestAppContext) {
     let (_ws, _view, cx) = open_deep(cx, 1100.);
     let title = bounds(cx, "title-row");
@@ -389,6 +413,7 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
         cx.debug_bounds("sel-more").is_none(),
         "a wide pane keeps its buttons"
     );
+    assert!(cx.debug_bounds("sel-suggested").is_some());
 
     cx.simulate_resize(size(px(1000.), px(650.)));
     settle(cx);
@@ -401,6 +426,7 @@ fn a_narrow_pane_folds_the_selection_actions_into_a_menu(cx: &mut TestAppContext
         .expect("a pane with a selection")
         .clone();
     assert!(view.update(cx, |v, _| v.selection_folds()));
+    assert!(cx.debug_bounds("sel-suggested").is_none());
     let actions = bounds(cx, "selection-actions");
     let count = bounds(cx, "sel-count");
     let more = bounds(cx, "sel-more");

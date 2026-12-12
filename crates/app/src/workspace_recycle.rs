@@ -155,9 +155,9 @@ impl Workspace {
             .cursor_pointer()
             // Shown in the active tab: marked like the current folder in the tree above.
             .relative()
-            .when(open, |d| d.bg(theme::selection()))
-            .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
-            .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::button(theme::r_8())))
+            .when(open, |d| d.child(self.sidebar_highlight(std::path::Path::new(":recycle"))))
+            .when(!open && !crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
+            .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::shortcut_hover(theme::r_8())))
             .child(
                 svg()
                     .path(Icon::Trash.path())

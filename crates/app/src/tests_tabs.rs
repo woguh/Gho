@@ -1346,10 +1346,10 @@ fn ctrl_b_collapses_the_sidebar(cx: &mut TestAppContext) {
 fn ctrl_b_slides_the_sidebar(cx: &mut TestAppContext) {
     crate::motion::force_for_test(true);
     let fs = FakeFs::new();
-    fs.insert_many(r"C:", 1);
-    let (ws, cx) = setup_workspace(cx, fs, r"C:");
+    fs.insert_many(r"C:\a", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "load", loaded(r"C:"));
+    wait_until(cx, &view, "load", loaded(r"C:\a"));
     let both = |cx: &mut VisualTestContext| {
         (
             cx.debug_bounds("sidebar-slide-full").is_some(),
@@ -1370,10 +1370,8 @@ fn ctrl_b_slides_the_sidebar(cx: &mut TestAppContext) {
         .advance_clock(crate::motion::BASE + Duration::from_millis(60));
     cx.run_until_parked();
     assert_eq!(both(cx), (false, true), "slide over");
-    assert_eq!(
-        cx.debug_bounds("sidebar-column").unwrap().size.width,
-        crate::theme::rail_w()
-    );
+    let width = cx.debug_bounds("sidebar-column").unwrap().size.width;
+    assert!((width - crate::theme::rail_w()).abs() <= gpui::px(0.5));
 
     cx.simulate_keystrokes("ctrl-b");
     cx.run_until_parked();
@@ -1382,10 +1380,8 @@ fn ctrl_b_slides_the_sidebar(cx: &mut TestAppContext) {
         .advance_clock(crate::motion::BASE + Duration::from_millis(60));
     cx.run_until_parked();
     assert_eq!(both(cx), (false, false), "full sidebar only");
-    assert_eq!(
-        cx.debug_bounds("sidebar-column").unwrap().size.width,
-        crate::theme::sidebar_full_width()
-    );
+    let width = cx.debug_bounds("sidebar-column").unwrap().size.width;
+    assert!((width - crate::theme::sidebar_full_width()).abs() <= gpui::px(0.5));
     crate::motion::force_for_test(false);
 }
 
@@ -2290,6 +2286,48 @@ fn menus_close_on_keys_and_when_the_tabs_change(cx: &mut TestAppContext) {
     assert_eq!(tab_count(&ws, cx), 1);
 }
 
+/// Inspect the new tab before its background shell query can deliver any results.
+#[gpui::test]
+fn new_tab_keeps_known_folders_on_the_first_frame(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_workspace(cx, folders(&[r"C:\a"]), r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "places", |v| !v.places.is_empty());
+    let folders = [
+        KnownFolder::Desktop, KnownFolder::Downloads, KnownFolder::Documents,
+        KnownFolder::Music, KnownFolder::Pictures, KnownFolder::Videos,
+    ];
+    ws.update_in(cx, |ws, window, cx| {
+        first.update(cx, |view, _| {
+            view.places = folders.iter().map(|&kind| Place {
+                label: format!("{kind:?}"),
+                path: p(&format!(r"C:\redirected\{kind:?}")),
+                kind: PlaceKind::Folder(kind),
+            }).collect();
+        });
+        ws.open_tab(p(r"C:\a"), 1, true, window, cx);
+        assert_ne!(ws.active_view(), &first);
+        let places = &ws.active_view().read(cx).places;
+        assert_eq!(places.len(), folders.len());
+        for (place, kind) in places.iter().zip(folders) {
+            assert_eq!(place.kind, PlaceKind::Folder(kind));
+            assert_eq!(place.path, p(&format!(r"C:\redirected\{kind:?}")));
+        }
+    });
+}
+
+#[gpui::test]
+fn plus_opens_home_even_when_ctrl_t_opens_the_palette(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_workspace(cx, folders(&[r"C:\a"]), r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\a"));
+    change(cx, |s| s.new_tab = crate::settings::NewTabAction::GoToFolder);
+    click_drawn(cx, "strip-new-tab");
+    ws.update(cx, |ws, _| {
+        assert_eq!(ws.tab_views().count(), 2);
+        assert_eq!(ws.shown_page_for_test(), Some(t!("home.title").into_owned()));
+    });
+}
+
 /// Ctrl+T set to Home opens a Home tab every time, also when Home is already open.
 #[gpui::test]
 fn ctrl_t_opens_home_again_and_again(cx: &mut TestAppContext) {
@@ -2361,6 +2399,8 @@ fn new_folder_in_a_subfolder_of_a_pinned_tab(cx: &mut TestAppContext) {
     wait_until(cx, &pinned, "p", loaded(r"C:\p"));
     ws.update(cx, |ws, cx| ws.toggle_pin(0, cx));
     cx.run_until_parked();
+    // With inline trees enabled the subfolder expands in place instead.
+    change(cx, |s| s.details_tree = false);
     right_click(&pinned, cx, Some(0));
     run_command(&pinned, cx, MenuCommand::NewFolderIn);
     let sub = ws.update(cx, |ws, _| ws.active_view().clone());

@@ -18,8 +18,8 @@
 //! [`SLIDE_LG`] (Quick Look card, preview pane). Context menus don't move, entering or leaving.
 //!
 //! Nothing that should be instant is animated: folder switches, tab switches, list navigation,
-//! selection, typing, scrolling, resizing by drag. Hover and press styles are instant too (GPUI has
-//! no style transitions, and Windows list hover is immediate).
+//! selection, typing, precise touchpad input, resizing by drag. List hover stays immediate.
+//! Small navigation controls animate their highlights independently in `liquid_glass`.
 //!
 //! Exits: GPUI drops an element as soon as render stops returning it, so a surface that fades out is
 //! kept as a [`Leaving`] ghost. The real state closes at once (focus, key bindings and every "is it

@@ -268,6 +268,10 @@ pub(crate) struct MediaStore {
     services: Services,
     /// `None` means loading failed (not retried until the file changes)
     cache: HashMap<MediaKey, Option<Arc<RenderImage>>>,
+    // Never retain an image for animation. The cache owns it until eviction.
+    arrivals: HashMap<usize, Instant>,
+    // Conservative hint. An evicted size may cause an extra probe, never a false miss.
+    seen_sizes: [bool; SOURCE_SIZES.len()],
     /// Recency order (oldest first)
     order: VecDeque<MediaKey>,
     bytes: usize,
@@ -281,6 +285,7 @@ pub(crate) struct MediaStore {
     main_wanted: Vec<MediaKey>,
     /// Wanted by the side column (column view's parent), queued after the main list
     side_wanted: Vec<MediaKey>,
+    filmstrip: Option<(gpui::EntityId, Vec<MediaKey>)>,
     local_disk: HashMap<PathBuf, bool>,
     local_pending: HashSet<PathBuf>,
     tx: flume::Sender<MediaEvent>,
@@ -473,6 +478,8 @@ impl MediaStore {
         Self {
             services,
             cache: HashMap::new(),
+            arrivals: HashMap::new(),
+            seen_sizes: [false; SOURCE_SIZES.len()],
             order: VecDeque::new(),
             bytes: 0,
             thumbs,
@@ -483,6 +490,7 @@ impl MediaStore {
             last_wanted: Vec::new(),
             main_wanted: Vec::new(),
             side_wanted: Vec::new(),
+            filmstrip: None,
             local_disk: HashMap::new(),
             local_pending: HashSet::new(),
             tx,
@@ -502,7 +510,11 @@ impl MediaStore {
                     MediaKind::Video => self.videos.acknowledge(&key),
                     MediaKind::Pdf => self.pdfs.acknowledge(&key),
                 }
-                self.insert(key, thumb);
+                let reveal = crate::motion::enabled()
+                    && key.kind.is_picture()
+                    && thumb.is_some()
+                    && self.get_or_nearby(&key).is_none();
+                self.insert(key, thumb, reveal);
                 self.evict(cx);
             }
             MediaEvent::Unavailable(key) => {
@@ -521,10 +533,28 @@ impl MediaStore {
         cx.notify();
     }
 
-    fn insert(&mut self, key: MediaKey, thumb: Option<Thumbnail>) {
+    pub(crate) fn reveal_progress(&self, image: &Arc<RenderImage>) -> Option<f32> {
+        let since = self.arrivals.get(&(Arc::as_ptr(image) as usize))?;
+        let t = since.elapsed().as_secs_f32() / crate::motion::FAST.as_secs_f32();
+        (t < 1. && crate::motion::enabled()).then(|| crate::motion::ease_out(t))
+    }
+
+    fn insert(&mut self, key: MediaKey, thumb: Option<Thumbnail>, reveal: bool) {
         let size = thumb.as_ref().map_or(0, |t| t.rgba.len());
         let image = thumb.and_then(to_render_image);
-        if self.cache.insert(key.clone(), image).is_none() {
+        if reveal && let Some(image) = &image {
+            self.arrivals.insert(Arc::as_ptr(image) as usize, Instant::now());
+        }
+        if image.is_some() && key.kind.is_picture()
+            && let Some(index) = SOURCE_SIZES.iter().position(|&s| s == key.px)
+        {
+            self.seen_sizes[index] = true;
+        }
+        let replaced = self.cache.insert(key.clone(), image);
+        if let Some(Some(old)) = &replaced {
+            self.arrivals.remove(&(Arc::as_ptr(old) as usize));
+        }
+        if replaced.is_none() {
             self.order.push_back(key);
             self.bytes += size;
         }
@@ -546,6 +576,7 @@ impl MediaStore {
                 continue;
             }
             if let Some(Some(image)) = self.cache.remove(&key) {
+                self.arrivals.remove(&(Arc::as_ptr(&image) as usize));
                 self.bytes = self.bytes.saturating_sub(image_bytes(&image));
                 // Remove from every window's GPU atlas; dropping the reference alone leaves the
                 // texture in video memory.
@@ -584,11 +615,14 @@ impl MediaStore {
                 crate::media::drop_image_later(image, cx);
             }
         }
+        self.arrivals = HashMap::new();
+        self.seen_sizes.fill(false);
         self.cache.shrink_to_fit();
         self.order = VecDeque::new();
         self.bytes = 0;
         self.main_wanted = Vec::new();
         self.side_wanted = Vec::new();
+        self.filmstrip = None;
         self.last_wanted = Vec::new();
     }
 
@@ -622,13 +656,24 @@ impl MediaStore {
         if !key.kind.is_picture() {
             return None;
         }
-        let mut others: Vec<u32> = SOURCE_SIZES.into_iter().filter(|&s| s != key.px).collect();
-        others.sort_by_key(|&s| s.abs_diff(key.px));
+        // In the common single-size case this returns before copying the path.
+        let mut sizes = SOURCE_SIZES.into_iter().zip(self.seen_sizes)
+            .filter_map(|(px, seen)| (seen && px != key.px).then_some(px));
+        let first = sizes.next()?;
         let mut probe = key.clone();
-        others.into_iter().find_map(|px| {
-            probe.px = px;
-            self.cache.get(&probe).cloned().flatten()
-        })
+        let mut best = None;
+        let mut distance = u32::MAX;
+        for px in std::iter::once(first).chain(sizes) {
+            let delta = px.abs_diff(key.px);
+            if delta < distance {
+                probe.px = px;
+                if let Some(Some(image)) = self.cache.get(&probe) {
+                    best = Some(image);
+                    distance = delta;
+                }
+            }
+        }
+        best.cloned()
     }
 
     /// Whether this folder can get thumbnails and system icons. The first time a drive is seen this
@@ -693,7 +738,7 @@ impl MediaStore {
                 .in_memory(&key.thumb_key())
                 .and_then(|bytes| arke_core::thumb_cache::decode(&bytes))
             {
-                self.insert(key.clone(), Some(thumb));
+                self.insert(key.clone(), Some(thumb), false);
                 decoded = true;
             }
         }
@@ -716,11 +761,28 @@ impl MediaStore {
         self.apply_wanted();
     }
 
+    /// Quick Look shares the existing thumbnail workers without replacing the
+    /// file grid's requests. A closing window only releases its own strip.
+    pub(crate) fn want_filmstrip(&mut self, owner: gpui::EntityId, keys: Vec<MediaKey>) {
+        if keys.is_empty() {
+            if self.filmstrip.as_ref().is_none_or(|(id, _)| *id != owner) {
+                return;
+            }
+            self.filmstrip = None;
+        } else {
+            if self.filmstrip.as_ref().is_some_and(|(id, old)| *id == owner && *old == keys) {
+                return;
+            }
+            self.filmstrip = Some((owner, keys));
+        }
+        self.apply_wanted();
+    }
+
     fn apply_wanted(&mut self) {
         let mut seen = HashSet::new();
         let keys: Vec<MediaKey> = self
-            .main_wanted
-            .iter()
+            .filmstrip.iter().flat_map(|(_, keys)| keys.iter())
+            .chain(self.main_wanted.iter())
             .chain(self.side_wanted.iter())
             .filter(|&key| seen.insert(key))
             .cloned()

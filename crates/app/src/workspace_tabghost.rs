@@ -99,7 +99,7 @@ fn tab_face() -> gpui::Div {
 
 pub(super) fn tab_hover_surface() -> AnyElement {
     tab_face()
-        .children(crate::liquid_glass::tab_hover(theme::r_8()))
+        .children(crate::liquid_glass::soft_hover(theme::r_8()))
         .into_any_element()
 }
 
@@ -109,7 +109,7 @@ pub(super) fn joined_tab_surface(animate: bool) -> AnyElement {
         .border_1()
         .border_color(theme::signal_line())
         .when(animate, |d| {
-            d.children(crate::liquid_glass::tab_hover(theme::r_8()))
+            d.children(crate::liquid_glass::soft_hover(theme::r_8()))
         });
     if animate && crate::motion::enabled() {
         face.with_animation("active-tab-face", crate::motion::fast(), |el, t| {

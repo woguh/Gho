@@ -1199,6 +1199,8 @@ impl Explorer {
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         self.quick_look = !self.quick_look;
         if !self.quick_look {
+            let owner = cx.entity_id();
+            self.media.update(cx, |store, _| store.want_filmstrip(owner, Vec::new()));
             self.audio_look.take();
             self.video_look.take();
         }
@@ -2749,6 +2751,100 @@ impl Explorer {
             .into_any_element()
     }
 
+    /// A bounded neighborhood in the same order as the file grid or search results.
+    /// Never enumerate a directory or decode full images on the render thread.
+    fn photo_strip(&self, card: gpui::Size<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cursor = self.current_cursor()?;
+        if !self.show_thumbnails || card.height < theme::scaled_px(300.) {
+            return None;
+        }
+        let edge = theme::scaled_px(44.);
+        let gap = theme::s_4();
+        let slots = [7usize, 5, 3].into_iter()
+            .find(|&count| (edge + gap) * count as f32 + theme::s_12() <= card.width)?;
+        let view = if self.search_mode { None } else { self.view() };
+        let results = self.search_results.as_ref();
+        let entry_at = |ix: usize| {
+            if self.search_mode {
+                results?.hits.get(ix).map(|hit| &hit.entry)
+            } else {
+                view.as_ref()?.get(ix)
+            }
+        };
+        if !arke_core::filetype::can_thumbnail(entry_at(cursor)?) {
+            return None;
+        }
+        let mut photos = Vec::with_capacity(slots);
+        let mut left = cursor;
+        let mut right = cursor;
+        photos.push(cursor);
+        for _ in 0..24 {
+            if left > 0 {
+                left -= 1;
+                if entry_at(left).is_some_and(arke_core::filetype::can_thumbnail) {
+                    photos.push(left);
+                }
+            }
+            if photos.len() == slots { break; }
+            right += 1;
+            if entry_at(right).is_some_and(arke_core::filetype::can_thumbnail) {
+                photos.push(right);
+            }
+            if photos.len() == slots || (left == 0 && entry_at(right).is_none()) { break; }
+        }
+        if photos.len() < 2 { return None; }
+        photos.sort_unstable();
+        let mut keys = Vec::with_capacity(photos.len());
+        let mut tiles = Vec::with_capacity(photos.len());
+        let mut allowed_dir = None;
+        for ix in photos {
+            let entry = entry_at(ix)?;
+            let (path, _) = self.path_at(ix)?;
+            let dir = path.parent()?;
+            if allowed_dir.as_deref() != Some(dir) {
+                if !self.media_ok(dir, cx) { continue; }
+                allowed_dir = Some(dir.to_path_buf());
+            }
+            let key = crate::media::MediaKey::at(path, entry, Some(96))?;
+            let media = self.media.read(cx);
+            let exact = media.get(&key);
+            let needs_key = exact.is_some();
+            let picture = exact.or_else(|| media.get_or_nearby(&key));
+            // Keep loaded strip images in the wanted set while the card is open.
+            // An existing grid image at another resolution needs no second decode.
+            if needs_key || picture.is_none() { keys.push(key); }
+            let active = ix == cursor;
+            tiles.push(div()
+                .id(("photo-thumb", ix))
+                .debug_selector(move || format!("photo-thumb-{ix}"))
+                .a11y_button(entry.name.to_string())
+                .tooltip(crate::workspace::tooltip(entry.name.to_string()))
+                .aria_selected(active)
+                .size(edge).flex_none().flex().items_center().justify_center()
+                .rounded(theme::r_8()).p(theme::s_2())
+                .border_2().border_color(if active { theme::signal() } else { theme::clear() })
+                .bg(theme::wash())
+                .when(!active, |d| d.cursor_pointer().hover(|s| s.bg(theme::wash_strong()).border_color(theme::line_strong())))
+                .child(match picture {
+                    Some(image) => img(image).size_full().rounded(theme::r_4())
+                        .object_fit(ObjectFit::Cover).into_any_element(),
+                    None => kind_icon(FileKind::Image, theme::icon()),
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if !active { this.select_index(ix, cx); }
+                })));
+        }
+        if tiles.len() < 2 { return None; }
+        if self.quick_look {
+            let owner = cx.entity_id();
+            self.media.update(cx, |store, _| store.want_filmstrip(owner, keys));
+        }
+        Some(div().id("photo-strip").debug_selector(|| "photo-strip".to_owned())
+            .h(photo_strip_height()).flex_none().flex().items_center().justify_center()
+            .gap(gap).children(tiles).into_any_element())
+    }
+
     /// Quick Look: a large card over the dimmed window. Images and PDFs sit edge to edge on a
     /// stage; the title bar names the item and holds its actions; the bottom bar shows the keys
     /// and where the item is in the list. Arrow keys still move the cursor and the card follows.
@@ -2765,6 +2861,12 @@ impl Explorer {
         let preview = self.preview.as_ref()?;
         let viewport = window.viewport_size();
         let size = look_card(viewport);
+        let strip = self.photo_strip(size, cx);
+        self.zoom.strip_height.set(if strip.is_some() { photo_strip_height() } else { px(0.) });
+        if strip.is_none() && self.quick_look {
+            let owner = cx.entity_id();
+            self.media.update(cx, |store, _| store.want_filmstrip(owner, Vec::new()));
+        }
         let card = div()
             .id("quick-look")
             .a11y_lazy(gpui::Role::Dialog, || preview.entry.name.to_string())
@@ -2799,6 +2901,7 @@ impl Explorer {
                     .children(self.quick_look_arrow(false, cx))
                     .children(self.quick_look_arrow(true, cx)),
             )
+            .children(strip)
             .child(self.quick_look_footer(preview, size.width));
         if let Some(id) = leaving {
             // Dismissed: veil and card fade out together. The veil lets clicks through to the list
@@ -2886,12 +2989,12 @@ impl Explorer {
                 .items_center()
                 .justify_center()
                 .rounded(theme::R_FULL)
-                .bg(gpui::rgba(0xf6f6f6e6))
+                .bg(theme::preview_arrow_fill())
                 .border_1()
-                .border_color(gpui::rgba(0x10101470))
+                .border_color(theme::preview_arrow_edge())
                 .shadow(theme::elev_float())
                 .cursor_pointer()
-                .hover(|d| d.bg(gpui::rgb(0xffffff)))
+                .hover(|d| d.bg(theme::media_white()))
                 .a11y_button(label.clone())
                 .tooltip(super::tooltip(label.into_owned()))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2903,7 +3006,7 @@ impl Explorer {
                     gpui::svg()
                         .path(crate::assets::Icon::ChevronRight.path())
                         .size(theme::icon())
-                        .text_color(gpui::rgb(0x202026))
+                        .text_color(theme::preview_arrow_ink())
                         .with_transformation(gpui::Transformation::rotate(gpui::radians(rotation))),
                 )
                 .into_any_element(),
@@ -3399,6 +3502,10 @@ pub(crate) fn look_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     )
 }
 
+fn photo_strip_height() -> Pixels {
+    theme::scaled_px(52.)
+}
+
 /// Quick Look's stage (between the title and bottom bars and their hairlines) for a window.
 fn look_stage(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     let card = look_card(viewport);
@@ -3658,6 +3765,7 @@ fn pdf_pad_bottom() -> gpui::Pixels {
 /// documents, listings, PDF pages) zooms in steps with Ctrl+wheel, kept from item to item until
 /// Quick Look closes.
 pub(crate) struct Zoom {
+    strip_height: Cell<Pixels>,
     /// Step in [`DOC_ZOOMS`] for everything but images
     doc: usize,
     /// Wheel notches not yet turned into a document zoom step or a page turn (touchpads send
@@ -3681,6 +3789,7 @@ pub(crate) struct Zoom {
 impl Default for Zoom {
     fn default() -> Self {
         Self {
+            strip_height: Cell::new(px(0.)),
             doc: DOC_ZOOM_NORMAL,
             wheel: 0.,
             on: false,
@@ -4373,7 +4482,9 @@ impl Explorer {
         } else {
             // Compute the fit rect ourselves; GPUI's img sizes by the image ratio and crops
             // portrait photos.
-            let area = Bounds::new(Point::default(), self.look_area());
+            let mut stage = self.look_area();
+            stage.height = (stage.height - self.zoom.strip_height.get()).max(px(1.));
+            let area = Bounds::new(Point::default(), stage);
             let fit = shown_rect(area, width, height, window.scale_factor());
             img(Arc::clone(image))
                 .absolute()

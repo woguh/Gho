@@ -228,6 +228,12 @@ sel.copy_to:
   en: Copy to %{name}
 sel.move_to:
   en: Move to %{name}
+sel.quick_preview:
+  en: "Quick Look"
+sel.extract_folder:
+  en: "Extract to a new folder"
+sel.zip_selection:
+  en: "Compress selection to ZIP"
 sel.open:
   en: Open
 sel.cut:

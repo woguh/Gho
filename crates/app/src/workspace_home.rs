@@ -333,10 +333,11 @@ impl Workspace {
             .gap(theme::s_8())
             .rounded(theme::r_8())
             .cursor_pointer()
-            .when(open, |d| d.bg(theme::selection()).text_color(theme::text()))
+            .when(open, |d| d.child(self.sidebar_highlight(std::path::Path::new(":home"))).text_color(theme::text()))
             .when(!open, |d| {
                 d.text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                    .hover(|s| s.text_color(theme::text()))
+                    .when(!crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
             })
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::button(theme::r_8())))
             .child(

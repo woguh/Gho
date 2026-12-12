@@ -357,6 +357,53 @@ impl Explorer {
             ))
     }
 
+    // Keep the fixed commands in place. Only the final slot changes with the selection.
+    fn suggested_action(&self) -> Option<SuggestedAction> {
+        if self.search_mode || self.selection.is_empty() {
+            return None;
+        }
+        if self.selection.len() > 1 {
+            return Some(SuggestedAction::Compress);
+        }
+        let view = self.view()?;
+        let entry = view.get(self.current_cursor()?)?;
+        if !self.selection.contains(&entry.name) {
+            return None;
+        }
+        Some(SuggestedAction::single(file_kind(entry), &entry.name))
+    }
+
+    fn smart_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use SuggestedAction as A;
+        let action = self.suggested_action()?;
+        let (icon, label) = match action {
+            A::Tab => (Icon::TabOpen, t!("menu.open_in_new_tab")),
+            A::Preview => (Icon::Preview, t!("sel.quick_preview")),
+            A::Extract => (Icon::Zip, t!("sel.extract_folder")),
+            A::Compress => (Icon::Zip, t!("sel.zip_selection")),
+            A::Properties => (Icon::Info, t!("menu.properties")),
+        };
+        Some(action_button(
+            "sel-suggested", icon, label, Tone::Normal, true,
+            cx.listener(move |this, _: &ClickEvent, w, cx| {
+                if this.suggested_action() != Some(action) {
+                    return;
+                }
+                match action {
+                    A::Tab => this.open_in_new_tab(&super::OpenInNewTab, w, cx),
+                    A::Preview => this.space_preview(cx),
+                    A::Extract => {
+                        if let Some((path, false)) = this.current_cursor().and_then(|ix| this.path_at(ix)) {
+                            this.extract_archive(path, false, None, cx);
+                        }
+                    }
+                    A::Compress => this.start_compress(&this.menu_targets(), cx),
+                    A::Properties => this.show_properties(&super::ShowProperties, w, cx),
+                }
+            }),
+        ).into_any_element())
+    }
+
     pub(super) fn render_selection_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         // Action buttons stay icon-only to leave room for the selection summary.
         let compact = true;
@@ -452,6 +499,9 @@ impl Explorer {
                 compact,
                 cx.listener(|this, _: &ClickEvent, w, cx| this.delete_files(&DeleteFiles, w, cx)),
             ))
+            .when(!crowded && !self.pane.split && self.paper_width >= theme::scaled_px(800.), |d| {
+                d.children(self.smart_button(cx))
+            })
             .child(div().flex_1())
             .child(clear_selection_button(
                 compact,
@@ -664,8 +714,7 @@ impl Explorer {
             .px(theme::s_16())
             .h_full()
             .id("selection-footer")
-            .rounded_tl(theme::r_12())
-            .rounded_tr(theme::r_12())
+            .map(theme::footer_corners)
             .bg(theme::frame_solid())
             .text_size(theme::fs_13())
             .font_weight(theme::FW_STRONG)
@@ -1147,6 +1196,30 @@ impl Explorer {
         }
     }
 
+    // Fade only freshly decoded images. Recycling a grid row or revisiting a cached
+    // folder must not restart the reveal or delay interaction with the tile.
+    fn grid_visual(
+        &self,
+        share: bool,
+        entry: &Entry,
+        image: Option<Arc<RenderImage>>,
+        size: Pixels,
+        icon: Pixels,
+        cx: &App,
+    ) -> AnyElement {
+        let progress = image.as_ref().and_then(|img| self.media.read(cx).reveal_progress(img));
+        let visual = listed_visual(share, entry, image, size, icon);
+        let Some(t) = progress else { return visual };
+        let layer = || div().absolute().inset_0().flex().items_center().justify_center();
+        div().size(size).relative()
+            .child(layer().opacity(1. - t).child(listed_visual(share, entry, None, size, icon)))
+            .child(layer().opacity(t).child(visual))
+            .child(gpui::canvas(|_, _, _| (), |_, _, window, _| {
+                window.request_animation_frame();
+            }).absolute().size_0())
+            .into_any_element()
+    }
+
     pub(super) fn render_tile_rows(
         &mut self,
         rows: Vec<Range<usize>>,
@@ -1230,8 +1303,8 @@ impl Explorer {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(listed_visual(
-                                        shares, entry, image, tile.image, tile.icon,
+                                    .child(self.grid_visual(
+                                        shares, entry, image, tile.image, tile.icon, cx,
                                     )),
                             )
                             .child(label)
@@ -1726,7 +1799,7 @@ impl Explorer {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(entry_visual(entry, image, tile.image, tile.icon)),
+                                .child(self.grid_visual(false, entry, image, tile.image, tile.icon, cx)),
                         )
                         .child(self.tile_label(ix, entry, None, cx))
                         .into_any_element()
@@ -2560,6 +2633,7 @@ fn action_button(
     let label = SharedString::from(label.to_string());
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .a11y_button(label.clone())
         .group(id)
         .h(theme::h_ctl_sm())
@@ -2866,7 +2940,7 @@ pub(super) fn caption_group(window: &Window) -> gpui::Div {
                     .size(theme::icon())
                     .text_color(theme::text_muted())
                     .when(close, |d| {
-                        d.group_hover(id, |s| s.text_color(gpui::rgb(0xffffff)))
+                        d.group_hover(id, |s| s.text_color(theme::media_white()))
                     }),
             )
     };
@@ -3038,6 +3112,38 @@ fn rename_balloon(problem: NameError) -> impl IntoElement {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SuggestedAction {
+    Tab,
+    Preview,
+    Extract,
+    Compress,
+    Properties,
+}
+
+impl SuggestedAction {
+    fn single(kind: FileKind, name: &str) -> Self {
+        match kind {
+            FileKind::Folder => Self::Tab,
+            FileKind::Image | FileKind::Video | FileKind::Audio | FileKind::Pdf
+            | FileKind::Code | FileKind::Text | FileKind::Presentation => Self::Preview,
+            _ if arke_core::archive::archive_kind(name).is_some() => Self::Extract,
+            _ => Self::Properties,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn suggested_toolbar_matches_selection() {
+    use SuggestedAction as A;
+    assert_eq!(A::single(FileKind::Folder, "a.zip"), A::Tab);
+    assert_eq!(A::single(FileKind::Image, "a.jpg"), A::Preview);
+    assert_eq!(A::single(FileKind::Archive, "a.zip"), A::Extract);
+    assert_eq!(A::single(FileKind::Archive, "a.unknown"), A::Properties);
+    assert_eq!(A::single(FileKind::Executable, "a.exe"), A::Properties);
+}
+
 /// Item visual: thumbnail or system icon if available (thumbnails fill `image_size`), else the
 /// layered kind icon (`icon_size`).
 pub(crate) fn entry_visual(
@@ -3117,7 +3223,7 @@ fn folder_with_preview(image: Arc<RenderImage>, size: Pixels) -> AnyElement {
                 .w(size * 0.72)
                 .h(size * 0.40)
                 .rounded(size * 0.035)
-                .bg(gpui::rgb(0xffefbd))
+                .bg(theme::folder_liner())
                 .overflow_hidden()
                 .child(img(image).size_full().object_fit(ObjectFit::Contain)),
         )
@@ -3149,7 +3255,7 @@ fn film_frame(image: Arc<RenderImage>, size: Pixels) -> AnyElement {
                 div()
                     .size(rail * 0.48)
                     .rounded(px(1.))
-                    .bg(gpui::rgb(0xd0d4dc))
+                    .bg(theme::film_hole())
             }))
     };
     div()
@@ -3159,7 +3265,7 @@ fn film_frame(image: Arc<RenderImage>, size: Pixels) -> AnyElement {
         .h(height)
         .rounded(theme::r_4())
         .overflow_hidden()
-        .bg(gpui::rgb(0x171a21))
+        .bg(theme::film_edge())
         .child(strip())
         .child(
             img(image)

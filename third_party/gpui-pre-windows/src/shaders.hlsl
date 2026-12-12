@@ -1290,61 +1290,67 @@ float glass_bevel_slope(float depth) {
     return u3 * pow(max(1.0 - u3 * u, 0.00001), -0.75);
 }
 
-float3 glass_refraction(float slope) {
-    float theta = atan(slope);
-    float3 eta = float3(1.46, 1.50, 1.54);
-    return tan(theta - asin(clamp(sin(theta) / eta, -1.0, 1.0)));
+// tan(theta - asin(sin(theta) / eta)), with slope = tan(theta).
+// Algebraic form of Snell's law avoids trigonometry on every bevel pixel.
+float glass_refraction(float slope) {
+    float slope2 = slope * slope;
+    float transmitted = sqrt(2.25 + 1.25 * slope2);
+    return slope * (transmitted - 1.0) / (transmitted + slope2);
 }
 
 float4 liquid_glass_fragment(QuadFragmentInput input) : SV_Target {
     Quad quad = quads[input.quad_id];
     float2 pixel_position = input.position.xy;
     float distance = quad_sdf(pixel_position, quad.bounds, quad.corner_radii);
-    float edge_aa = max(fwidth(distance), 1.0);
-    float coverage = 1.0 - smoothstep(-edge_aa * 0.5, edge_aa * 0.5, distance);
     float2 gradient = float2(ddx(distance), ddy(distance));
+    float edge_aa = max(abs(gradient.x) + abs(gradient.y), 1.0);
+    float coverage = 1.0 - smoothstep(-edge_aa * 0.5, edge_aa * 0.5, distance);
     if (coverage == 0.0) return 0.0;
+
+    float strength = quad.border_color.s;
     float2 normal = gradient * rsqrt(max(dot(gradient, gradient), 0.0001));
-    float thickness = clamp(quad.bounds.size.y * 0.3, 4.0, 14.0);
+    float diameter = min(quad.bounds.size.x, quad.bounds.size.y);
+    float thickness = clamp(diameter * 0.32, 3.0, 16.0);
     float depth = saturate(-distance / thickness);
-    float3 travel = 0.0;
+    float travel = 0.0;
     if (depth < 1.0) {
-        travel = glass_refraction(glass_bevel_slope(depth)) * (9.0 * quad.border_color.s);
+        travel = glass_refraction(glass_bevel_slope(depth)) * min(diameter * 0.32, 8.0) * strength;
     }
-    float2 bent = pixel_position - normal * travel.g;
-    float blur = 6.0 * quad.border_color.l;
+    float2 bent = pixel_position - normal * travel;
+    float blur = 5.0 * quad.border_color.l;
     uint width, height;
     t_sprite.GetDimensions(width, height);
     float2 inv_size = rcp(float2(width, height));
     float4 backdrop = sample_glass(bent, inv_size);
-    // Very small kernels are covered by the bilinear center sample.
-    if (blur >= 0.75) {
-        float4 frosted = backdrop * 0.40;
-        frosted += (sample_glass(bent + float2(blur, 0), inv_size)
-            + sample_glass(bent - float2(blur, 0), inv_size)
-            + sample_glass(bent + float2(0, blur), inv_size)
-            + sample_glass(bent - float2(0, blur), inv_size)) * 0.15;
-        backdrop = lerp(backdrop, frosted, smoothstep(0.75, 1.4, blur));
-    }
-    // Separate red and blue samples through the bevel, while green follows the main ray.
-    if (travel.g > 0.1) {
-        float4 red_ray = sample_glass(pixel_position - normal * travel.r, inv_size);
-        float4 blue_ray = sample_glass(pixel_position - normal * travel.b, inv_size);
-        float2 channels = float2(red_ray.r, blue_ray.b) / max(float2(red_ray.a, blue_ray.a), 0.001);
-        backdrop.rb = lerp(backdrop.rb, channels * backdrop.a, saturate(travel.g * 0.12));
+    // Off-axis bilinear taps soften detail without a cross-shaped echo.
+    [branch] if (blur >= 0.75) {
+        float2 u = float2(0.87, 0.50) * blur;
+        float2 v = float2(-u.y, u.x);
+        float4 soft = (sample_glass(bent + u, inv_size) + sample_glass(bent - u, inv_size)
+                     + sample_glass(bent + v, inv_size) + sample_glass(bent - v, inv_size)) * 0.25;
+        backdrop = lerp(backdrop, soft, 0.62 * smoothstep(0.75, 1.45, blur));
     }
     float4 tint = input.background_solid;
     float3 transmitted = backdrop.rgb / max(backdrop.a, 0.001);
     float3 color = lerp(transmitted, tint.rgb, max(tint.a, 1.0 - backdrop.a));
-    float facing = dot(normal, float2(-0.6, -0.8));
-    float rim = (1.0 - smoothstep(0.20, 2.35, abs(distance))) * quad.border_color.s;
-    // A broad top reflection stays visible even over a uniform backdrop.
-    float y = saturate((pixel_position.y - quad.bounds.origin.y) / quad.bounds.size.y);
-    float sheen = (1.0 - smoothstep(0.0, 0.63, y)) * quad.border_color.s;
+    float2 uv = saturate((pixel_position - quad.bounds.origin) / quad.bounds.size);
     float light = dot(tint.rgb, float3(0.2126, 0.7152, 0.0722));
-    float inner_edge = (1.0 - smoothstep(0.4, 2.8, abs(distance + 2.8))) * quad.border_color.s;
-    color *= 1.0 - saturate((0.17 + 0.08 * light) * saturate(-facing) * inner_edge);
-    color = lerp(color, float3(0.18, 0.22, 0.26), light * y * 0.10);
-    color = lerp(color, lerp(float3(1.0, 1.0, 1.0), saturate(transmitted + 0.40), 0.24), saturate(0.075 * sheen + rim * (0.10 + 0.54 * saturate(facing))));
-    return float4(color, coverage * max(backdrop.a, tint.a) * smoothstep(0.0, 0.52, quad.border_color.s));
+    // Let a narrow reflection travel across the crown and a softer one return
+    // along the opposite lower edge. Keep the optical center clear for labels.
+    float focus = quad.border_color.a;
+    float dx = (uv.x - focus) * min(quad.bounds.size.x / diameter, 4.0);
+    float glint = rcp(1.0 + 12.0 * dx * dx);
+    float lower = saturate(normal.y * 0.5 + 0.5);
+    float key = saturate(dot(normal, float2(-0.55, -0.83)));
+    float rim = 1.0 - smoothstep(0.0, 1.55 * edge_aa, abs(distance));
+    float cusp = 1.0 - smoothstep(0.0, 0.78, depth);
+    float crown = 1.0 - smoothstep(0.0, 0.48, uv.y);
+    float reflection = rim * (0.09 + 0.32 * key + 0.56 * glint * (1.0 - lower)
+                       + 0.26 * lower * smoothstep(0.3, 0.96, uv.x))
+                     + cusp * (0.038 + 0.07 * glint) + crown * (0.04 + 0.09 * glint);
+    float shade = (0.10 + 0.16 * light) * lower * cusp * (1.0 - rim)
+                + light * (0.055 * uv.y + 0.10 * rim);
+    color *= 1.0 - saturate(strength * shade);
+    color = lerp(color, 1.0, saturate(strength * reflection));
+    return float4(color, coverage * max(backdrop.a, tint.a) * smoothstep(0.0, 0.52, strength));
 }
