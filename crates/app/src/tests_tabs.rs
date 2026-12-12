@@ -2345,6 +2345,13 @@ fn ctrl_t_opens_home_again_and_again(cx: &mut TestAppContext) {
             assert_eq!(ws.shown_page_for_test(), Some(home.clone()));
         });
     }
+    ws.update_in(cx, |ws, window, cx| ws.activate(1, window, cx));
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        assert_eq!(ws.shown_page_for_test(), Some(home.clone()));
+        assert!(ws.active_view().read(cx).current_path().is_none());
+        assert!(!first.read(cx).media_visible.get());
+    });
     // From another tab too: a new one, not a switch to the tab with Home.
     ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
     cx.simulate_keystrokes("ctrl-t");
@@ -2357,9 +2364,18 @@ fn ctrl_t_opens_home_again_and_again(cx: &mut TestAppContext) {
                 .iter()
                 .filter(|t| **t == home)
                 .count(),
-            1,
-            "one Home page; the others show their folder"
+            3,
+            "each Home tab keeps its own page"
         );
+        assert_eq!(ws.session_snapshot(cx).tabs.iter().filter(|tab| tab.home).count(), 3);
+    });
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-shift-t");
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        assert_eq!(ws.shown_page_for_test(), Some(home.clone()));
+        assert_eq!(ws.session_snapshot(cx).tabs.iter().filter(|tab| tab.home).count(), 3);
     });
 }
 

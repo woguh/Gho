@@ -232,7 +232,23 @@ pub(crate) fn zoom(view: ViewMode, size: IconSize, steps: i32) -> Option<ZoomTar
 impl Explorer {
     /// The grid's tile metrics at the current icon size.
     pub(crate) fn tile(&self) -> theme::Tile {
-        self.icon_size.tile()
+        self.icon_frame.unwrap_or(self.icon_size).tile()
+    }
+
+    // Use one size for layout, painting and hit testing throughout a frame.
+    pub(super) fn advance_zoom(&mut self, window: &Window) {
+        let Some((from, start)) = self.icon_transition else { return };
+        let t = start.elapsed().as_secs_f32() / crate::motion::FAST.as_secs_f32();
+        if t >= 1. || !crate::motion::enabled() || self.view_mode != ViewMode::Icons {
+            self.icon_frame = None;
+            self.icon_transition = None;
+            self.recenter_grid = true;
+            return;
+        }
+        let value = f32::from(from.0)
+            + (f32::from(self.icon_size.0) - f32::from(from.0)) * crate::motion::ease_out(t);
+        self.icon_frame = Some(IconSize(value.round() as u16));
+        window.request_animation_frame();
     }
 
     /// The user picked an icon size: show Icons at that size and remember it for this folder.
@@ -240,12 +256,17 @@ impl Explorer {
         if self.view_mode == ViewMode::Icons && self.icon_size == size {
             return;
         }
-        // Another layout brightens in; a size change within Icons (slider, Ctrl+wheel) is direct
-        // manipulation and stays instant.
+        let from = self.icon_frame.unwrap_or(self.icon_size);
+        let tween = self.view_mode == ViewMode::Icons && crate::motion::enabled()
+            && from.0.abs_diff(size.0) > IconSize::GRAIN;
         if self.view_mode != ViewMode::Icons {
             self.view_cue.fire();
         }
         self.set_icon_size(size);
+        if tween {
+            self.icon_transition = Some((from, std::time::Instant::now()));
+            self.icon_frame = Some(from);
+        }
         self.set_view_mode(ViewMode::Icons, cx);
         self.remember_folder_view(cx);
         cx.notify();
@@ -254,6 +275,8 @@ impl Explorer {
     /// Shows `size` without recording it anywhere.
     pub(super) fn set_icon_size(&mut self, size: IconSize) {
         if self.icon_size != size {
+            self.icon_frame = None;
+            self.icon_transition = None;
             self.icon_size = size;
             // Column count changes with the tile width: keep the cursor in view once it's known.
             self.recenter_grid = self.view_mode == ViewMode::Icons;
@@ -368,7 +391,7 @@ impl Explorer {
 
     /// Decode size for grid thumbnails at the current icon size and display scale.
     pub(crate) fn thumbnail_px(&self) -> u32 {
-        arke_core::thumbs::source_size(f32::from(self.tile().image), self.ui_scale)
+        arke_core::thumbs::source_size(f32::from(self.icon_size.tile().image), self.ui_scale)
     }
 }
 

@@ -324,13 +324,13 @@ impl Workspace {
                 Some((e.display_path()?.to_path_buf(), e.history.clone()))
             })
             .collect();
-        let home_tab = self.home_page.as_ref().and_then(|p| self.tab_of(&p.owner));
+
         (!panes.is_empty()).then(|| MovedTab {
             active_pane: tab.active_pane.min(panes.len() - 1),
             ratio: tab.ratio,
             pinned: tab.pinned,
             synced: tab.synced && panes.len() > 1,
-            home: home_tab == Some(ix),
+            home: self.tab_has_home(ix),
             panes,
         })
     }
@@ -408,6 +408,7 @@ impl Workspace {
         tab.synced = moved.synced && tab.is_split();
         self.active = ix;
         if moved.home {
+            self.park_home();
             self.open_home_as(false, false, window, cx);
         }
         self.focus_active(window, cx);

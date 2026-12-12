@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, Context, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AnimationExt, AnyElement, Bounds, Context, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, canvas, div, point, prelude::*, px,
 };
 
@@ -281,6 +281,9 @@ impl Explorer {
                     .bg(theme::signal_wash())
                     .border_1()
                     .border_color(theme::signal_line())
+                    .with_animation("selection-appear", crate::motion::menu_enter(), |el, t| {
+                        el.opacity(0.35 + 0.65 * t)
+                    })
                     .into_any_element(),
             );
         }

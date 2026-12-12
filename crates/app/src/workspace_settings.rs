@@ -150,13 +150,17 @@ const BASIC_SETTINGS_SECTIONS: usize = 4;
 
 impl SettingsPage {
     pub(super) fn scroll_to_category(&mut self, category: usize) {
+        self.select_category(category);
+        self.scroll.scroll_to_top_of_item(category);
+    }
+
+    fn select_category(&mut self, category: usize) {
         self.wheel.cancel();
         self.category = category;
         self.search_jump = None;
         self.dropdown = None;
         self.font_picker_open = false;
         LAST_TOGGLE.set(None);
-        self.scroll.scroll_to_top_of_item(category);
     }
 }
 
@@ -942,12 +946,26 @@ impl Workspace {
             let panel = Rc::downgrade(&page.dropdown_panel);
             let shown = Rc::downgrade(&page.dropdown_shown);
             let serial = dropdown.popup.serial();
+            let closing = std::cell::Cell::new(None);
             Rc::new(move |_, window, cx| {
-                if shown.upgrade()?.get() != serial {
+                let current = shown.upgrade()?.get();
+                let build = panel.upgrade()?.borrow().clone()?;
+                if current == serial {
+                    return Some(build(window, cx));
+                }
+                if current != 0 || !crate::motion::enabled() {
                     return None;
                 }
-                let build = panel.upgrade()?.borrow().clone()?;
-                Some(build(window, cx))
+                let start = closing.get().unwrap_or_else(std::time::Instant::now);
+                closing.set(Some(start));
+                let t = start.elapsed().as_secs_f32() / crate::motion::EXIT.as_secs_f32();
+                if t >= 1. {
+                    return None;
+                }
+                crate::popup::pass_mouse_through(window);
+                window.request_animation_frame();
+                Some(div().opacity(1. - crate::motion::ease_in_out(t))
+                    .child(build(window, cx)).into_any_element())
             })
         };
         dropdown.popup.ensure_handed(
@@ -1178,10 +1196,15 @@ impl Workspace {
                                 .child(title.to_string()),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(page) = &mut this.settings_panel {
                             page.search.update(cx, |input, cx| input.set_text("", cx));
-                            page.scroll_to_category(ix);
+                            if searching {
+                                page.scroll_to_category(ix);
+                            } else {
+                                page.select_category(ix);
+                                page.wheel.reveal_section(&page.scroll, ix, cx.entity_id(), window);
+                            }
                         }
                         cx.notify();
                     }))
@@ -1336,6 +1359,7 @@ impl Workspace {
                     cx.defer(move |cx| {
                         let _ = workspace.update(cx, |this, cx| {
                             if let Some(page) = &mut this.settings_panel
+                                && !page.wheel.revealing()
                                 && page.scroll.top_item().min(last) == section
                                 && page.category != section
                             {

@@ -125,10 +125,11 @@ fn flip_offsets(old: &[(u64, f32, f32)], new_order: &[u64]) -> Vec<(u64, f32)> {
 }
 
 /// Whether dragging `from` past `over` (start and length along the strip) at `pos` should move it.
-/// The cursor has to cross the midline in either direction so touching an edge does not swap.
+/// A small dead band prevents back-and-forth swaps when hovering near a midpoint.
 fn crosses(from: usize, over: usize, pos: f32, start: f32, len: f32) -> bool {
     let mid = start + len / 2.;
-    (from < over && pos > mid) || (from > over && pos < mid)
+    let snap = (len * 0.03).min(5.);
+    (from < over && pos > mid + snap) || (from > over && pos < mid - snap)
 }
 
 impl Workspace {
@@ -608,6 +609,9 @@ mod tests {
     #[test]
     fn swaps_only_past_the_midline() {
         // Dragging forward swaps only past the next tab's midline.
+        assert!(!crosses(0, 1, 94., 0., 184.));
+        assert!(!crosses(1, 0, 90., 0., 184.));
+        assert!(crosses(0, 1, 98., 0., 184.));
         assert!(!crosses(0, 1, 40., 32., 30.));
         assert!(crosses(0, 1, 48., 32., 30.));
         // Dragging backward swaps only past the previous tab's midline.

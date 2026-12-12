@@ -768,6 +768,8 @@ pub(crate) struct Explorer {
     pub(crate) view_mode: ViewMode,
     /// Icon size of the Icons view (`explorer_icons.rs`), remembered per folder with the view.
     pub(crate) icon_size: IconSize,
+    icon_transition: Option<(IconSize, Instant)>,
+    icon_frame: Option<IconSize>,
     /// The grid's column count is about to change (new icon size or view): scroll the cursor back
     /// into view once the new count is known.
     recenter_grid: bool,
@@ -786,6 +788,8 @@ pub(crate) struct Explorer {
     /// Current grid column count, computed from the width during render.
     pub(crate) grid_cols: usize,
     pub(crate) media: Entity<MediaStore>,
+    pub(crate) media_visible: std::cell::Cell<bool>,
+    deferred_folder: Option<PathBuf>,
     /// Parent window (HWND) for file operation dialogs.
     owner: Option<isize>,
     pub(crate) renaming: Option<ops::Renaming>,
@@ -970,7 +974,7 @@ impl Explorer {
     )]
     pub(crate) fn new(
         services: Services,
-        start_path: PathBuf,
+        start_path: impl Into<Option<PathBuf>>,
         bench: Option<Bench>,
         started_at: Instant,
         window: &mut Window,
@@ -999,7 +1003,11 @@ impl Explorer {
                     this.close_quick_look(cx);
                 }
             }),
-            cx.observe(&media, |_, _, cx| cx.notify()),
+            cx.observe(&media, |this, _, cx| {
+                if this.media_visible.get() {
+                    cx.notify();
+                }
+            }),
             cx.observe(&settings, Self::on_settings_changed),
             cx.observe(&folder_views, Self::on_folder_views_changed),
             // Progress center changes (start, finish, periodic poll): repaint the top bar ring and
@@ -1124,6 +1132,8 @@ impl Explorer {
             } else {
                 defaults.1
             },
+            icon_transition: None,
+            icon_frame: None,
             icon_size: settings
                 .read(cx)
                 .settings
@@ -1138,6 +1148,8 @@ impl Explorer {
             tree: tree::Tree::new(settings.read(cx).settings.details_tree),
             grid_cols: 1,
             media,
+            media_visible: std::cell::Cell::new(true),
+            deferred_folder: None,
             owner: Self::owner_from(window),
             renaming: None,
             context_menu: None,
@@ -1226,7 +1238,9 @@ impl Explorer {
             _event_loop: event_loop,
             _subscriptions: subscriptions,
         };
-        this.navigate(start_path, NavKind::New, cx);
+        if let Some(path) = start_path.into() {
+            this.navigate(path, NavKind::New, cx);
+        }
         this
     }
 
@@ -1316,13 +1330,25 @@ impl Explorer {
 
     // ───────────────────────── Navigation ─────────────────────────
 
-    /// Path to show right now: the target while navigating, so feedback is immediate.
+    /// A fresh Home tab needs a path for session restore, but no listing until exposed.
+    pub(crate) fn defer_folder(&mut self, path: PathBuf) {
+        self.deferred_folder = Some(path);
+    }
+
+    pub(super) fn reveal_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.deferred_folder.take() {
+            self.navigate(path, NavKind::New, cx);
+        }
+    }
+
+    /// Show the destination immediately, even while navigation is in progress.
     pub(crate) fn display_path(&self) -> Option<&Path> {
         self.pending
             .as_ref()
             .map(|p| p.path.as_path())
             .or_else(|| self.model.as_ref().map(|m| m.path.as_path()))
             .or_else(|| self.failed.as_ref().map(|f| f.path.as_path()))
+            .or(self.deferred_folder.as_deref())
     }
 
     pub(crate) fn current_path(&self) -> Option<&Path> {
@@ -1377,6 +1403,7 @@ impl Explorer {
         select: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
+        self.deferred_folder = None;
         // Remote URLs in one spelling (`Path::join` adds backslashes), so history and the
         // sidebar compare them right.
         let path = arke_core::remote::canonical(path);

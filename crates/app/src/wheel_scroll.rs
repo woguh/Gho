@@ -106,6 +106,30 @@ impl WheelScroll {
         )
     }
 
+    /// Reuse the frame scheduler so a wheel event or scrollbar drag can interrupt a jump.
+    pub(crate) fn reveal_section(
+        &self, scroll: &ScrollHandle, index: usize, owner: EntityId, window: &Window,
+    ) {
+        self.cancel();
+        let Some(item) = scroll.bounds_for_item(index).filter(|_| crate::motion::enabled()) else {
+            scroll.scroll_to_top_of_item(index);
+            return;
+        };
+        let position = scroll.offset().y;
+        let target = (scroll.bounds().top() - item.top()).clamp(-scroll.max_offset().y, px(0.));
+        if position != target {
+            let now = Instant::now();
+            self.0.motion.set(Some(WheelMotion {
+                position, target, last_frame: now, reveal: Some((position, now)),
+            }));
+            self.schedule(scroll.clone(), Axis::Vertical, owner, window);
+        }
+    }
+
+    pub(crate) fn revealing(&self) -> bool {
+        self.0.motion.get().is_some_and(|motion| motion.reveal.is_some())
+    }
+
     /// Bring a newly selected horizontal tab into view using the same easing as the wheel.
     pub(crate) fn reveal_tab(
         &self,

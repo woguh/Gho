@@ -165,7 +165,7 @@ impl Explorer {
             };
             // Reserve part of the row for tabs even when a long search query expands.
             (
-                room * 0.58,
+                (room * 0.58).min((room - theme::scaled_px(300.)).max(theme::h_ctl())),
                 (row * 0.33).clamp(theme::scaled_px(220.), theme::scaled_px(360.)),
             )
         } else {

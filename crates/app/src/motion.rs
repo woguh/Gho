@@ -2,7 +2,7 @@
 //!
 //! Every animation in Gho uses one of these durations and easings:
 //!
-//! - [`FAST`] (120 ms): a control changing state in place (switch thumb).
+//! - [`FAST`] (96 ms): a control changing state in place (switch thumb).
 //! - [`MENU`] (80 ms): a context menu or submenu appearing. A short fade in place, no slide, like
 //!   Windows 11 menus: a menu is opened to pick from right away, so it shouldn't travel.
 //! - [`BASE`] (160 ms): a surface entering or moving: flyouts, dialogs, toasts, Quick Look,
@@ -39,7 +39,9 @@ use gpui::{
 };
 
 /// A control changing state in place.
-pub(crate) const FAST: Duration = Duration::from_millis(120);
+pub(crate) const FAST: Duration = Duration::from_millis(96);
+/// Press feedback must land before a quick click is released.
+pub(crate) const PRESS: Duration = Duration::from_millis(55);
 /// A context menu appearing.
 pub(crate) const MENU: Duration = Duration::from_millis(80);
 /// A surface entering or moving.
@@ -132,7 +134,7 @@ pub(crate) fn fast() -> Animation {
 
 /// A dismissed surface leaving ([`EXIT`], linear progress: [`slide_out`] eases the motion in).
 pub(crate) fn exit() -> Animation {
-    Animation::new(EXIT)
+    Animation::new(EXIT).with_easing(ease_in_out)
 }
 
 /// Element at progress `t` (0 to 1): fades in and slides from offset (`dx`, `dy`) into place.

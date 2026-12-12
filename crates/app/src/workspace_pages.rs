@@ -11,7 +11,7 @@ use crate::assets::Icon;
 /// The owning tab: its list view (which side in dual pane) and the folder it was on when the page opened.
 #[derive(Clone, Debug)]
 pub(super) struct Owner {
-    view: EntityId,
+    pub(super) view: EntityId,
     path: Option<PathBuf>,
     /// The tab was opened just for this page, so closing the page closes the tab too.
     own_tab: bool,
@@ -141,7 +141,7 @@ impl Workspace {
         if self.recycle_page.as_ref().is_some_and(|p| owns(&p.owner)) {
             return Some((rust_i18n::t!("recycle.title").into_owned(), Icon::Trash));
         }
-        if self.home_page.as_ref().is_some_and(|p| owns(&p.owner)) {
+        if self.home_page.as_ref().is_some_and(|p| owns(&p.owner)) || self.parked_homes.contains_key(&view) {
             return Some((rust_i18n::t!("home.title").into_owned(), Icon::KfHome));
         }
         if self.whats_new.as_ref().is_some_and(|p| owns(&p.owner)) {

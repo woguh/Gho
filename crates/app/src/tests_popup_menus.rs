@@ -330,12 +330,18 @@ fn open_new_tab_dropdown_scrolled(
     cx.simulate_resize(size(px(1200.), px(640.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    cx.simulate_event(gpui::ScrollEvent {
-        position: point(px(700.), px(400.)),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))),
-        ..gpui::ScrollEvent::default()
-    });
-    cx.run_until_parked();
+    // Appearance now shares a continuous scroll area with the other sections.
+    for _ in 0..10 {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(700.), px(400.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-160.))),
+            ..gpui::ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        if cx.debug_bounds("new-tab").is_some_and(|b| b.center().y < px(440.)) {
+            break;
+        }
+    }
     let scrolled = ws
         .update(cx, |ws, _| ws.settings_scroll_for_test())
         .unwrap()
@@ -402,12 +408,12 @@ fn a_settings_dropdown_opened_with_the_mouse_shows_no_keyboard_cursor(cx: &mut T
         ws.update(cx, |ws, _| ws.settings_dropdown_cursor_for_test())
             .expect("open")
     };
-    // The current choice is "Follow system", the first row.
+    // The default Ctrl+T choice is the first row.
     assert_eq!(cursor(cx), (0, false), "no keyboard cursor shown");
     let popup = popups(cx)[0];
     let mut popup_cx = VisualTestContext::from_window(popup, &cx.cx);
     let row = popup_cx
-        .debug_bounds("language-2")
+        .debug_bounds("new-tab-2")
         .expect("third row drawn in the list's window");
     popup_cx.simulate_mouse_move(row.center(), None, Modifiers::none());
     popup_cx.run_until_parked();

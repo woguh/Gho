@@ -127,6 +127,7 @@ struct ScaleToast {
 
 /// A closed tab: folder of each pane, its index, and which pane was active.
 struct ClosedTab {
+    home: bool,
     paths: Vec<PathBuf>,
     at: usize,
     active_pane: usize,
@@ -314,7 +315,8 @@ struct DraggedTab {
     split_titles: Option<Vec<SharedString>>,
     active_pane: usize,
     width: Option<gpui::Pixels>,
-    strip_grab: Option<(gpui::Bounds<gpui::Pixels>, gpui::Pixels)>,
+    strip_grab: Option<(gpui::Bounds<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,
+    snap_slots: Vec<gpui::Pixels>,
 }
 
 impl Render for DraggedTab {
@@ -341,16 +343,27 @@ impl Render for DraggedTab {
                 .child(pindrop::action_label())
         });
         let pointer = window.mouse_position();
-        let strip_offset = self.strip_grab.and_then(|(bounds, grab_y)| {
-            (pointer.y >= bounds.top() && pointer.y <= bounds.bottom())
-                .then_some(bounds.top() + grab_y - pointer.y)
+        let strip_offset = self.strip_grab.and_then(|(bounds, grab)| {
+            let margin = theme::s_4();
+            if pointer.y < bounds.top() - margin || pointer.y > bounds.bottom() + margin {
+                return None;
+            }
+            // Attract the preview near slot centers without moving the pointer or drop target.
+            let center = pointer.x - grab.x + bounds.size.width / 2.;
+            let radius = theme::scaled_px(18.);
+            let snap = self.snap_slots.iter().find_map(|slot| {
+                let delta = *slot - center;
+                let distance = delta.abs() / radius;
+                (distance < 1.).then(|| delta * (1. - crate::motion::ease_in_out(distance)))
+            }).unwrap_or_default();
+            Some((snap, bounds.top() + grab.y - pointer.y))
         });
         let row = div()
             .map(tabghost::tab_content_style)
             .relative()
             .when_some(self.width, |d, width| d.w(width))
-            .when_some(strip_offset, |d, offset| {
-                d.top(offset)
+            .when_some(strip_offset, |d, (snap, offset)| {
+                d.left(snap).top(offset)
                     .child(tabghost::joined_tab_surface(false))
                     .child(
                         div()
@@ -458,6 +471,7 @@ pub(crate) struct Workspace {
     /// Open Recycle Bin page.
     recycle_page: Option<recycle_page::RecyclePage>,
     home_page: Option<home_page::HomeView>,
+    parked_homes: std::collections::HashMap<gpui::EntityId, home_page::HomeView>,
     whats_new: Option<whats_new_page::WhatsNewView>,
     /// The tab a page tab is being opened from, until the page takes it as its opener.
     page_opener: Option<gpui::EntityId>,
@@ -894,6 +908,7 @@ impl Workspace {
             settings_panel: None,
             recycle_page: None,
             home_page: None,
+            parked_homes: Default::default(),
             whats_new: None,
             page_opener: None,
             startup: if start_default {
@@ -1034,7 +1049,7 @@ impl Workspace {
                 0
             } else {
                 let at = if reuse_first { self.tabs.len() } else { next };
-                self.insert_tab(first.clone(), at, false, window, cx)
+                self.insert_pane_tab(first.clone(), at, false, saved.home && saved.active_pane == 0, window, cx)
             };
             next = tab_ix + 1;
             if let Some(second) = saved.panes.get(1) {
@@ -1051,6 +1066,7 @@ impl Workspace {
             if saved.home {
                 // Home over its folder, as it was left; back shows the folder.
                 self.active = tab_ix;
+                self.park_home();
                 self.open_home_as(false, false, window, cx);
             }
         }
@@ -1058,7 +1074,7 @@ impl Workspace {
 
     /// Snapshot of this window's tabs for the last session. Panes without a path are skipped.
     pub(crate) fn session_snapshot(&self, cx: &App) -> crate::settings::Session {
-        let home_tab = self.home_page.as_ref().and_then(|p| self.tab_of(&p.owner));
+
         let tabs: Vec<crate::settings::SessionTab> = self
             .tabs
             .iter()
@@ -1074,7 +1090,7 @@ impl Workspace {
                     ratio: tab.ratio,
                     pinned: tab.pinned,
                     synced: tab.synced && panes.len() > 1,
-                    home: home_tab == Some(ix),
+                    home: self.tab_has_home(ix),
                     panes,
                 })
             })
@@ -1300,6 +1316,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Pane {
+        self.create_pane(path, bench, started_at, false, window, cx)
+    }
+
+    fn create_pane(
+        &mut self, path: PathBuf, bench: Option<Bench>, started_at: Instant,
+        deferred: bool, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Pane {
         let services = self.services.clone();
         // The new pane's shell query is asynchronous. Seed it before Home or the
         // sidebar can render a frame with generic icons for known folders.
@@ -1307,7 +1330,12 @@ impl Workspace {
             .map(|tab| tab.view().read(cx).places.clone())
             .unwrap_or_default();
         let view = cx.new(|cx| {
-            let mut explorer = Explorer::new(services, path, bench, started_at, window, cx);
+            let mut path = Some(path);
+            let start = if deferred { None } else { path.take() };
+            let mut explorer = Explorer::new(services, start, bench, started_at, window, cx);
+            if let Some(path) = path {
+                explorer.defer_folder(path);
+            }
             explorer.places = places;
             explorer
         });
@@ -1606,7 +1634,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
-        let pane = self.make_pane(path, None, Instant::now(), window, cx);
+        self.insert_pane_tab(path, at, activate, false, window, cx)
+    }
+
+    fn insert_pane_tab(
+        &mut self, path: PathBuf, at: usize, activate: bool, deferred: bool,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) -> usize {
+        let pane = self.create_pane(path, None, Instant::now(), deferred, window, cx);
         let at = at.clamp(self.pinned_count(), self.tabs.len());
         self.tabs.insert(at, Tab::new(pane));
         self.animate_strip(StripChange::Opening(self.tabs[at].id));
@@ -1653,6 +1688,7 @@ impl Workspace {
     /// covers the list, otherwise the list. A hidden list can't take keys, so with the list focused
     /// under a page, shortcuts such as Ctrl+W did nothing.
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_home();
         self.note_active(cx);
         let focus = self
             .page_focus(cx)
@@ -1701,6 +1737,7 @@ impl Workspace {
             self.closed.remove(0);
         }
         self.closed.push(ClosedTab {
+            home: self.tab_has_home(ix),
             active_pane: tab.active_pane.min(paths.len() - 1),
             ratio: tab.ratio,
             pinned: tab.pinned,
@@ -1724,7 +1761,7 @@ impl Workspace {
         let Some(first) = paths.next() else {
             return;
         };
-        let mut at = self.insert_tab(first, closed.at, true, window, cx);
+        let mut at = self.insert_pane_tab(first, closed.at, true, closed.home, window, cx);
         if closed.pinned {
             // Back among the pinned tabs, where it was.
             self.tabs[at].pinned = true;
@@ -1738,6 +1775,10 @@ impl Workspace {
                 tab.synced = closed.synced;
             }
             self.activate_pane(at, closed.active_pane, window, cx);
+        }
+        if closed.home {
+            self.park_home();
+            self.open_home_as(false, true, window, cx);
         }
     }
 
@@ -1923,6 +1964,7 @@ impl Workspace {
             }
             // Reopens next to the tab, on the side it was on.
             self.closed.push(ClosedTab {
+                home: false,
                 paths: vec![path],
                 at: tab_ix + side,
                 active_pane: 0,
@@ -2832,6 +2874,7 @@ impl Render for Workspace {
         // Only the first frame times the start.
         let start_clock = std::mem::take(&mut self.start_clock);
         self.last_viewport_width = window.viewport_size().width;
+        self.restore_home();
         self.sync_window_title(window, cx);
         self.drop_stale_menu();
         note_menu_open(window, self.sidebar_menu.is_some());
@@ -2850,6 +2893,12 @@ impl Render for Workspace {
         self.recycle_follow_navigation(cx);
         self.home_follow_navigation(cx);
         self.whats_new_follow_navigation(cx);
+        let covered = self.page_shown();
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            for pane in &tab.panes {
+                pane.view.read(cx).media_visible.set(ix == self.active && !covered);
+            }
+        }
         Self::whats_new_on_startup(window, cx);
         self.save_session_if_changed(window, cx);
         self.refresh_compare(cx);
@@ -3284,11 +3333,12 @@ impl Workspace {
             let t = start.elapsed().as_secs_f32() / crate::motion::BASE.as_secs_f32();
             if t >= 1. || self.dragging_tab.is_some() || !crate::motion::enabled() {
                 self.sidebar_ui.strip_change.set(None);
-                self.sidebar_ui.strip_revealed.set(None);
+                // Retarget the reveal from its current offset after the last width change.
+                self.sidebar_ui.strip_revealed.set(Some((usize::MAX, self.sidebar_ui.strip_scroll.bounds().size.width)));
                 return None;
             }
             window.request_animation_frame();
-            Some((change, crate::motion::ease_out(t)))
+            Some((change, crate::motion::ease_in_out(t)))
         });
         let pinned_width = theme::scaled_px(132.);
         let tab_width = theme::scaled_px(184.);
@@ -3299,14 +3349,15 @@ impl Workspace {
                 // Pinned tabs are narrow and don't shrink, like a browser's.
                 let tab = &self.tabs[ix];
                 let pinned = tab.pinned;
-                let minimum = theme::scaled_px(96.);
+                let mut minimum = theme::scaled_px(96.);
                 let mut width = if pinned { pinned_width } else { tab_width };
                 let mut slot = div();
                 if let Some((change, t)) = change {
                     match change {
                         StripChange::Opening(id) if id == tab.id => {
-                            width = minimum + (width - minimum) * t;
-                            slot = slot.opacity(t);
+                            width *= t;
+                            minimum *= t;
+                            slot = slot.overflow_hidden().opacity(t);
                         }
                         StripChange::Resizing(id, old) if id == tab.id => {
                             width = old + (width - old) * t;
@@ -3352,9 +3403,9 @@ impl Workspace {
                     self.sidebar_ui.strip_wheel.cancel();
                     scroll.scroll_to_item(self.active);
                 }
-            } else if reveal.1 <= px(0.) {
-                // Not laid out yet: once more next frame (never in a loop).
-                cx.notify();
+            } else {
+                // A newly appended slot has no bounds until layout, even in a measured strip.
+                scroll.scroll_to_item(self.active);
             }
         }
         let (tab_list, wheel_capture) = self.sidebar_ui.strip_wheel.bind_axis(

@@ -23,7 +23,7 @@ use arke_core::format::{format_count, format_size};
 use arke_core::path::NameError;
 use arke_core::search::MAX_HITS;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, ExternalPaths, MouseButton, MouseDownEvent,
+    AnimationExt, AnyElement, App, ClickEvent, Context, Entity, ExternalPaths, MouseButton, MouseDownEvent,
     NavigationDirection, ObjectFit, Pixels, RenderImage, SharedString, Window, WindowControlArea,
     anchored, deferred, div, img, prelude::*, px, svg, uniform_list,
 };
@@ -1479,14 +1479,13 @@ impl Explorer {
             .px(theme::s_16())
             .child(
                 div()
-                    .size(theme::scaled_px(64.))
+                    .size(theme::scaled_px(48.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(theme::r_12())
                     .bg(theme::wash())
-                    .mb(theme::s_4())
                     .child(icon),
             )
             .child(
@@ -1499,13 +1498,16 @@ impl Explorer {
             )
             .children(hint.map(|h| {
                 div()
-                    .max_w(theme::scaled_px(360.))
+                    .max_w(theme::scaled_px(320.))
                     .text_size(theme::fs_13())
                     .text_color(theme::text_muted())
                     .text_center()
                     .child(h)
             }))
             .children(extra)
+            .with_animation("empty-state-enter", crate::motion::fast(), |el, t| {
+                crate::motion::slide_in(el, t, 0., crate::motion::NUDGE)
+            })
             .into_any_element()
     }
 
@@ -3465,6 +3467,8 @@ impl Explorer {
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reveal_folder(cx);
+        self.advance_zoom(window);
         crate::a11y::sync(window);
         self.before_render(window, cx);
         let bottom_summary = Self::selection_summary_at_bottom(cx);

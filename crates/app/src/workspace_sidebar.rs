@@ -2495,13 +2495,19 @@ impl Workspace {
                 active_pane: tab.active_pane,
                 width: None,
                 strip_grab: None,
+                snap_slots: Vec::new(),
             },
             move |dragged, grab, window, cx| {
                 let mut preview = dragged.clone();
                 let _ = workspace.update(cx, |ws, cx| {
                     if let Some(bounds) = ws.tab_slot_bounds(dragged.ix) {
                         preview.width = Some(bounds.size.width);
-                        preview.strip_grab = Some((bounds, grab.y));
+                        preview.strip_grab = Some((bounds, grab));
+                        if crate::motion::enabled() {
+                            preview.snap_slots = (0..ws.tabs.len())
+                                .filter_map(|ix| ws.tab_slot_bounds(ix).map(|b| b.center().x))
+                                .collect();
+                        }
                     }
                     ws.dragging_tab = Some(dragged.ix);
                     ws.activate(dragged.ix, window, cx);

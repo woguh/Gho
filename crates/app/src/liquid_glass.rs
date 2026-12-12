@@ -64,7 +64,7 @@ pub(crate) fn popup_tint() -> Rgba {
 
 pub(crate) fn popup_animation(fallback: gpui::Animation) -> gpui::Animation {
     if enabled() {
-        gpui::Animation::new(Duration::from_millis(110))
+        gpui::Animation::new(crate::motion::FAST)
     } else {
         fallback
     }
@@ -228,7 +228,7 @@ fn hover_surface(
                         if state.pressed.get() { 1. } else { 0. },
                         now,
                         crate::motion::ease_out,
-                        duration.min(Duration::from_millis(85)),
+                        duration.min(if state.pressed.get() { crate::motion::PRESS } else { crate::motion::FAST }),
                     );
                     state.settling.set(inside || moving || pressing);
                     if moving || pressing {

@@ -63,11 +63,31 @@ impl Workspace {
         self.open_home_as(new_tab, new_tab, window, cx);
     }
 
-    /// Ctrl+T (and the New tab buttons) set to Home: always a new tab with Home, even when Home
-    /// is already open somewhere. There is one Home page, so one open elsewhere gives way and
-    /// its tab shows the folder under it (as when Back brings Home to another tab).
+    pub(super) fn park_home(&mut self) {
+        if let Some(page) = self.home_page.take() {
+            self.parked_homes.insert(page.owner.view, page);
+        }
+    }
+
+    pub(super) fn restore_home(&mut self) {
+        let id = self.active_view().entity_id();
+        if let Some(page) = self.parked_homes.remove(&id) {
+            self.park_home();
+            self.home_page = Some(page);
+        }
+    }
+
+    pub(super) fn tab_has_home(&self, ix: usize) -> bool {
+        self.tabs[ix].panes.iter().any(|pane| {
+            let id = pane.view.entity_id();
+            self.home_page.as_ref().is_some_and(|p| p.owner.view == id)
+                || self.parked_homes.contains_key(&id)
+        })
+    }
+
+    /// Each new Home tab keeps its own page, focus and scroll position.
     pub(super) fn open_home_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.home_page = None;
+        self.park_home();
         self.open_home_as(true, true, window, cx);
     }
 
@@ -84,7 +104,8 @@ impl Workspace {
             return;
         }
         if new_tab {
-            self.open_page_tab(window, cx);
+            self.page_opener = Some(self.active_view().entity_id());
+            self.insert_pane_tab(self.current_dir(cx), self.active + 1, true, true, window, cx);
         } else {
             self.clear_pages_here();
         }
@@ -122,7 +143,7 @@ impl Workspace {
     }
 
     /// Back left a folder opened from Home in `view`'s tab: Home comes back over the folder
-    /// before it (only one Home page exists, so one open in another tab moves here).
+    /// before it, leaving other Home pages untouched.
     pub(super) fn back_to_home(
         &mut self,
         view: &Entity<crate::explorer::Explorer>,
@@ -133,7 +154,7 @@ impl Workspace {
         if self.active_view().entity_id() != view.entity_id() {
             return;
         }
-        self.home_page = None;
+        self.park_home();
         self.open_home_as(false, start, window, cx);
     }
 
@@ -155,11 +176,14 @@ impl Workspace {
 
     fn on_home_event(
         &mut self,
-        _: &Entity<HomePage>,
+        source: &Entity<HomePage>,
         event: &HomeEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.home_open() || !self.home_page.as_ref().is_some_and(|p| &p.view == source) {
+            return;
+        }
         // Right click on a drive or network card: its menu, Home stays.
         if let HomeEvent::PlaceMenu { path, position } = event {
             self.open_place_menu(*position, path, cx);
@@ -252,11 +276,17 @@ impl Workspace {
     /// Called before paint: closes Home once its tab is gone or has navigated elsewhere.
     /// Also follows drive changes.
     pub(super) fn home_follow_navigation(&mut self, cx: &mut App) {
+        let mut parked = std::mem::take(&mut self.parked_homes);
+        parked.retain(|_, p| self.owner_alive(&p.owner, cx));
+        self.parked_homes = parked;
         let Some(page) = &self.home_page else {
             return;
         };
         if !self.owner_alive(&page.owner, cx) {
             self.home_page = None;
+            return;
+        }
+        if !self.shows(&page.owner) {
             return;
         }
         let places = self.active_view().read(cx).places.clone();
