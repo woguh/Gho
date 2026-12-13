@@ -41,7 +41,7 @@ Versioned binaries belong on the release page. GitHub includes the tagged source
 
 ## Check updates
 
-`release.toml` points release builds at `woguh/Gho`. Gho reads published releases from that public repository and checks the asset and checksum for the installed architecture. User installations need no GitHub authentication. Keep automatic checks opt-in under **Settings → About → Updates**.
+`release.toml` points release builds at `woguh/Gho`. Gho reads published releases from that public repository and checks the asset and checksum for the installed architecture. User installations need no GitHub authentication. New installations check weekly and existing profiles retain their schedule. Manual checks remain available under **Settings → About → Updates**.
 
 From an earlier updater-enabled build, open **Settings → About → Updates → Check now** and confirm it offers the new version. GitHub drafts are for review and are not visible to ordinary update checks. [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#list-releases)
 

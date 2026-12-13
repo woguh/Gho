@@ -70,11 +70,13 @@ pub(super) struct ResultRow {
     key: Key,
     description: String,
     expand: Option<&'static str>,
+    disclosure: Option<&'static str>,
 }
 
 struct Capture {
     category: usize,
     searching: bool,
+    disclosure: Option<&'static str>,
     rows: Vec<ResultRow>,
     jump: Option<(Key, Rc<Cell<Option<LayoutId>>>)>,
 }
@@ -103,6 +105,7 @@ pub(super) fn collect<T>(
         *slot = Some(Capture {
             category: 0,
             searching,
+            disclosure: None,
             rows: Vec::new(),
             jump: jump.map(|jump| (jump.key.clone(), jump.anchor.clone())),
         })
@@ -110,6 +113,14 @@ pub(super) fn collect<T>(
     let output = build();
     let rows = CAPTURE.with_borrow_mut(|slot| slot.take().map_or_else(Vec::new, |s| s.rows));
     (output, rows)
+}
+
+pub(super) fn disclosure(id: Option<&'static str>) {
+    CAPTURE.with_borrow_mut(|slot| {
+        if let Some(capture) = slot {
+            capture.disclosure = id;
+        }
+    });
 }
 
 pub(super) fn category(index: usize) {
@@ -136,6 +147,7 @@ pub(in crate::workspace) fn record(
                 key: key.clone(),
                 description: description.into(),
                 expand,
+                disclosure: c.disclosure,
             });
         }
         c.jump
@@ -421,7 +433,10 @@ pub(super) fn results(
                     };
                     page.search.update(cx, |input, cx| input.set_text("", cx));
                     page.scroll_to_category(row.key.category);
-                    page.show_advanced = true;
+                    page.show_advanced |= row.key.category >= super::BASIC_SETTINGS_SECTIONS;
+                    if let Some(id) = row.disclosure {
+                        page.expanded.insert(id);
+                    }
                     if let Some(id) = row.expand {
                         page.expanded.insert(id);
                     }
@@ -474,6 +489,26 @@ pub(super) fn results(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_reveals_only_the_matching_disclosure_and_card() {
+        let (_, rows) = super::collect(true, None, || {
+            super::category(super::super::ABOUT);
+            super::disclosure(Some("more-maintenance"));
+            super::record(&"Backup".into(), "", Some("backup"));
+            super::disclosure(None);
+            super::record(&"Updates".into(), "", Some("update"));
+        });
+        assert_eq!(rows[0].key.category, 3);
+        assert_eq!(rows[0].disclosure, Some("more-maintenance"));
+        assert_eq!(rows[0].expand, Some("backup"));
+        assert_eq!(rows[1].disclosure, None);
+        assert_eq!(rows[1].expand, Some("update"));
+        let (_, idle) = super::collect(false, None, || {
+            super::record(&"Backup".into(), "", Some("backup"));
+        });
+        assert!(idle.is_empty());
+    }
+
     #[test]
     fn partial_terms_and_synonyms_are_matched() {
         assert!(super::matches(

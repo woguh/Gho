@@ -84,7 +84,36 @@ pub struct Photo {
 /// Thumbnail from file content (format sniffed from content, not extension). Phone photos are
 /// rotated upright per EXIF.
 pub fn decode_thumbnail(bytes: &[u8], max_side: u32) -> Result<Thumbnail, DecodeError> {
+    #[cfg(windows)]
+    if bytes.starts_with(&[0xff, 0xd8, 0xff])
+        && let Some(thumb) = grid_jpeg(bytes, max_side)
+    {
+        return Ok(thumb);
+    }
     decode(bytes, max_side, false).map(|p| p.image)
+}
+
+// Read dimensions and orientation together from borrowed bytes. Constructing
+// image's full JPEG decoder here would copy the entire photo before WIC runs.
+#[cfg(windows)]
+fn grid_jpeg(bytes: &[u8], side: u32) -> Option<Thumbnail> {
+    use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions};
+    let options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX);
+    let mut header = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    header.decode_headers().ok()?;
+    let (w, h) = header.dimensions()?;
+    let mut image = windows_jpeg(bytes, w.try_into().ok()?, h.try_into().ok()?, side)?;
+    if let Some(turn) = header.exif().and_then(|raw| Orientation::from_exif_chunk(raw)) {
+        image.apply_orientation(turn);
+    }
+    Some(Thumbnail {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_rgba8().into_raw(),
+    })
 }
 
 /// Like [`decode_thumbnail`], plus original size and capture info for the preview pane.
@@ -123,15 +152,7 @@ fn decode(bytes: &[u8], max_side: u32, capture_info: bool) -> Result<Photo, Deco
     };
     let scaled = (format == Some(ImageFormat::Jpeg)
         && (raw_width > max_side || raw_height > max_side))
-        .then(|| {
-            #[cfg(windows)]
-            if !capture_info
-                && let Some(image) = windows_jpeg(bytes, raw_width, raw_height, max_side)
-            {
-                return Some(image);
-            }
-            jpeg_scaled(bytes, raw_width, raw_height, max_side)
-        })
+        .then(|| jpeg_scaled(bytes, raw_width, raw_height, max_side))
         .flatten();
     let mut small = if let Some(image) = scaled {
         fit(image, max_side)
@@ -386,6 +407,21 @@ mod tests {
             }
             let expected = fit(DynamicImage::ImageRgb8(original), 192);
             assert_eq!(fit_bgr(bgr, 192), expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn borrowed_headers_match_original_grid_for_every_orientation() {
+        for exif in (1..=8).map(Some).chain([None]) {
+            let bytes = jpeg_bytes(512, 384, exif);
+            let mut decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&bytes)).unwrap();
+            let mut expected = windows_jpeg(&bytes, 512, 384, 96).unwrap();
+            expected.apply_orientation(decoder.orientation().unwrap());
+            let actual = grid_jpeg(&bytes, 96).unwrap();
+            assert_eq!((actual.width, actual.height), (expected.width(), expected.height()));
+            assert_eq!(actual.rgba, expected.into_rgba8().into_raw());
+            assert!(grid_jpeg(&bytes[..16], 96).is_none());
         }
     }
 

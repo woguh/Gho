@@ -32,6 +32,10 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Borrow JPEG headers with the same parser used by image.
+zune-jpeg = { version = "0.5", default-features = false }
+
 # Loads Windows' own libarchive (archiveint.dll) for RAR and compressed tars; see archive/libarchive.rs.
 # Folder watching and the folder size walk call the file system directly; see winfs.rs
 [target.'cfg(windows)'.dependencies.windows]

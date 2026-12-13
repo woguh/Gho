@@ -7816,7 +7816,8 @@ fn the_wheel_over_dimmed_settings_scrolls_the_page(cx: &mut TestAppContext) {
             .expect("settings should be open")
             .0
     };
-    assert_eq!(page(cx), px(0.));
+    // All sections share a scroll view. Opening Search already moves the page.
+    let before = page(cx);
     let over = cx
         .debug_bounds("search-skip-build")
         .expect("the skip build folders switch should be drawn")
@@ -7828,7 +7829,7 @@ fn the_wheel_over_dimmed_settings_scrolls_the_page(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(
-        page(cx) < px(0.),
+        page(cx) < before,
         "the page should scroll, got {:?}",
         page(cx)
     );
@@ -7941,10 +7942,7 @@ fn the_wheel_over_the_report_scrolls_the_report_first(cx: &mut TestAppContext) {
         ws.update(cx, |ws, _| ws.settings_scroll_for_test())
             .expect("settings should be open")
     };
-    let preview = |cx: &mut VisualTestContext| {
-        cx.debug_bounds("report-preview")
-            .expect("the report text should be drawn")
-    };
+
     let wheel = |cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, dy: f32| {
         cx.simulate_event(ScrollEvent {
             position: at,
@@ -7953,18 +7951,22 @@ fn the_wheel_over_the_report_scrolls_the_report_first(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
     };
-    assert_eq!(offsets(cx), (px(0.), px(0.)));
+    let (before, initial_text) = offsets(cx);
+    assert_eq!(initial_text, px(0.));
 
-    // Above the report (still below the window's edge), the wheel scrolls the page, which brings
-    // the report into view.
-    let above = point(preview(cx).origin.x, px(300.));
-    wheel(cx, above, -400.);
+    // Offscreen settings have no hitboxes. Scroll the page until the report
+    // is visible before targeting the nested scroll area.
+    let over = (0..20).find_map(|_| {
+        wheel(cx, point(px(800.), px(160.)), -100.);
+        cx.debug_bounds("report-preview")
+            .map(|bounds| bounds.center())
+            .filter(|p| p.y > px(160.) && p.y < px(540.))
+    }).expect("the report should enter the viewport");
     let (page, text) = offsets(cx);
-    assert!(page < px(0.), "the page scrolls: {page:?}");
+    assert!(page < before, "the page scrolls: {before:?} -> {page:?}");
     assert_eq!(text, px(0.));
 
     // Over the report, the report scrolls and the page stays.
-    let over = preview(cx).center();
     wheel(cx, over, -60.);
     let (still, text) = offsets(cx);
     assert!(text < px(0.), "the report text scrolls: {text:?}");
@@ -7976,8 +7978,10 @@ fn the_wheel_over_the_report_scrolls_the_report_first(cx: &mut TestAppContext) {
 
     // At the end of the text, the page scrolls instead.
     for _ in 0..100 {
-        let over = preview(cx).center();
         wheel(cx, over, -60.);
+        if offsets(cx).0 < page {
+            break;
+        }
     }
     let (after, end) = offsets(cx);
     assert!(end < text, "{end:?}");

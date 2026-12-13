@@ -200,10 +200,13 @@ impl Fs for RealFs {
         use std::io::Read as _;
         debug_assert_not_ui_thread("read", path);
         let file = std::fs::File::open(path)?;
-        if file.metadata()?.len() > max_len {
+        let len = file.metadata()?.len();
+        if len > max_len {
             return Err(io::Error::other(t!("io.too_large").into_owned()));
         }
-        let mut bytes = Vec::new();
+        // Avoid repeated reallocations while reading photos. Bound the initial
+        // reservation for large files and keep the read limit if the file grows.
+        let mut bytes = Vec::with_capacity(len.min(8 * 1024 * 1024) as usize);
         file.take(max_len).read_to_end(&mut bytes)?;
         Ok(bytes)
     }

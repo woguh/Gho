@@ -1053,11 +1053,11 @@ impl SettingsStore {
                 .spawn(move || {
                     let loaded = load(&path);
                     // A broken file is not a first run: it is kept, and defaults are used.
-                    let first_run = loaded.is_none() && !path.exists();
+                    let first_run = loaded.is_none() && matches!(path.try_exists(), Ok(false));
                     // No file (first run) still has to report "loaded" with defaults, otherwise nothing is saved until the next launch.
                     let settings = loaded.unwrap_or_else(|| {
                         if first_run {
-                            import_legacy_pins(&path)
+                            first_run_settings(&path)
                         } else {
                             Settings::default()
                         }
@@ -1301,13 +1301,22 @@ fn load(path: &Path) -> Option<Settings> {
     parse_settings(&bytes, path)
 }
 
-fn import_legacy_pins(path: &Path) -> Settings {
-    #[derive(Deserialize)]
+/// Opt new profiles into checks only. Keep the serde default unset so older
+/// profiles still honor their original update_auto preference.
+fn first_run_settings(path: &Path) -> Settings {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
     struct LegacyPreferences {
-        favorites: Vec<PathBuf>,
+        favorites: Option<Vec<PathBuf>>,
+        update_auto: bool,
+        update_check_schedule: Option<UpdateCheckSchedule>,
+        update_checked: Option<u64>,
     }
 
-    let mut settings = Settings::default();
+    let mut settings = Settings {
+        update_check_schedule: Some(UpdateCheckSchedule::Weekly),
+        ..Settings::default()
+    };
     if default_path().as_deref() != Some(path) {
         return settings;
     }
@@ -1317,13 +1326,21 @@ fn import_legacy_pins(path: &Path) -> Settings {
     else {
         return settings;
     };
-    if let Ok(bytes) = std::fs::read(legacy)
-        && let Ok(previous) = serde_json::from_slice::<LegacyPreferences>(&bytes)
-    {
-        for pin in previous.favorites {
-            if pin.is_absolute() && !settings.pinned.contains(&pin) {
-                settings.pinned.push(pin);
-            }
+    let bytes = match std::fs::read(legacy) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return settings,
+        Err(_) => return Settings::default(),
+    };
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let Ok(previous) = serde_json::from_slice::<LegacyPreferences>(bytes) else {
+        return Settings::default();
+    };
+    settings.update_auto = previous.update_auto;
+    settings.update_check_schedule = previous.update_check_schedule;
+    settings.update_checked = previous.update_checked;
+    for pin in previous.favorites.unwrap_or_default() {
+        if pin.is_absolute() && !settings.pinned.contains(&pin) {
+            settings.pinned.push(pin);
         }
     }
     settings
@@ -1568,6 +1585,27 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Settings, BackupError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weekly_checks_only_for_new_profiles() {
+        let path = Path::new("first-run-test.json");
+        let fresh = first_run_settings(path);
+        assert_eq!(fresh.update_schedule(), UpdateCheckSchedule::Weekly);
+        assert!(!fresh.update_auto, "no unattended downloads");
+        for (json, expected) in [
+            (r#"{}"#, UpdateCheckSchedule::Off),
+            (r#"{"update_auto":false}"#, UpdateCheckSchedule::Off),
+            (r#"{"update_auto":true}"#, UpdateCheckSchedule::Daily),
+            (r#"{"update_check_schedule":"off"}"#, UpdateCheckSchedule::Off),
+            (r#"{"update_check_schedule":"daily"}"#, UpdateCheckSchedule::Daily),
+            (r#"{"update_check_schedule":"weekly"}"#, UpdateCheckSchedule::Weekly),
+        ] {
+            let loaded = parse_settings(json.as_bytes(), path).unwrap();
+            assert_eq!(loaded.update_schedule(), expected);
+            let saved = serde_json::to_vec(&loaded).unwrap();
+            assert_eq!(parse_settings(&saved, path).unwrap().update_schedule(), expected);
+        }
+    }
 
     #[test]
     fn blur_toggle_preserves_existing_profiles_and_slider_values() {

@@ -243,6 +243,24 @@ struct Timeline {
     seeking: Cell<bool>,
     dragging: Rc<Cell<bool>>,
     clock_running: Cell<bool>,
+    sampling: Cell<Duration>,
+}
+
+// MFPlay expects 100 ns units. Stay inside the final frame even on a right-edge click.
+fn seek_target(duration: i64, fraction: f32) -> Option<i64> {
+    if duration <= 0 || !fraction.is_finite() {
+        return None;
+    }
+    Some(((duration as f64 * f64::from(fraction.clamp(0., 1.))).round() as i64).min(duration - 1))
+}
+
+// MFPlay presents the actual frames independently. For long clips, the thumb
+// moves only a few pixels a second. Poll just often enough for quarter-pixel
+// movement, bounded so the elapsed time label stays responsive.
+fn clock_interval(duration: i64, card_width: f32) -> Duration {
+    let millis =
+        (duration as f64 / TICKS_PER_SECOND as f64) * 250.0 / f64::from(card_width.max(1.));
+    Duration::from_millis((millis as u64).clamp(33, 125))
 }
 
 fn timestamp(ticks: i64) -> String {
@@ -258,6 +276,9 @@ pub(crate) struct VideoPreview {
     events: flume::Sender<PlaybackEvent>,
     play_when_ready: Cell<bool>,
     timeline: Timeline,
+    volume: Cell<Option<f32>>,
+    restore_volume: Cell<f32>,
+    volume_drag: Rc<Cell<bool>>,
 }
 
 impl VideoPreview {
@@ -277,6 +298,9 @@ impl VideoPreview {
             events,
             play_when_ready: Cell::new(autoplay),
             timeline: Timeline::default(),
+            volume: Cell::new(None),
+            restore_volume: Cell::new(1.),
+            volume_drag: Rc::default(),
         });
         let weak = Rc::downgrade(&session);
         cx.spawn(async move |owner, cx| {
@@ -314,6 +338,17 @@ impl VideoPreview {
                     }
                     Status::Ready => {
                         self.sample_clock();
+                        if let Some(host) = self.host.borrow().as_ref() {
+                            // SAFETY: the event belongs to this live player on the UI thread.
+                            if let Ok(gain) = unsafe { host.player.GetVolume() }
+                                && (0.0..=1.0).contains(&gain)
+                            {
+                                self.volume.set(Some(gain));
+                                if gain > 0. {
+                                    self.restore_volume.set(gain);
+                                }
+                            }
+                        }
                         if self.play_when_ready.replace(false) {
                             self.toggle();
                         }
@@ -357,10 +392,9 @@ impl VideoPreview {
         }
         let session = Rc::downgrade(self);
         cx.spawn(async move |owner, cx| {
+            let mut interval = Duration::from_millis(33);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
+                cx.background_executor().timer(interval).await;
                 let Some(session) = session.upgrade() else {
                     break;
                 };
@@ -368,6 +402,11 @@ impl VideoPreview {
                     session.timeline.clock_running.set(false);
                     break;
                 }
+                interval = session
+                    .timeline
+                    .sampling
+                    .get()
+                    .max(Duration::from_millis(33));
                 let previous = (
                     session.timeline.position.get(),
                     session.timeline.duration.get(),
@@ -387,15 +426,16 @@ impl VideoPreview {
         .detach();
     }
 
-    fn scrub(&self, fraction: f32) {
-        let duration = self.timeline.duration.get();
-        if duration == 0 {
-            return;
+    fn scrub(&self, fraction: f32) -> bool {
+        let Some(position) = seek_target(self.timeline.duration.get(), fraction) else {
+            return false;
+        };
+        if self.timeline.position.replace(position) == position {
+            return false;
         }
-        let position = ((duration as f64 * f64::from(fraction)).round() as i64).min(duration - 1);
-        self.timeline.position.set(position);
         self.timeline.pending.set(Some(position));
         self.flush_seek();
+        true
     }
 
     fn flush_seek(&self) {
@@ -424,31 +464,109 @@ impl VideoPreview {
     pub(crate) fn toolbar(
         self: &Rc<Self>,
         button: impl IntoElement,
+        width: Pixels,
         cx: &Context<Explorer>,
     ) -> AnyElement {
         let duration = self.timeline.duration.get();
         let position = self.timeline.position.get().clamp(0, duration);
-        let weak = Rc::downgrade(self);
+        self.timeline
+            .sampling
+            .set(clock_interval(duration, f32::from(width)));
         let owner = cx.entity_id();
-        div()
-            .flex()
-            .items_center()
-            .gap(theme::s_12())
-            .px(theme::s_16())
-            .w_full()
-            .child(div().flex_none().w(theme::scaled_px(125.)).child(button))
-            .child(div().flex_1().min_w_0().when(duration > 0, |d| {
+        let narrow = width < theme::scaled_px(510.);
+        let compact = width < theme::scaled_px(365.);
+        let weak = Rc::downgrade(self);
+        let seek = div()
+            .id("video-timeline")
+            .debug_selector(|| "video-timeline".into())
+            .a11y_lazy(gpui::Role::Slider, || {
+                format!(
+                    "Video timeline, {} of {}",
+                    timestamp(position),
+                    timestamp(duration)
+                )
+            })
+            .min_w_0()
+            .when(narrow, |d| d.w_full().flex_none())
+            .when(!narrow, |d| d.flex_1())
+            .when(duration > 0, |d| {
                 d.child(
+                    crate::slider::slider(
+                        (position as f64 / duration as f64) as f32,
+                        Rc::clone(&self.timeline.dragging),
+                        Rc::new(move |fraction, _, cx| {
+                            if let Some(session) = weak.upgrade()
+                                && session.scrub(fraction)
+                            {
+                                cx.notify(owner);
+                            }
+                        }),
+                    )
+                    .w_full(),
+                )
+            });
+        let time = div()
+            .flex_none()
+            .min_w(theme::scaled_px(if compact {
+                36.
+            } else if duration >= 3600 * TICKS_PER_SECOND {
+                122.
+            } else {
+                92.
+            }))
+            .text_center()
+            .whitespace_nowrap()
+            .text_size(theme::fs_12())
+            .text_color(theme::text_muted())
+            .child(if duration == 0 {
+                "—".to_owned()
+            } else if compact {
+                timestamp(position)
+            } else {
+                format!("{} / {}", timestamp(position), timestamp(duration))
+            });
+        let volume = self.volume.get().map(|gain| {
+            let mute = Rc::downgrade(self);
+            let slide = Rc::downgrade(self);
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(theme::s_4())
+                .when(narrow, |d| d.flex_1().justify_end())
+                .child(div().w(theme::scaled_px(76.)).flex_none().child(control(
+                    "video-mute",
+                    if gain == 0. { "Unmute" } else { "Mute" },
+                    move |_, _, cx| {
+                        if let Some(session) = mute.upgrade() {
+                            let gain = if session.volume.get() == Some(0.) {
+                                session.restore_volume.get()
+                            } else {
+                                0.
+                            };
+                            if session.set_volume(gain) {
+                                cx.notify(owner);
+                            }
+                        }
+                    },
+                )))
+                .child(
                     div()
-                        .id("video-timeline")
-                        .a11y(gpui::Role::Slider, "Video timeline")
+                        .id("video-volume")
+                        .debug_selector(|| "video-volume".into())
+                        .a11y_lazy(gpui::Role::Slider, || {
+                            format!("Video volume {:.0}%", gain * 100.)
+                        })
+                        .min_w_0()
+                        .w(theme::scaled_px(102.))
                         .child(
                             crate::slider::slider(
-                                (position as f64 / duration as f64) as f32,
-                                Rc::clone(&self.timeline.dragging),
-                                Rc::new(move |fraction, _, cx| {
-                                    if let Some(session) = weak.upgrade() {
-                                        session.scrub(fraction);
+                                gain,
+                                Rc::clone(&self.volume_drag),
+                                Rc::new(move |gain, _, cx| {
+                                    if let Some(session) = slide.upgrade()
+                                        && session.set_volume(gain)
+                                    {
                                         cx.notify(owner);
                                     }
                                 }),
@@ -456,22 +574,58 @@ impl VideoPreview {
                             .w_full(),
                         ),
                 )
-            }))
-            .child(
-                div()
-                    .flex_none()
-                    .min_w(theme::scaled_px(88.))
-                    .text_right()
-                    .whitespace_nowrap()
-                    .text_size(theme::fs_12())
-                    .text_color(theme::text_muted())
-                    .child(if duration > 0 {
-                        format!("{} / {}", timestamp(position), timestamp(duration))
-                    } else {
-                        "— / —".to_owned()
-                    }),
-            )
-            .into_any_element()
+                .when(width >= theme::scaled_px(680.), |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .w(theme::scaled_px(40.))
+                            .text_right()
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text_muted())
+                            .child(format!("{:.0}%", gain * 100.)),
+                    )
+                })
+        });
+        let mut row = div()
+            .flex()
+            .items_center()
+            .w_full()
+            .gap(if compact { theme::s_4() } else { theme::s_8() })
+            .child(div().flex_none().w(theme::scaled_px(76.)).child(button));
+        let bar = div()
+            .w_full()
+            .px(if compact { theme::s_8() } else { theme::s_12() });
+        if narrow {
+            row = row.when(width >= theme::scaled_px(265.), |d| d.child(time));
+            bar.flex()
+                .flex_col()
+                .when(duration > 0, |d| d.child(seek))
+                .child(row.children(volume))
+                .into_any_element()
+        } else {
+            bar.child(row.child(seek).child(time).children(volume))
+                .into_any_element()
+        }
+    }
+
+    fn set_volume(&self, gain: f32) -> bool {
+        let gain = gain.clamp(0., 1.);
+        if !gain.is_finite() || self.volume.get() == Some(gain) {
+            return false;
+        }
+        let host = self.host.borrow();
+        let Some(host) = host.as_ref() else {
+            return false;
+        };
+        // SAFETY: apply to the current MFPlay session only, on its owning thread.
+        if unsafe { host.player.SetVolume(gain) }.is_err() {
+            return false;
+        }
+        if gain > 0. {
+            self.restore_volume.set(gain);
+        }
+        self.volume.set(Some(gain));
+        true
     }
 
     pub(crate) fn toggle(&self) {
@@ -515,11 +669,10 @@ impl VideoPreview {
 
     pub(crate) fn label(&self) -> &'static str {
         match self.status.get() {
-            Status::Ready => "Play video",
-            Status::Playing => "Pause video",
-            Status::Paused => "Resume video",
-            Status::Ended => "Replay video",
-            Status::Loading => "Loading video…",
+            Status::Ready | Status::Paused => "Play",
+            Status::Playing => "Pause",
+            Status::Ended => "Replay",
+            Status::Loading => "Loading",
             Status::Failed => "Windows couldn’t play this video",
         }
     }
@@ -556,18 +709,55 @@ pub(crate) fn control(
         .id(id)
         .a11y_button(label)
         .h(theme::h_ctl_sm())
-        .px(theme::s_12())
+        .px(theme::s_8())
         .flex()
         .items_center()
         .justify_center()
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::line())
-        .bg(theme::overlay())
+        .bg(theme::card())
         .hover(|style| style.bg(theme::wash_strong()))
         .text_size(theme::fs_12())
         .text_color(theme::text())
         .cursor_pointer()
+        .whitespace_nowrap()
         .child(label)
         .on_click(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeking_is_bounded_and_preserves_subsecond_precision() {
+        assert_eq!(seek_target(0, 0.5), None);
+        assert_eq!(seek_target(8, f32::NAN), None);
+        assert_eq!(seek_target(8, -0.1), Some(0));
+        assert_eq!(seek_target(1, 1.), Some(0));
+        assert_eq!(seek_target(8, 1.2), Some(7));
+        assert_eq!(seek_target(3 * TICKS_PER_SECOND, 0.125), Some(3_750_000));
+    }
+
+    #[test]
+    fn polling_backoff_preserves_short_clip_motion_and_limits_long_clip_wakeups() {
+        assert_eq!(clock_interval(0, 0.), Duration::from_millis(33));
+        assert_eq!(
+            clock_interval(30 * TICKS_PER_SECOND, 800.),
+            Duration::from_millis(33)
+        );
+        assert_eq!(
+            clock_interval(300 * TICKS_PER_SECOND, 1000.),
+            Duration::from_millis(75)
+        );
+        assert_eq!(
+            clock_interval(3600 * TICKS_PER_SECOND, 800.),
+            Duration::from_millis(125)
+        );
+    }
+
+    #[test]
+    fn time_labels_include_hours_for_long_clips() {
+        assert_eq!(timestamp(59 * TICKS_PER_SECOND), "0:59");
+        assert_eq!(timestamp(3601 * TICKS_PER_SECOND), "1:00:01");
+    }
 }

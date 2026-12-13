@@ -787,6 +787,8 @@ pub(crate) struct Explorer {
     tree: tree::Tree,
     /// Current grid column count, computed from the width during render.
     pub(crate) grid_cols: usize,
+    grid_first: usize,
+    grid_backwards: bool,
     pub(crate) media: Entity<MediaStore>,
     pub(crate) media_visible: std::cell::Cell<bool>,
     deferred_folder: Option<PathBuf>,
@@ -1147,6 +1149,8 @@ impl Explorer {
             ui_scale: 1.,
             tree: tree::Tree::new(settings.read(cx).settings.details_tree),
             grid_cols: 1,
+            grid_first: 0,
+            grid_backwards: false,
             media,
             media_visible: std::cell::Cell::new(true),
             deferred_folder: None,

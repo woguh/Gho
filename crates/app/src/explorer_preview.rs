@@ -2701,6 +2701,7 @@ impl Explorer {
     fn quick_look_video(
         &self,
         preview: &Preview,
+        width: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2720,7 +2721,7 @@ impl Explorer {
         );
         let toolbar = match video {
             Some(video) if video.failed() => div().text_color(theme::text_muted()).child(video.label()).into_any_element(),
-            Some(video) => video.toolbar(control, cx),
+            Some(video) => video.toolbar(control, width, cx),
             None => control.into_any_element(),
         };
         div()
@@ -2752,7 +2753,8 @@ impl Explorer {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(theme::h_bar())
+                    .min_h(theme::h_bar())
+                    .py(theme::s_4())
                     .bg(theme::overlay())
                     .child(toolbar),
             )
@@ -2899,9 +2901,9 @@ impl Explorer {
                     .flex()
                     .flex_col()
                     .child(if let Some(audio) = &self.audio_look {
-                        audio.render()
+                        audio.render(size.width)
                     } else if crate::video_preview::supports(&preview.path, &preview.entry) {
-                        self.quick_look_video(preview, window, cx)
+                        self.quick_look_video(preview, size.width, window, cx)
                     } else {
                         self.quick_look_middle(preview, window, cx)
                             .into_any_element()
@@ -2910,7 +2912,9 @@ impl Explorer {
                     .children(self.quick_look_arrow(true, cx)),
             )
             .children(strip)
-            .child(self.quick_look_footer(preview, size.width, window.scale_factor(), cx));
+            .when(self.audio_look.is_none() && self.video_look.is_none(), |card| {
+                card.child(self.quick_look_footer(preview, size.width, window.scale_factor(), cx))
+            });
         if let Some(id) = leaving {
             // Dismissed: veil and card fade out together. The veil lets clicks through to the list
             // at once; only the card is covered.
@@ -3371,6 +3375,16 @@ impl Explorer {
     fn look_meta(&self, preview: &Preview) -> String {
         let entry = &preview.entry;
         let mut parts = vec![type_label(entry)];
+        // Keep the stage as tall as possible. The native transport replaces
+        // the usual footer, so keep size and item position by the file name.
+        if self.audio_look.is_some() || self.video_look.is_some() {
+            parts.push(format_size(entry.size));
+            parts.push(t!(
+                "preview.position",
+                index = arke_core::format::format_count(self.current_cursor().map_or(0, |i| i + 1)),
+                total = arke_core::format::format_count(self.list_len()),
+            ).into_owned());
+        }
         match &preview.body {
             PreviewBody::Folder { total, .. } => {
                 parts.push(tn!("info.items", *total).into_owned());

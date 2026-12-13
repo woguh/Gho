@@ -856,10 +856,8 @@ pub(crate) fn roll_back(exe: &Path) -> std::io::Result<()> {
 
 /// Check automatically when the saved daily or weekly interval has elapsed.
 pub(crate) fn auto_check(cx: &mut App) {
-    let settings = crate::settings::SettingsStore::global(cx)
-        .read(cx)
-        .settings
-        .clone();
+    let store = crate::settings::SettingsStore::global(cx);
+    let settings = &store.read(cx).settings;
     use crate::settings::UpdateCheckSchedule;
     let days = match settings.update_schedule() {
         UpdateCheckSchedule::Off => return,

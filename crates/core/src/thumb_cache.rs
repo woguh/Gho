@@ -136,20 +136,20 @@ impl Memory {
             self.bytes -= old.len();
         }
         if self.bytes > self.budget {
-            // Down to 90% at once: sorting every insert would cost more than the decode it saves.
-            let mut by_age: Vec<(u64, ThumbKey)> = self
+            // Trim to 90% in one pass. Ticks are unique, so a cutoff avoids
+            // cloning every path and hashing the evicted keys under the lock.
+            let mut by_age: Vec<(u64, usize)> = self
                 .map
-                .iter()
-                .map(|(k, (_, used))| (*used, k.clone()))
+                .values()
+                .map(|(data, used)| (*used, data.len()))
                 .collect();
-            by_age.sort_unstable_by_key(|(used, _)| *used);
+            by_age.sort_unstable();
             let target = self.budget / 10 * 9;
-            for (_, key) in by_age {
+            for (cutoff, size) in by_age {
+                self.bytes -= size;
                 if self.bytes <= target {
+                    self.map.retain(|_, (_, used)| *used > cutoff);
                     break;
-                }
-                if let Some((old, _)) = self.map.remove(&key) {
-                    self.bytes -= old.len();
                 }
             }
         }
@@ -641,6 +641,30 @@ mod tests {
         assert!(cache.in_memory(&b).is_none());
         assert!(cache.in_memory(&c).is_some());
         assert!(cache.memory.lock().bytes <= 900);
+    }
+
+    #[test]
+    fn memory_trims_by_bytes_after_hits_and_replacements() {
+        let cache = ThumbCache::new(1000, None);
+        let mut memory = cache.memory.lock();
+        let (a, b, c, d) = (key("a", 1), key("b", 1), key("c", 1), key("d", 1));
+        memory.insert(a.clone(), vec![0; 350].into());
+        memory.insert(b.clone(), vec![0; 100].into());
+        memory.insert(c.clone(), vec![0; 150].into());
+        memory.insert(d.clone(), vec![0; 250].into());
+        assert!(memory.get(&a).is_some());
+        // b and c are least recent. Replacing d puts 1120 bytes in the
+        // cache, so both must leave to reach the 900-byte target.
+        memory.insert(d.clone(), vec![1; 520].into());
+        assert_eq!(memory.bytes, 870);
+        assert_eq!(memory.map.len(), 2);
+        assert!(memory.get(&b).is_none() && memory.get(&c).is_none());
+        assert_eq!(memory.get(&a).unwrap().len(), 350);
+        assert_eq!(memory.get(&d).unwrap().len(), 520);
+
+        memory.insert(b, vec![0; 1100].into());
+        assert!(memory.map.is_empty());
+        assert_eq!(memory.bytes, 0);
     }
 
     #[test]

@@ -61,7 +61,7 @@ fn page_max_w() -> gpui::Pixels {
 /// Minimum row height on every settings page (one or two lines of text), matching Windows 11
 /// Settings.
 pub(super) fn card_min_h() -> gpui::Pixels {
-    crate::theme::scaled_px(64.)
+    crate::theme::scaled_px(56.)
 }
 /// Width of the icon column at the start of each row, so titles line up whatever the icon.
 pub(super) fn icon_col() -> gpui::Pixels {
@@ -385,7 +385,7 @@ fn accent_color(accent: Accent) -> u32 {
 }
 
 /// Index of the About category; the "Import Gho settings" context menu opens it directly.
-pub(super) const ABOUT: usize = 7;
+pub(super) const ABOUT: usize = 3;
 
 /// Changes a setting: applies now, saves in the background shortly after.
 pub(super) fn set(cx: &mut App, f: impl FnOnce(&mut Settings)) {
@@ -764,6 +764,15 @@ impl Workspace {
             .expect("no such settings category");
         if let Some(page) = &mut self.settings_panel {
             page.show_advanced = true;
+            page.expanded.extend([
+                "more-colors",
+                "more-visibility",
+                "more-navigation",
+                "more-transfers",
+                "more-startup",
+                "more-maintenance",
+                "more-details",
+            ]);
             page.scroll_to_category(ix);
         }
         cx.notify();
@@ -1144,7 +1153,7 @@ impl Workspace {
             .enumerate()
             .map(|(ix, (title, icon, _))| {
                 let on = ix == selected;
-                div()
+                let button = div()
                     .id(("settings-category", ix))
                     .debug_selector(move || format!("settings-category:{ix}"))
                     .flex_none()
@@ -1166,11 +1175,14 @@ impl Workspace {
                     })
                     .when(on, |d| d.bg(theme::wash()))
                     .when(!on, |d| {
-                        d.text_color(theme::text_muted())
-                            .hover(|s| {
-                                let s = s.text_color(theme::text());
-                                if crate::liquid_glass::enabled() { s } else { s.bg(theme::wash()) }
-                            })
+                        d.text_color(theme::text_muted()).hover(|s| {
+                            let s = s.text_color(theme::text());
+                            if crate::liquid_glass::enabled() {
+                                s
+                            } else {
+                                s.bg(theme::wash())
+                            }
+                        })
                     })
                     .when(crate::liquid_glass::enabled(), |d| {
                         d.relative()
@@ -1204,14 +1216,25 @@ impl Workspace {
                         if let Some(page) = &mut this.settings_panel {
                             page.search.update(cx, |input, cx| input.set_text("", cx));
                             if searching {
+                                page.show_advanced |= ix >= BASIC_SETTINGS_SECTIONS;
                                 page.scroll_to_category(ix);
                             } else {
                                 page.select_category(ix);
-                                page.wheel.reveal_section(&page.scroll, ix, cx.entity_id(), window);
+                                page.wheel
+                                    .reveal_section(&page.scroll, ix, cx.entity_id(), window);
                             }
                         }
                         cx.notify();
-                    }))
+                    }));
+                if ix >= BASIC_SETTINGS_SECTIONS {
+                    button
+                        .with_animation(("advanced-nav", ix), anim(), |el, t| {
+                            crate::motion::slide_in(el, t, 0., -ANIM_SLIDE)
+                        })
+                        .into_any_element()
+                } else {
+                    button.into_any_element()
+                }
             })
             .collect::<Vec<_>>();
         let nav = div()
@@ -1286,6 +1309,9 @@ impl Workspace {
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(page) = &mut this.settings_panel {
+                            page.wheel.cancel();
+                            page.dropdown = None;
+                            page.search_jump = None;
                             page.show_advanced = !page.show_advanced;
                             if !page.show_advanced && page.category >= BASIC_SETTINGS_SECTIONS {
                                 page.scroll_to_category(0);
@@ -1523,26 +1549,38 @@ impl Workspace {
                 .items_center()
                 .gap(theme::s_12())
                 .when(window.viewport_size().width > theme::scaled_px(920.), |d| {
-                    d.child(div()
-                        .h(theme::scaled_px(48.))
-                        .rounded(theme::r_8())
-                        .overflow_hidden()
-                        .bg(theme::wash_strong())
-                        .child(mini_window(TileLook::current(
-                            (theme::frame(), theme::paper()), theme::signal()
-                        ), 108.)))
+                    d.child(
+                        div()
+                            .h(theme::scaled_px(48.))
+                            .rounded(theme::r_8())
+                            .overflow_hidden()
+                            .bg(theme::wash_strong())
+                            .child(mini_window(
+                                TileLook::current(
+                                    (theme::frame(), theme::paper()),
+                                    theme::signal(),
+                                ),
+                                108.,
+                            )),
+                    )
                 })
                 .child(text_summary(theme_label(s.theme, s.dark_shade)))
                 .into_any_element(),
             page.expanded.contains("theme"),
-            theme_body(s, page, window, cx),
+            if page.expanded.contains("theme") {
+                theme_body(s, page, window, cx)
+            } else {
+                div().into_any_element()
+            },
             cx,
         )];
         let mut frame = vec![card(
             Icon::Window,
             t!("settings.blur_enabled"),
             Some(t!("settings.blur_enabled_desc")),
-            switch("blur-enabled", s.blur_enabled, |s| s.blur_enabled = !s.blur_enabled),
+            switch("blur-enabled", s.blur_enabled, |s| {
+                s.blur_enabled = !s.blur_enabled
+            }),
         )];
         if s.blur_enabled {
             frame.push(frame_slider(s, page, false, window));
@@ -1558,11 +1596,16 @@ impl Workspace {
                 t!("settings.blur_color_desc"),
                 look_summary(color, label),
                 page.expanded.contains("blur-color"),
-                blur_color_body(s),
+                if page.expanded.contains("blur-color") {
+                    blur_color_body(s)
+                } else {
+                    div().into_any_element()
+                },
                 cx,
             ));
         }
         appearance.extend([
+            font_card(s, page, ui, cx),
             expander(
                 "accent",
                 Icon::Accent,
@@ -1570,536 +1613,477 @@ impl Workspace {
                 t!("settings.accent_desc"),
                 look_summary(theme::signal(), accent_label(s.accent)),
                 page.expanded.contains("accent"),
-                accent_body(s, &page.accent_input, window, cx),
+                if page.expanded.contains("accent") {
+                    accent_body(s, &page.accent_input, window, cx)
+                } else {
+                    div().into_any_element()
+                },
                 cx,
-            ),
-            expander(
-                "tint",
-                Icon::Theme,
-                t!("settings.tint"),
-                t!("settings.tint_desc"),
-                look_summary(theme::tint_preview(tint_color(s)), tint_label(s.tint)),
-                page.expanded.contains("tint"),
-                tint_body(s),
-                cx,
-            ),
-            expander(
-                "background",
-                Icon::Image,
-                t!("settings.background"),
-                t!("settings.background_desc"),
-                background_summary(s, page),
-                page.expanded.contains("background"),
-                background_body(s, page, window, cx),
-                cx,
-            ),
-            font_card(s, page, ui, cx),
-            // One card, each choice on a row of its own with its name (#230).
-            div()
-                .flex()
-                .flex_col()
-                .child(card(
-                    Icon::Density,
-                    t!("settings.ui_scale"),
-                    None,
-                    choice(
-                        "ui-scale",
-                        &theme::SCALES.map(|pct| (pct, Cow::Owned(format!("{pct}%")))),
-                        s.ui_scale,
-                        |st, v: u32| st.ui_scale = v,
-                        ui,
-                    ),
-                ))
-                .child(sub_row(
-                    t!("settings.list_density"),
-                    choice(
-                        "density",
-                        &[
-                            (Density::Compact, t!("density.compact")),
-                            (Density::Standard, t!("density.standard")),
-                            (Density::Comfortable, t!("density.comfortable")),
-                        ],
-                        s.density,
-                        |st, v| st.density = v,
-                        ui,
-                    ),
-                ))
-                .into_any_element(),
-            tabs_card(s, ui),
-            card(
-                Icon::Globe,
-                t!("settings.show_network_sidebar"),
-                None,
-                switch("show-network-sidebar", s.show_network_sidebar, |s| {
-                    s.show_network_sidebar = !s.show_network_sidebar;
-                }),
             ),
         ]);
-        setting_search::category(1);
-        let files = vec![
-            card(
-                Icon::EyeOff,
-                t!("settings.show_hidden"),
-                None,
-                switch("show-hidden", s.show_hidden, |st| {
-                    st.show_hidden = !st.show_hidden;
-                }),
+        let appearance = vec![
+            group(None, appearance),
+            group(Some(t!("settings.group_frame")), frame),
+            group(
+                Some(t!("settings.group_layout")),
+                vec![
+                    // One card, each choice on a row of its own with its name (#230).
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(card(
+                            Icon::Density,
+                            t!("settings.ui_scale"),
+                            None,
+                            choice(
+                                "ui-scale",
+                                &theme::SCALES.map(|pct| (pct, Cow::Owned(format!("{pct}%")))),
+                                s.ui_scale,
+                                |st, v: u32| st.ui_scale = v,
+                                ui,
+                            ),
+                        ))
+                        .child(sub_row(
+                            t!("settings.list_density"),
+                            choice(
+                                "density",
+                                &[
+                                    (Density::Compact, t!("density.compact")),
+                                    (Density::Standard, t!("density.standard")),
+                                    (Density::Comfortable, t!("density.comfortable")),
+                                ],
+                                s.density,
+                                |st, v| st.density = v,
+                                ui,
+                            ),
+                        ))
+                        .into_any_element(),
+                    tabs_card(s, ui),
+                ],
             ),
-            card(
-                Icon::EyeOff,
-                t!("settings.show_protected"),
-                Some(t!("settings.show_protected_desc")),
-                switch("show-protected", s.show_protected, |st| {
-                    st.show_protected = !st.show_protected;
-                }),
-            ),
-            card(
-                Icon::EyeOff,
-                t!("settings.hide_dotfiles"),
-                Some(t!("settings.hide_dotfiles_desc")),
-                switch("hide-dotfiles", s.hide_dotfiles, |st| {
-                    st.hide_dotfiles = !st.hide_dotfiles;
-                }),
-            ),
-            card(
-                Icon::Check,
-                t!("settings.checkboxes"),
-                Some(t!("settings.checkboxes_desc")),
-                switch("show-checkboxes", s.show_checkboxes, |st| {
-                    st.show_checkboxes = !st.show_checkboxes;
-                }),
-            ),
-            card(
-                Icon::ArrowRight,
-                t!("settings.single_click"),
-                Some(t!("settings.single_click_desc")),
-                switch("single-click", s.single_click, |st| {
-                    st.single_click = !st.single_click;
-                }),
-            ),
-            card(
-                Icon::FileExt,
-                t!("settings.show_extensions"),
-                None,
-                switch("show-extensions", s.show_extensions, |st| {
-                    st.show_extensions = !st.show_extensions;
-                }),
-            ),
-            card(
-                Icon::Image,
-                t!("settings.show_thumbnails"),
-                Some(t!("settings.show_thumbnails_desc")),
-                switch("show-thumbnails", s.show_thumbnails, |st| {
-                    st.show_thumbnails = !st.show_thumbnails;
-                }),
-            ),
-            card(
-                Icon::NetDrive,
-                t!("settings.network_thumbnails"),
-                Some(t!("settings.network_thumbnails_desc")),
-                switch("network-thumbnails", s.network_thumbnails, |st| {
-                    st.network_thumbnails = !st.network_thumbnails;
-                }),
-            ),
-            card(
-                Icon::Drive,
-                t!("settings.folder_sizes"),
-                Some(t!("settings.folder_sizes_desc")),
-                switch("folder-sizes", s.folder_sizes, |st| {
-                    st.folder_sizes = !st.folder_sizes;
-                }),
-            ),
-            card(
-                Icon::Trash,
-                t!("settings.confirm_recycle"),
-                Some(t!("settings.confirm_recycle_desc")),
-                switch("confirm-recycle", s.confirm_recycle, |st| {
-                    st.confirm_recycle = !st.confirm_recycle;
-                }),
-            ),
-            card(
-                Icon::Rename,
-                t!("settings.warn_extension"),
-                None,
-                switch("warn-extension", s.warn_extension_change, |st| {
-                    st.warn_extension_change = !st.warn_extension_change;
-                }),
-            ),
-            card(
-                Icon::ArrowUp,
-                t!("settings.double_click_up"),
-                None,
-                switch("double-click-up", s.double_click_up, |st| {
-                    st.double_click_up = !st.double_click_up;
-                }),
-            ),
-            card(
-                Icon::Preview,
-                t!("settings.preview"),
-                Some(t!("settings.preview_desc")),
-                preview_controls(s),
-            ),
-            card(
-                Icon::ArrowLeft,
-                t!("settings.nav_scope"),
-                Some(t!("settings.nav_scope_desc")),
-                choice(
-                    "nav-scope",
-                    &[
-                        (NavScope::AcrossTabs, t!("settings.nav_scope_across")),
-                        (NavScope::WithinTab, t!("settings.nav_scope_within")),
-                    ],
-                    s.nav_scope,
-                    |st, v| st.nav_scope = v,
-                    ui,
-                ),
-            ),
-            card(
-                Icon::ArrowRight,
-                t!("settings.swipe_nav"),
-                Some(t!("settings.swipe_nav_desc")),
-                switch("swipe-nav", s.swipe_nav, |st| {
-                    st.swipe_nav = !st.swipe_nav;
-                }),
-            ),
-            card(
-                Icon::Trash,
-                t!("settings.fast_recycle"),
-                Some(t!("settings.fast_recycle_desc")),
-                switch("fast-recycle", s.fast_recycle, |st| {
-                    st.fast_recycle = !st.fast_recycle;
-                }),
-            ),
-        ];
-        setting_search::category(4);
-        let sorting = vec![
-            card(
-                Icon::Info,
-                t!("settings.selection_summary"),
-                None,
-                choice(
-                    "selection-summary-location",
-                    &[
-                        (false, t!("settings.selection_top")),
-                        (true, t!("settings.selection_bottom")),
-                    ],
-                    s.selection_bottom_right,
-                    |st, value| st.selection_bottom_right = value,
-                    ui,
-                ),
-            ),
-            card(
-                Icon::ViewColumns,
-                t!("settings.columns"),
-                Some(t!("settings.columns_desc")),
-                column_toggles(s),
-            ),
-            card(
-                Icon::Info,
-                t!("settings.dates"),
-                None,
-                choice(
-                    "dates",
-                    &[
-                        (false, t!("settings.dates_short")),
-                        (true, t!("settings.dates_full")),
-                    ],
-                    s.full_dates,
-                    |st, v| st.full_dates = v,
-                    ui,
-                ),
-            ),
-            card(
-                Icon::Drive,
-                t!("settings.size_units"),
-                None,
-                choice(
-                    "size-units",
-                    &[
-                        (false, t!("settings.size_units_binary")),
-                        (true, t!("settings.size_units_decimal")),
-                    ],
-                    s.decimal_sizes,
-                    |st, v| st.decimal_sizes = v,
-                    ui,
-                ),
-            ),
-            card(
-                Icon::ViewList,
-                t!("settings.default_view"),
-                None,
-                choice(
-                    "default-view",
-                    &[
-                        (ViewMode::Details, t!("settings.view_details")),
-                        (ViewMode::Icons, t!("settings.view_icons")),
-                        (ViewMode::Columns, t!("settings.view_columns")),
-                    ],
-                    s.default_view,
-                    |st, v| st.default_view = v,
-                    ui,
-                ),
-            ),
-            card(
-                Icon::Sort,
-                t!("settings.sort_by"),
-                // With per-folder memory on, the default reaches folders, not tabs
-                Some(if s.remember_folder_views {
-                    t!("settings.sort_by_desc_folders")
-                } else {
-                    t!("settings.sort_by_desc")
-                }),
-                choice(
-                    "sort-by",
-                    &[
-                        (SortBy::Name, t!("col.name")),
-                        (SortBy::Modified, t!("col.modified")),
-                        (SortBy::Type, t!("col.type")),
-                        (SortBy::Size, t!("col.size")),
-                        (SortBy::Created, t!("col.created")),
-                    ],
-                    s.sort_by,
-                    |st, v| st.sort_by = v,
-                    ui,
-                ),
-            ),
-            card(
-                Icon::ArrowUp,
-                t!("settings.sort_direction"),
-                None,
-                choice(
-                    "sort-direction",
-                    &[
-                        (false, t!("settings.ascending")),
-                        (true, t!("settings.descending")),
-                    ],
-                    s.sort_descending,
-                    |st, v| st.sort_descending = v,
-                    ui,
-                ),
-            ),
-            card(
-                Icon::ViewList,
-                t!("settings.group_rows"),
-                Some(t!("settings.group_rows_desc")),
-                switch("group-rows", s.group_rows, |st| {
-                    st.group_rows = !st.group_rows;
-                }),
-            ),
-            card(
-                Icon::Subfolders,
-                t!("settings.details_tree"),
-                Some(t!("settings.details_tree_desc")),
-                switch("details-tree", s.details_tree, |st| {
-                    st.details_tree = !st.details_tree;
-                }),
-            ),
-            card(
-                Icon::Subfolders,
-                t!("settings.folders"),
-                None,
-                choice(
-                    "folders",
-                    &[
-                        (FolderOrder::First, t!("settings.folders_first")),
-                        (FolderOrder::Mixed, t!("settings.folders_mixed")),
-                    ],
-                    s.folders,
-                    |st, v| st.folders = v,
-                    ui,
-                ),
-            ),
-            folder_views_card(s, cx),
-        ];
-        setting_search::category(2);
-        let startup = vec![
-            card(
-                Icon::WindowStart,
-                t!("settings.start_menu"),
-                Some(t!("settings.start_menu_desc")),
-                switch("start-menu", s.start_menu, |st| {
-                    st.start_menu = !st.start_menu;
-                    st.start_menu_offered = true;
-                }),
-            ),
-            card(
-                Icon::Bolt,
-                t!("settings.autostart"),
-                Some(t!("settings.autostart_desc")),
-                switch("autostart", s.autostart, |st| {
-                    st.autostart = !st.autostart;
-                }),
-            ),
-            card(
-                Icon::Tray,
-                t!("settings.tray"),
-                None,
-                switch("tray-icon", s.tray_icon, |st| {
-                    st.tray_icon = !st.tray_icon;
-                }),
-            ),
-            card(
-                Icon::WindowStart,
-                t!("settings.start"),
-                None,
-                choice(
-                    "start",
-                    &[
-                        (StartLocation::HomePage, t!("home.title")),
-                        (StartLocation::Home, t!("settings.start_home")),
-                        (StartLocation::Desktop, t!("place.desktop")),
-                        (StartLocation::LastFolder, t!("settings.start_last")),
-                        (StartLocation::LastSession, t!("settings.start_session")),
-                    ],
-                    s.start_location,
-                    |st, v| st.start_location = v,
-                    ui,
-                ),
-            ),
-            card(
-                Icon::Power,
-                t!("settings.keep_running"),
-                Some(t!("settings.keep_running_desc")),
-                switch("keep-running", s.keep_running, |st| {
-                    st.keep_running = !st.keep_running;
-                    // Taking over Explorer only works while Gho stays in the background.
-                    if !st.keep_running {
-                        st.open_folders_in_arke = false;
-                    }
-                }),
-            ),
-            card(
-                Icon::Folder,
-                t!("settings.takeover"),
-                Some(t!("settings.takeover_desc")),
-                switch("takeover", s.open_folders_in_arke, |st| {
-                    st.open_folders_in_arke = !st.open_folders_in_arke;
-                    if st.open_folders_in_arke {
-                        st.keep_running = true;
-                    }
-                }),
-            ),
-            card(
-                Icon::Explorer,
-                t!("settings.win_e"),
-                Some(t!("settings.win_e_desc")),
-                switch("win-e", s.win_e_opens_arke, |st| {
-                    st.win_e_opens_arke = !st.win_e_opens_arke;
-                    // Only means something while Gho opens folders.
-                    if st.win_e_opens_arke {
-                        st.open_folders_in_arke = true;
-                        st.keep_running = true;
-                    }
-                }),
-            ),
-            card(
-                Icon::TabOpen,
-                t!("settings.single_window"),
-                Some(t!("settings.single_window_desc")),
-                switch("single-window", s.single_window, |st| {
-                    st.single_window = !st.single_window;
-                }),
+            disclosure(
+                page,
+                cx,
+                searching,
+                "more-colors",
+                "Tint, background and sidebar",
+                |cx| {
+                    vec![
+                        expander(
+                            "tint",
+                            Icon::Theme,
+                            t!("settings.tint"),
+                            t!("settings.tint_desc"),
+                            look_summary(theme::tint_preview(tint_color(s)), tint_label(s.tint)),
+                            page.expanded.contains("tint"),
+                            if page.expanded.contains("tint") {
+                                tint_body(s)
+                            } else {
+                                div().into_any_element()
+                            },
+                            cx,
+                        ),
+                        expander(
+                            "background",
+                            Icon::Image,
+                            t!("settings.background"),
+                            t!("settings.background_desc"),
+                            background_summary(s, page),
+                            page.expanded.contains("background"),
+                            if page.expanded.contains("background") {
+                                background_body(s, page, window, cx)
+                            } else {
+                                div().into_any_element()
+                            },
+                            cx,
+                        ),
+                        card(
+                            Icon::Globe,
+                            t!("settings.show_network_sidebar"),
+                            None,
+                            switch("show-network-sidebar", s.show_network_sidebar, |s| {
+                                s.show_network_sidebar = !s.show_network_sidebar;
+                            }),
+                        ),
+                    ]
+                },
             ),
         ];
 
-        let update = super::update_page::update_card(s, page.expanded.contains("update"), cx);
-        let report = super::report_page::report_card(
-            page.expanded.contains("report"),
-            &page.report_scroll,
-            &page.report_scrollbar,
-            cx,
-        );
-        let backup_open = page.expanded.contains("backup");
-        let backup =
-            super::backup::backup_body(page.backup.as_ref(), &page.import_input, window, cx);
-        setting_search::category(3);
-        let about = vec![
-            card(
-                Icon::FileExt,
-                t!("settings.settings_file"),
-                crate::settings::default_path().map(|p| Cow::Owned(p.display().to_string())),
-                text_button(
-                    "reveal-settings",
-                    t!("settings.open_folder"),
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.reveal_settings_file(window, cx);
-                    }),
-                ),
+        setting_search::category(1);
+        let files = vec![
+            group(
+                None,
+                vec![
+                    card(
+                        Icon::EyeOff,
+                        t!("settings.show_hidden"),
+                        None,
+                        switch("show-hidden", s.show_hidden, |st| {
+                            st.show_hidden = !st.show_hidden;
+                        }),
+                    ),
+                    card(
+                        Icon::FileExt,
+                        t!("settings.show_extensions"),
+                        None,
+                        switch("show-extensions", s.show_extensions, |st| {
+                            st.show_extensions = !st.show_extensions;
+                        }),
+                    ),
+                    card(
+                        Icon::Image,
+                        t!("settings.show_thumbnails"),
+                        Some(t!("settings.show_thumbnails_desc")),
+                        switch("show-thumbnails", s.show_thumbnails, |st| {
+                            st.show_thumbnails = !st.show_thumbnails;
+                        }),
+                    ),
+                    card(
+                        Icon::Preview,
+                        t!("settings.preview"),
+                        Some(t!("settings.preview_desc")),
+                        preview_controls(s),
+                    ),
+                    card(
+                        Icon::Trash,
+                        t!("settings.confirm_recycle"),
+                        Some(t!("settings.confirm_recycle_desc")),
+                        switch("confirm-recycle", s.confirm_recycle, |st| {
+                            st.confirm_recycle = !st.confirm_recycle;
+                        }),
+                    ),
+                ],
             ),
-            update,
-            card(
-                Icon::Bolt,
-                t!("whats_new.title"),
-                Some(t!("whats_new.desc")),
-                text_button(
-                    "whats-new-show",
-                    t!("whats_new.open"),
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_whats_new(super::whats_new_page::Mode::Browse, window, cx);
-                    }),
-                ),
-            ),
-            card(
-                Icon::Bolt,
-                t!("whats_new.auto"),
-                Some(t!("whats_new.auto_desc")),
-                switch("whats-new-auto", s.whats_new_auto, |st| {
-                    st.whats_new_auto = !st.whats_new_auto;
-                }),
-            ),
-            report,
-            expander(
-                "backup",
-                Icon::Restore,
-                t!("backup.title"),
-                t!("backup.desc"),
-                super::backup::backup_summary(),
-                backup_open,
-                backup,
+            disclosure(
+                page,
                 cx,
+                searching,
+                "more-visibility",
+                "Hidden files, network previews and folder sizes",
+                |_| {
+                    vec![
+                        card(
+                            Icon::EyeOff,
+                            t!("settings.hide_dotfiles"),
+                            Some(t!("settings.hide_dotfiles_desc")),
+                            switch("hide-dotfiles", s.hide_dotfiles, |st| {
+                                st.hide_dotfiles = !st.hide_dotfiles;
+                            }),
+                        ),
+                        card(
+                            Icon::EyeOff,
+                            t!("settings.show_protected"),
+                            Some(t!("settings.show_protected_desc")),
+                            switch("show-protected", s.show_protected, |st| {
+                                st.show_protected = !st.show_protected;
+                            }),
+                        ),
+                        card(
+                            Icon::NetDrive,
+                            t!("settings.network_thumbnails"),
+                            Some(t!("settings.network_thumbnails_desc")),
+                            switch("network-thumbnails", s.network_thumbnails, |st| {
+                                st.network_thumbnails = !st.network_thumbnails;
+                            }),
+                        ),
+                        card(
+                            Icon::Drive,
+                            t!("settings.folder_sizes"),
+                            Some(t!("settings.folder_sizes_desc")),
+                            switch("folder-sizes", s.folder_sizes, |st| {
+                                st.folder_sizes = !st.folder_sizes;
+                            }),
+                        ),
+                    ]
+                },
             ),
-            super::uninstall_page::uninstall_card(cx),
+            disclosure(
+                page,
+                cx,
+                searching,
+                "more-navigation",
+                "Clicking and navigation",
+                |_| {
+                    vec![
+                        card(
+                            Icon::ArrowRight,
+                            t!("settings.single_click"),
+                            Some(t!("settings.single_click_desc")),
+                            switch("single-click", s.single_click, |st| {
+                                st.single_click = !st.single_click;
+                            }),
+                        ),
+                        card(
+                            Icon::Check,
+                            t!("settings.checkboxes"),
+                            Some(t!("settings.checkboxes_desc")),
+                            switch("show-checkboxes", s.show_checkboxes, |st| {
+                                st.show_checkboxes = !st.show_checkboxes;
+                            }),
+                        ),
+                        card(
+                            Icon::ArrowUp,
+                            t!("settings.double_click_up"),
+                            None,
+                            switch("double-click-up", s.double_click_up, |st| {
+                                st.double_click_up = !st.double_click_up;
+                            }),
+                        ),
+                        card(
+                            Icon::ArrowLeft,
+                            t!("settings.nav_scope"),
+                            Some(t!("settings.nav_scope_desc")),
+                            choice(
+                                "nav-scope",
+                                &[
+                                    (NavScope::AcrossTabs, t!("settings.nav_scope_across")),
+                                    (NavScope::WithinTab, t!("settings.nav_scope_within")),
+                                ],
+                                s.nav_scope,
+                                |st, v| st.nav_scope = v,
+                                ui,
+                            ),
+                        ),
+                        card(
+                            Icon::ArrowRight,
+                            t!("settings.swipe_nav"),
+                            Some(t!("settings.swipe_nav_desc")),
+                            switch("swipe-nav", s.swipe_nav, |st| {
+                                st.swipe_nav = !st.swipe_nav;
+                            }),
+                        ),
+                    ]
+                },
+            ),
+            disclosure(
+                page,
+                cx,
+                searching,
+                "more-transfers",
+                "Copy, move and delete",
+                |_| {
+                    let mut rows = file_ops_rows(s);
+                    rows.extend([
+                        card(
+                            Icon::Trash,
+                            t!("settings.fast_recycle"),
+                            Some(t!("settings.fast_recycle_desc")),
+                            switch("fast-recycle", s.fast_recycle, |st| {
+                                st.fast_recycle = !st.fast_recycle;
+                            }),
+                        ),
+                        card(
+                            Icon::Rename,
+                            t!("settings.warn_extension"),
+                            None,
+                            switch("warn-extension", s.warn_extension_change, |st| {
+                                st.warn_extension_change = !st.warn_extension_change;
+                            }),
+                        ),
+                    ]);
+                    rows
+                },
+            ),
         ];
-        let mut appearance = regroup(
-            appearance,
-            &[
-                (None, &[0, 4, 1]),
-                (Some(t!("settings.group_layout")), &[5, 6]),
-                (Some(t!("settings.group_colors")), &[2, 3]),
-                (None, &[7]),
-            ],
-        );
-        appearance.insert(1, group(Some(t!("settings.group_frame")), frame));
-        let mut files = regroup(
-            files,
-            &[
-                (None, &[0, 5, 6, 12, 9]),
-                (Some(t!("settings.group_show")), &[2, 1, 7, 8]),
-                (Some(t!("settings.group_behavior")), &[4, 3, 11, 13, 14, 15]),
-                (Some(t!("settings.group_confirm")), &[10]),
-            ],
-        );
-        let mut startup = startup.into_iter();
-        let start_menu = startup.next();
-        let mut startup = regroup(
-            startup.collect(),
-            &[(None, &[2, 6]), (None, &[3, 4, 5, 0, 1])],
-        );
-        let mut about = regroup(about, &[(None, &[1, 2]), (None, &[0, 3, 4, 5, 6])]);
-        if page.show_advanced || searching {
-            setting_search::category(1);
-            files.push(group(Some(t!("settings.group_file_ops")), file_ops_rows(s)));
-            // The installer already creates its own Start menu shortcut.
-            if !crate::update::installed_by_setup() {
-                startup.extend(start_menu.map(|card| group(None, vec![card])));
-            }
-        } else {
-            appearance.truncate(3);
-            files.truncate(1);
-            startup.truncate(1);
-            about.truncate(1);
-        }
-        about.insert(0, about_header());
+
+        setting_search::category(2);
+        let startup = vec![
+            group(
+                None,
+                vec![
+                    card(
+                        Icon::WindowStart,
+                        t!("settings.start"),
+                        None,
+                        choice(
+                            "start",
+                            &[
+                                (StartLocation::HomePage, t!("home.title")),
+                                (StartLocation::Home, t!("settings.start_home")),
+                                (StartLocation::Desktop, t!("place.desktop")),
+                                (StartLocation::LastFolder, t!("settings.start_last")),
+                                (StartLocation::LastSession, t!("settings.start_session")),
+                            ],
+                            s.start_location,
+                            |st, v| st.start_location = v,
+                            ui,
+                        ),
+                    ),
+                    card(
+                        Icon::TabOpen,
+                        t!("settings.single_window"),
+                        Some(t!("settings.single_window_desc")),
+                        switch("single-window", s.single_window, |st| {
+                            st.single_window = !st.single_window;
+                        }),
+                    ),
+                ],
+            ),
+            disclosure(
+                page,
+                cx,
+                searching,
+                "more-startup",
+                "Windows integration and background activity",
+                |_| {
+                    let mut rows = vec![
+                        card(
+                            Icon::Bolt,
+                            t!("settings.autostart"),
+                            Some(t!("settings.autostart_desc")),
+                            switch("autostart", s.autostart, |st| {
+                                st.autostart = !st.autostart;
+                            }),
+                        ),
+                        card(
+                            Icon::Tray,
+                            t!("settings.tray"),
+                            None,
+                            switch("tray-icon", s.tray_icon, |st| {
+                                st.tray_icon = !st.tray_icon;
+                            }),
+                        ),
+                        card(
+                            Icon::Power,
+                            t!("settings.keep_running"),
+                            Some(t!("settings.keep_running_desc")),
+                            switch("keep-running", s.keep_running, |st| {
+                                st.keep_running = !st.keep_running;
+                                // Taking over Explorer only works while Gho stays in the background.
+                                if !st.keep_running {
+                                    st.open_folders_in_arke = false;
+                                }
+                            }),
+                        ),
+                        card(
+                            Icon::Folder,
+                            t!("settings.takeover"),
+                            Some(t!("settings.takeover_desc")),
+                            switch("takeover", s.open_folders_in_arke, |st| {
+                                st.open_folders_in_arke = !st.open_folders_in_arke;
+                                if st.open_folders_in_arke {
+                                    st.keep_running = true;
+                                }
+                            }),
+                        ),
+                        card(
+                            Icon::Explorer,
+                            t!("settings.win_e"),
+                            Some(t!("settings.win_e_desc")),
+                            switch("win-e", s.win_e_opens_arke, |st| {
+                                st.win_e_opens_arke = !st.win_e_opens_arke;
+                                // Only means something while Gho opens folders.
+                                if st.win_e_opens_arke {
+                                    st.open_folders_in_arke = true;
+                                    st.keep_running = true;
+                                }
+                            }),
+                        ),
+                    ];
+                    if !crate::update::installed_by_setup() {
+                        rows.push(card(
+                            Icon::WindowStart,
+                            t!("settings.start_menu"),
+                            Some(t!("settings.start_menu_desc")),
+                            switch("start-menu", s.start_menu, |st| {
+                                st.start_menu = !st.start_menu;
+                                st.start_menu_offered = true;
+                            }),
+                        ));
+                    }
+                    rows
+                },
+            ),
+        ];
+
+        setting_search::category(ABOUT);
+        let about = vec![
+            about_header(),
+            group(
+                None,
+                vec![
+                    super::update_page::update_card(s, page.expanded.contains("update"), cx),
+                    card(
+                        Icon::Bolt,
+                        t!("whats_new.title"),
+                        Some(t!("whats_new.desc")),
+                        text_button(
+                            "whats-new-show",
+                            t!("whats_new.open"),
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_whats_new(
+                                    super::whats_new_page::Mode::Browse,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                    ),
+                ],
+            ),
+            disclosure(
+                page,
+                cx,
+                searching,
+                "more-maintenance",
+                "Settings backup, diagnostics and removal",
+                |cx| {
+                    let report = super::report_page::report_card(
+                        page.expanded.contains("report"),
+                        &page.report_scroll,
+                        &page.report_scrollbar,
+                        cx,
+                    );
+                    let backup_open = page.expanded.contains("backup");
+                    let backup = if backup_open {
+                        super::backup::backup_body(
+                            page.backup.as_ref(),
+                            &page.import_input,
+                            window,
+                            cx,
+                        )
+                    } else {
+                        div().into_any_element()
+                    };
+                    vec![
+                        card(
+                            Icon::Bolt,
+                            t!("whats_new.auto"),
+                            Some(t!("whats_new.auto_desc")),
+                            switch("whats-new-auto", s.whats_new_auto, |st| {
+                                st.whats_new_auto = !st.whats_new_auto;
+                            }),
+                        ),
+                        card(
+                            Icon::FileExt,
+                            t!("settings.settings_file"),
+                            crate::settings::default_path()
+                                .map(|p| Cow::Owned(p.display().to_string())),
+                            text_button(
+                                "reveal-settings",
+                                t!("settings.open_folder"),
+                                cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.reveal_settings_file(window, cx);
+                                }),
+                            ),
+                        ),
+                        report,
+                        expander(
+                            "backup",
+                            Icon::Restore,
+                            t!("backup.title"),
+                            t!("backup.desc"),
+                            super::backup::backup_summary(),
+                            backup_open,
+                            backup,
+                            cx,
+                        ),
+                        super::uninstall_page::uninstall_card(cx),
+                    ]
+                },
+            ),
+        ];
         let mut sections = vec![
             (t!("settings.appearance"), Icon::Theme, appearance),
             (t!("settings.files"), Icon::FileExt, files),
@@ -2108,18 +2092,169 @@ impl Workspace {
         ];
         debug_assert_eq!(sections.len(), BASIC_SETTINGS_SECTIONS);
         if page.show_advanced || searching {
+            setting_search::category(4);
             sections.extend([
                 (
                     t!("settings.sorting"),
                     Icon::Sort,
-                    regroup(
-                        sorting,
-                        &[
-                            (Some(t!("settings.group_new_tabs")), &[4, 5, 6, 9]),
-                            (Some(t!("settings.group_folder_views")), &[10]),
-                            (Some(t!("settings.group_details")), &[0, 1, 2, 3, 7, 8]),
-                        ],
-                    ),
+                    vec![
+                        group(
+                            Some(t!("settings.group_new_tabs")),
+                            vec![
+                                card(
+                                    Icon::ViewList,
+                                    t!("settings.default_view"),
+                                    None,
+                                    choice(
+                                        "default-view",
+                                        &[
+                                            (ViewMode::Details, t!("settings.view_details")),
+                                            (ViewMode::Icons, t!("settings.view_icons")),
+                                            (ViewMode::Columns, t!("settings.view_columns")),
+                                        ],
+                                        s.default_view,
+                                        |st, v| st.default_view = v,
+                                        ui,
+                                    ),
+                                ),
+                                card(
+                                    Icon::Sort,
+                                    t!("settings.sort_by"),
+                                    // With per-folder memory on, the default reaches folders, not tabs
+                                    Some(if s.remember_folder_views {
+                                        t!("settings.sort_by_desc_folders")
+                                    } else {
+                                        t!("settings.sort_by_desc")
+                                    }),
+                                    choice(
+                                        "sort-by",
+                                        &[
+                                            (SortBy::Name, t!("col.name")),
+                                            (SortBy::Modified, t!("col.modified")),
+                                            (SortBy::Type, t!("col.type")),
+                                            (SortBy::Size, t!("col.size")),
+                                            (SortBy::Created, t!("col.created")),
+                                        ],
+                                        s.sort_by,
+                                        |st, v| st.sort_by = v,
+                                        ui,
+                                    ),
+                                ),
+                                card(
+                                    Icon::ArrowUp,
+                                    t!("settings.sort_direction"),
+                                    None,
+                                    choice(
+                                        "sort-direction",
+                                        &[
+                                            (false, t!("settings.ascending")),
+                                            (true, t!("settings.descending")),
+                                        ],
+                                        s.sort_descending,
+                                        |st, v| st.sort_descending = v,
+                                        ui,
+                                    ),
+                                ),
+                                card(
+                                    Icon::Subfolders,
+                                    t!("settings.folders"),
+                                    None,
+                                    choice(
+                                        "folders",
+                                        &[
+                                            (FolderOrder::First, t!("settings.folders_first")),
+                                            (FolderOrder::Mixed, t!("settings.folders_mixed")),
+                                        ],
+                                        s.folders,
+                                        |st, v| st.folders = v,
+                                        ui,
+                                    ),
+                                ),
+                            ],
+                        ),
+                        group(
+                            Some(t!("settings.group_folder_views")),
+                            vec![folder_views_card(s, cx)],
+                        ),
+                        disclosure(
+                            page,
+                            cx,
+                            searching,
+                            "more-details",
+                            "Details columns, grouping and units",
+                            |_| {
+                                vec![
+                                    card(
+                                        Icon::Info,
+                                        t!("settings.selection_summary"),
+                                        None,
+                                        choice(
+                                            "selection-summary-location",
+                                            &[
+                                                (false, t!("settings.selection_top")),
+                                                (true, t!("settings.selection_bottom")),
+                                            ],
+                                            s.selection_bottom_right,
+                                            |st, value| st.selection_bottom_right = value,
+                                            ui,
+                                        ),
+                                    ),
+                                    card(
+                                        Icon::ViewColumns,
+                                        t!("settings.columns"),
+                                        Some(t!("settings.columns_desc")),
+                                        column_toggles(s),
+                                    ),
+                                    card(
+                                        Icon::Info,
+                                        t!("settings.dates"),
+                                        None,
+                                        choice(
+                                            "dates",
+                                            &[
+                                                (false, t!("settings.dates_short")),
+                                                (true, t!("settings.dates_full")),
+                                            ],
+                                            s.full_dates,
+                                            |st, v| st.full_dates = v,
+                                            ui,
+                                        ),
+                                    ),
+                                    card(
+                                        Icon::Drive,
+                                        t!("settings.size_units"),
+                                        None,
+                                        choice(
+                                            "size-units",
+                                            &[
+                                                (false, t!("settings.size_units_binary")),
+                                                (true, t!("settings.size_units_decimal")),
+                                            ],
+                                            s.decimal_sizes,
+                                            |st, v| st.decimal_sizes = v,
+                                            ui,
+                                        ),
+                                    ),
+                                    card(
+                                        Icon::ViewList,
+                                        t!("settings.group_rows"),
+                                        Some(t!("settings.group_rows_desc")),
+                                        switch("group-rows", s.group_rows, |st| {
+                                            st.group_rows = !st.group_rows;
+                                        }),
+                                    ),
+                                    card(
+                                        Icon::Subfolders,
+                                        t!("settings.details_tree"),
+                                        Some(t!("settings.details_tree_desc")),
+                                        switch("details-tree", s.details_tree, |st| {
+                                            st.details_tree = !st.details_tree;
+                                        }),
+                                    ),
+                                ]
+                            },
+                        ),
+                    ],
                 ),
                 (t!("settings.search"), Icon::Search, {
                     setting_search::category(5);
@@ -2396,28 +2531,84 @@ fn open_licenses() {
     });
 }
 
-/// Groups a page's items by `groups` (item indices per group, in order). Unlisted items are dropped;
-/// a bad index is caught by a debug assertion.
-fn regroup(
-    items: Vec<AnyElement>,
-    groups: &[(Option<Cow<'static, str>>, &[usize])],
-) -> Vec<AnyElement> {
-    let mut items: Vec<Option<AnyElement>> = items.into_iter().map(Some).collect();
-    let out = groups
-        .iter()
-        .map(|(title, picks)| {
-            let rows = picks
-                .iter()
-                .filter_map(|&ix| items.get_mut(ix).and_then(Option::take))
-                .collect();
-            group(title.clone(), rows)
+/// Only build secondary controls when opened. Search still indexes the hidden
+/// rows and reopens the containing section before jumping to a matching row.
+fn disclosure(
+    page: &SettingsPage,
+    cx: &mut Context<Workspace>,
+    searching: bool,
+    id: &'static str,
+    title: &'static str,
+    build: impl FnOnce(&mut Context<Workspace>) -> Vec<AnyElement>,
+) -> AnyElement {
+    let open = page.expanded.contains(id);
+    let rows = if open || searching {
+        setting_search::disclosure(Some(id));
+        let rows = build(cx);
+        setting_search::disclosure(None);
+        rows
+    } else {
+        Vec::new()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .a11y_lazy(gpui::Role::Button, || title.to_owned())
+                .aria_expanded(open)
+                .flex()
+                .items_center()
+                .gap(theme::s_8())
+                .px(theme::s_12())
+                .py(theme::s_8())
+                .min_h(theme::h_row())
+                .text_size(theme::fs_13())
+                .font_weight(theme::FW_STRONG)
+                .text_color(if open {
+                    theme::text()
+                } else {
+                    theme::text_muted()
+                })
+                .rounded(theme::r_8())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                .child(
+                    svg()
+                        .path(Icon::ChevronRight.path())
+                        .size(theme::icon_sm())
+                        .flex_none()
+                        .when(open, |s| {
+                            s.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                std::f32::consts::FRAC_PI_2,
+                            )))
+                        }),
+                )
+                .child(div().flex_1().min_w_0().child(title))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(page) = &mut this.settings_panel {
+                        page.wheel.cancel();
+                        page.search_jump = None;
+                        page.dropdown = None;
+                        if !page.expanded.remove(id) {
+                            page.expanded.insert(id);
+                        }
+                        cx.notify();
+                    }
+                })),
+        )
+        .when(open, |d| {
+            d.child(
+                div()
+                    .child(group(None, rows))
+                    .with_animation((id, 1usize), anim(), |el, t| {
+                        crate::motion::slide_in(el, t, 0., -ANIM_SLIDE)
+                    }),
+            )
         })
-        .collect();
-    debug_assert!(
-        items.iter().all(Option::is_none),
-        "some settings are not assigned to a group"
-    );
-    out
+        .into_any_element()
 }
 
 /// Copy and move engine: the same-drive queue, verify after copy, and TeraCopy (only offered when
@@ -2475,7 +2666,7 @@ pub(super) fn group_with(
     let rows = rows.into_iter().enumerate().map(|(ix, row)| {
         VisibleSetting(
             div()
-                .when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
+                .when(ix > 0, |d| d.mt(px(1.)))
                 .child(row)
                 .into_any_element(),
         )
@@ -2512,8 +2703,6 @@ pub(super) fn group_with(
                 .flex_col()
                 .rounded(theme::r_8())
                 .bg(theme::card())
-                .border_1()
-                .border_color(theme::line())
                 .overflow_hidden()
                 .children(rows),
         )

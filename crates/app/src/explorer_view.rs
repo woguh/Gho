@@ -1100,7 +1100,7 @@ impl Explorer {
     }
 
     /// Thumbnails or system icons for visible items (once loaded), and hand the visible range plus
-    /// a page ahead and a page back to the media cache.
+    /// one page in the direction of travel to the media cache.
     pub(crate) fn media_for(
         &mut self,
         entries: &[Entry],
@@ -1126,16 +1126,21 @@ impl Explorer {
             })
         };
         let keys: Vec<Option<MediaKey>> = range.clone().map(key).collect();
-        // A page ahead, then a page back (scrolling back finds them still decoded).
-        let prefetch_end = (range.end + range.len()).min(entries.len());
-        let prefetch_start = range.start.saturating_sub(range.len());
-        let wanted: Vec<MediaKey> = keys
-            .iter()
-            .flatten()
-            .cloned()
-            .chain((range.end..prefetch_end).filter_map(key))
-            .chain((prefetch_start..range.start).rev().filter_map(key))
-            .collect();
+        // Already visited rows stay in the decoded cache. Only build keys
+        // for the next page in the direction of travel, nearest rows first.
+        if self.grid_first != range.start {
+            self.grid_backwards = range.start < self.grid_first;
+            self.grid_first = range.start;
+        }
+        let mut wanted = Vec::with_capacity(range.len() * 2);
+        wanted.extend(keys.iter().flatten().cloned());
+        if range.start > 0 && (self.grid_backwards || range.end >= entries.len()) {
+            let start = range.start.saturating_sub(range.len());
+            wanted.extend((start..range.start).rev().filter_map(key));
+        } else {
+            let end = (range.end + range.len()).min(entries.len());
+            wanted.extend((range.end..end).filter_map(key));
+        }
         self.media.update(cx, |m, cx| m.want(wanted, cx));
         let media = self.media.read(cx);
         // A thumbnail decoded for another icon size stands in until this size's arrives.

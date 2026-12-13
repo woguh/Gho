@@ -253,7 +253,7 @@ impl MediaKey {
 }
 
 enum MediaEvent {
-    Loaded(MediaKey, Option<Thumbnail>),
+    Loaded(MediaKey, Option<PreparedImage>),
     /// The thumbnail host couldn't be asked: nothing is kept, so the item is asked again the next
     /// time it's wanted (by then the host may start).
     Unavailable(MediaKey),
@@ -302,6 +302,17 @@ fn drive_root(path: &Path) -> Option<PathBuf> {
     }
 }
 
+// Prepare pixels on the loader thread before queueing a UI update.
+struct PreparedImage {
+    image: Arc<RenderImage>,
+    bytes: usize,
+}
+
+fn prepare(t: Thumbnail) -> Option<PreparedImage> {
+    let bytes = t.rgba.len();
+    Some(PreparedImage { image: to_render_image(t)?, bytes })
+}
+
 pub(crate) fn to_render_image(t: Thumbnail) -> Option<Arc<RenderImage>> {
     let mut bgra = t.rgba;
     for p in bgra.as_chunks_mut::<4>().0 {
@@ -333,7 +344,7 @@ impl MediaStore {
             // Leave headroom for navigation and file transfers. Big decodes
             // still share the single memory gate in arke_core::thumbs.
             let workers = std::thread::available_parallelism()
-                .map_or(3, |n| (n.get() / 2).clamp(3, 6));
+                .map_or(3, |n| (n.get() / 2).clamp(3, 8));
             Loader::new("thumbnail", workers, move |key: &MediaKey| {
                 #[cfg(test)]
                 THUMBNAIL_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -342,7 +353,7 @@ impl MediaStore {
                         .ok()
                         .and_then(|bytes| decode_thumbnail(&bytes, key.px.max(1)).ok())
                 });
-                let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb));
+                let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb.and_then(prepare)));
             })
         };
         let folders = {
@@ -401,7 +412,7 @@ impl MediaStore {
                         })
                     })
                 });
-                let _ = tx.send(MediaEvent::Loaded(key.clone(), preview));
+                let _ = tx.send(MediaEvent::Loaded(key.clone(), preview.and_then(prepare)));
             })
         };
         let icons = {
@@ -412,7 +423,7 @@ impl MediaStore {
                     Some(ext) => shell.type_icon(ext),
                     None => shell.file_icon(&key.path, SYSTEM_ICON_SIZE),
                 };
-                let _ = tx.send(MediaEvent::Loaded(key.clone(), icon));
+                let _ = tx.send(MediaEvent::Loaded(key.clone(), icon.and_then(prepare)));
             })
         };
         let videos = {
@@ -446,7 +457,7 @@ impl MediaStore {
                     }
                     made
                 };
-                let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb));
+                let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb.and_then(prepare)));
             })
         };
         let pdfs = {
@@ -470,12 +481,20 @@ impl MediaStore {
                     let _ = tx.send(MediaEvent::Unavailable(key.clone()));
                     return;
                 }
-                let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb));
+                let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb.and_then(prepare)));
             })
         };
         let task = cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv_async().await {
-                if this.update(cx, |this, cx| this.handle(event, cx)).is_err() {
+                // Coalesce ready results without waiting for the next thumbnail.
+                if this.update(cx, |this, cx| {
+                    this.handle(event, cx);
+                    for _ in 1..8 {
+                        let Ok(next) = rx.try_recv() else { break };
+                        this.handle(next, cx);
+                    }
+                    cx.notify();
+                }).is_err() {
                     break;
                 }
             }
@@ -535,7 +554,6 @@ impl MediaStore {
                 self.local_disk.insert(root, local);
             }
         }
-        cx.notify();
     }
 
     pub(crate) fn reveal_progress(&self, image: &Arc<RenderImage>) -> Option<f32> {
@@ -544,9 +562,9 @@ impl MediaStore {
         (t < 1. && crate::motion::enabled()).then(|| crate::motion::ease_out(t))
     }
 
-    fn insert(&mut self, key: MediaKey, thumb: Option<Thumbnail>, reveal: bool) {
-        let size = thumb.as_ref().map_or(0, |t| t.rgba.len());
-        let image = thumb.and_then(to_render_image);
+    fn insert(&mut self, key: MediaKey, thumb: Option<PreparedImage>, reveal: bool) {
+        let size = thumb.as_ref().map_or(0, |t| t.bytes);
+        let image = thumb.map(|t| t.image);
         if reveal && let Some(image) = &image {
             self.arrivals.insert(Arc::as_ptr(image) as usize, Instant::now());
         }
@@ -743,7 +761,7 @@ impl MediaStore {
                 .in_memory(&key.thumb_key())
                 .and_then(|bytes| arke_core::thumb_cache::decode(&bytes))
             {
-                self.insert(key.clone(), Some(thumb), false);
+                self.insert(key.clone(), prepare(thumb), false);
                 decoded = true;
             }
         }

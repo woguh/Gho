@@ -163,7 +163,7 @@ impl Workspace {
     fn set_backup_note(&mut self, note: BackupNote, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.settings_panel {
             page.backup = Some(note);
-            page.expanded.insert("backup");
+            page.expanded.extend(["more-maintenance", "backup"]);
         }
         cx.notify();
     }
@@ -191,7 +191,7 @@ impl Workspace {
         self.open_settings(&super::OpenSettings, window, cx);
         if let Some(page) = &mut self.settings_panel {
             page.scroll_to_category(super::settings_panel::ABOUT);
-            page.expanded.insert("backup");
+            page.expanded.extend(["more-maintenance", "backup"]);
         }
         Self::import_settings(path, cx);
     }
