@@ -581,10 +581,11 @@ pub(crate) fn perform_tracked(
     }
     // Fast copy: what it can safely take Gho copies itself, several files at once
     // (win_fast_copy.rs); the rest goes through the engine.
-    if let FileOp::Copy { sources, dest } = op
-        && crate::win_fast_copy::enabled()
-    {
-        return copy_tracked(sources, dest, owner, progress);
+    if let FileOp::Copy { sources, dest } = op {
+        if crate::win_fast_copy::enabled() {
+            return copy_tracked(sources, dest, owner, progress);
+        }
+        crate::win::estimate_bytes(sources, progress);
     }
     // Fast Recycle Bin: what it can take goes there directly, the rest through
     // the engine below (win_fast_recycle.rs). Items too big for their drive's bin stay where they
@@ -682,6 +683,8 @@ fn copy_tracked(
     let (result, engine_undo) = if fast.rest.is_empty() {
         (Ok(OpOutcome::Done), None)
     } else {
+        // Mixed copies need an estimate for the entire request.
+        crate::win::estimate_bytes(sources, progress);
         // The engine reports its own work, starting from nothing.
         progress.work_done.store(0, Ordering::Relaxed);
         progress.work_total.store(0, Ordering::Relaxed);

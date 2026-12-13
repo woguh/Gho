@@ -769,9 +769,9 @@ impl Shell for WinShell {
             !arke_core::fs::is_ui_thread(),
             "file_op must not run on the UI thread"
         );
-        // Copy or cross-drive move: total the size in the background (for speed) without blocking.
+        // Fast copy gets the byte count from its plan. Only Windows needs
+        // a separate estimate, started in perform_tracked for copies.
         let sources = match op {
-            FileOp::Copy { sources, .. } => Some(sources.clone()),
             FileOp::Move { sources, dest } => {
                 let drive = |p: &Path| {
                     p.components()
@@ -781,19 +781,12 @@ impl Shell for WinShell {
                 sources
                     .iter()
                     .any(|s| drive(s) != drive(dest))
-                    .then(|| sources.clone())
+                    .then_some(sources)
             }
             _ => None,
         };
         if let Some(sources) = sources {
-            let progress = Arc::clone(progress);
-            crate::explorer::spawn_thread("op-size", move || {
-                if let Some(total) = total_size(&sources) {
-                    progress
-                        .bytes_total
-                        .store(total, std::sync::atomic::Ordering::Relaxed);
-                }
-            });
+            estimate_bytes(sources, progress);
         }
         win_fileops::perform_tracked(op, owner, progress)
     }
@@ -1963,27 +1956,52 @@ mod command_tests {
     }
 }
 
+pub(crate) fn estimate_bytes(sources: &[PathBuf], progress: &Arc<crate::shell::OpProgress>) {
+    let progress = Arc::clone(progress);
+    let sources = sources.to_vec();
+    crate::explorer::spawn_thread("op-size", move || {
+        if let Some(total) = total_size(&sources) {
+            progress.bytes_total.store(total, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+}
+
 /// Total size of these files and folders (recursive, symlinks not followed). Gives up with `None`
 /// past 300k entries or 5 seconds; speed then uses completed files. Call from a background thread.
-fn total_size(sources: &[PathBuf]) -> Option<u64> {
+pub(crate) fn total_size(sources: &[PathBuf]) -> Option<u64> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut stack: Vec<PathBuf> = sources.to_vec();
+    let mut stack = Vec::new();
     let mut total = 0u64;
-    let mut seen = 0usize;
-    while let Some(path) = stack.pop() {
-        seen += 1;
+    let mut seen = sources.len();
+    for path in sources {
         if seen > 300_000 || std::time::Instant::now() > deadline {
             return None;
         }
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
+        let Ok(meta) = std::fs::symlink_metadata(path) else { continue };
         if meta.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&path) {
-                stack.extend(entries.flatten().map(|e| e.path()));
-            }
+            stack.push(path.clone());
         } else if meta.is_file() {
-            total += meta.len();
+            total = total.saturating_add(meta.len());
+        }
+    }
+    while let Some(path) = stack.pop() {
+        if std::time::Instant::now() > deadline {
+            return None;
+        }
+        let Ok(entries) = std::fs::read_dir(path) else { continue };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > 300_000 || std::time::Instant::now() > deadline {
+                return None;
+            }
+            // On Windows these attributes came with the directory listing.
+            // No child-file path allocation or extra file open is necessary.
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
         }
     }
     Some(total)

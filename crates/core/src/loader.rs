@@ -16,10 +16,9 @@ use std::sync::Arc;
 
 struct State<K> {
     queue: VecDeque<K>,
-    wanted: HashSet<K>,
-    in_flight: HashSet<K>,
-    /// Done, waiting for the UI to take it.
-    delivered: HashSet<K>,
+    /// Reserved from dispatch until the UI takes the result, even if it
+    /// receives the message before the worker returns.
+    pending: HashSet<K>,
     shutdown: bool,
 }
 
@@ -42,9 +41,7 @@ where
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 queue: VecDeque::new(),
-                wanted: HashSet::new(),
-                in_flight: HashSet::new(),
-                delivered: HashSet::new(),
+                pending: HashSet::new(),
                 shutdown: false,
             }),
             ready: Condvar::new(),
@@ -66,20 +63,20 @@ where
     /// Replaces the wanted items (in priority order). Returns immediately.
     pub fn set_wanted(&self, keys: Vec<K>) {
         let mut state = self.shared.state.lock();
-        state.wanted = keys.iter().cloned().collect();
-        let queue: VecDeque<K> = keys
-            .into_iter()
-            .filter(|k| !state.in_flight.contains(k) && !state.delivered.contains(k))
-            .collect();
-        state.queue = queue;
+        state.queue = keys.into_iter().filter(|k| !state.pending.contains(k)).collect();
+        let count = state.queue.len();
         drop(state);
-        self.shared.ready.notify_all();
+        if count == 1 {
+            self.shared.ready.notify_one();
+        } else if count > 1 {
+            self.shared.ready.notify_all();
+        }
     }
 
     /// The UI took the result for `key`; wanting it again later (e.g. after cache eviction) redoes
     /// it.
     pub fn acknowledge(&self, key: &K) {
-        self.shared.state.lock().delivered.remove(key);
+        self.shared.state.lock().pending.remove(key);
     }
 
     /// Number of queued items not yet started.
@@ -109,11 +106,7 @@ fn worker<K: Clone + Eq + Hash>(shared: &Shared<K>, work: &(dyn Fn(&K) + Send + 
                     return;
                 }
                 if let Some(key) = state.queue.pop_front() {
-                    if state.wanted.contains(&key)
-                        && !state.in_flight.contains(&key)
-                        && !state.delivered.contains(&key)
-                    {
-                        state.in_flight.insert(key.clone());
+                    if state.pending.insert(key.clone()) {
                         drop(state);
                         break key;
                     }
@@ -124,10 +117,8 @@ fn worker<K: Clone + Eq + Hash>(shared: &Shared<K>, work: &(dyn Fn(&K) + Send + 
         };
         // A panic in `work` fails only this item; the thread survives.
         let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&key))).is_ok();
-        let mut state = shared.state.lock();
-        state.in_flight.remove(&key);
-        if ok {
-            state.delivered.insert(key);
+        if !ok {
+            shared.state.lock().pending.remove(&key);
         }
     }
 }
@@ -136,6 +127,23 @@ fn worker<K: Clone + Eq + Hash>(shared: &Shared<K>, work: &(dyn Fn(&K) + Send + 
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn acknowledge_before_worker_returns_allows_reload() {
+        let (tx, rx) = flume::unbounded();
+        let (release, gate) = flume::unbounded();
+        let loader = Loader::new("test", 1, move |key: &u32| {
+            let _ = tx.send(*key);
+            let _ = gate.recv();
+        });
+        loader.set_wanted(vec![42]);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok(42));
+        loader.acknowledge(&42);
+        loader.set_wanted(vec![42]);
+        release.send(()).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok(42));
+        release.send(()).unwrap();
+    }
 
     fn recorder() -> (Arc<Mutex<Vec<u32>>>, impl Fn(&u32) + Send + Sync + 'static) {
         let done = Arc::new(Mutex::new(Vec::new()));

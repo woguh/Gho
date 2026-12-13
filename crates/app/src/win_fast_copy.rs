@@ -94,8 +94,9 @@ const UNBUFFERED_FILE: u64 = 256 << 20;
 const ITEM_WORK: u64 = 64 << 10;
 /// Space a file or folder takes at least (a cluster), for the free space check.
 const ITEM_SPACE: u64 = 4 << 10;
-/// Most new items reported to Explorer one by one; past this the destination is reported once.
-const NOTIFY_EACH_MAX: usize = 64;
+/// Shell notifications can dominate a multi-file copy. For larger selections
+/// refresh the destination once, as for very large batches.
+const NOTIFY_EACH_MAX: usize = 12;
 
 const ATTR_DIRECTORY: u32 = 0x10;
 const ATTR_REPARSE_POINT: u32 = 0x400;
@@ -155,12 +156,17 @@ fn copy_with(sources: &[PathBuf], dest: &Path, progress: &OpProgress, ssd_only: 
         names: HashSet::new(),
     };
     let mut plan = Plan::default();
+    let mut probes = Vec::new().into_iter();
     for (index, source) in sources.iter().enumerate() {
         if progress.cancel.load(Ordering::Relaxed) {
             out.cancelled = true;
             return out;
         }
-        let walked = match admit.item(source, &target) {
+        if index % PROBE_BATCH == 0 {
+            let end = sources.len().min(index + PROBE_BATCH);
+            probes = admit.probe_batch(&sources[index..end], &target, &progress.cancel).into_iter();
+        }
+        let walked = match admit.item(source, &target, probes.next()) {
             Some((real, entry)) => plan.add(index, real, dest, &target, entry, &progress.cancel),
             None => Walk::Engine,
         };
@@ -181,8 +187,8 @@ fn copy_with(sources: &[PathBuf], dest: &Path, progress: &OpProgress, ssd_only: 
         out.rest = everything();
         return out;
     }
-    // The same total the engine path gets from its own count (`file_op_tracked` in win.rs), only
-    // sooner; with items left to the engine that count covers them too, so it stays.
+    // A complete plan already has the total. Mixed copies are estimated
+    // separately when the Windows fallback starts.
     if out.rest.is_empty() {
         progress.bytes_total.store(plan.bytes, Ordering::Relaxed);
     }
@@ -322,22 +328,61 @@ struct Admit {
     names: HashSet<String>,
 }
 
+const PROBE_BATCH: usize = 512;
+
+enum Probe {
+    Found(Entry),
+    Fallback,
+}
+
 impl Admit {
+    // For a large selection in one local SSD folder, overlap independent
+    // metadata reads. Name reservations and all decisions stay in source order.
+    fn probe_batch(&mut self, sources: &[PathBuf], target: &Target, cancel: &AtomicBool) -> Vec<Probe> {
+        if sources.len() < 32 {
+            return Vec::new();
+        }
+        let Some(parent) = sources[0].parent() else { return Vec::new() };
+        if sources.iter().any(|s| s.parent() != Some(parent)) {
+            return Vec::new();
+        }
+        let Some(real) = self.real_folder(parent) else { return Vec::new() };
+        let slots: Vec<_> = sources.iter().map(|s| (s, std::sync::OnceLock::new())).collect();
+        parallel(&slots, threads(), |(source, slot)| {
+            if !cancel.load(Ordering::Relaxed)
+                && let Some(name) = source.file_name()
+                && absent(&target.real.join(name))
+                && let Some(entry) = find_one(&real.join(name))
+            {
+                let _ = slot.set(entry);
+            }
+        });
+        slots
+            .into_iter()
+            .map(|(_, slot)| slot.into_inner().map_or(Probe::Fallback, Probe::Found))
+            .collect()
+    }
+
     /// `source` with links in its path resolved, and its entry, when it may be copied here.
-    fn item(&mut self, source: &Path, target: &Target) -> Option<(PathBuf, Entry)> {
+    fn item(&mut self, source: &Path, target: &Target, probe: Option<Probe>) -> Option<(PathBuf, Entry)> {
         let name = source.file_name()?;
         // A second item of the same name would land on the first one's copy: Windows asks.
         if !self.names.insert(name.to_string_lossy().to_lowercase()) {
             return None;
         }
-        if !absent(&target.real.join(name)) {
-            return None;
+        match &probe {
+            Some(Probe::Fallback) => return None,
+            None if !absent(&target.real.join(name)) => return None,
+            _ => {}
         }
         let real = self.real_folder(source.parent()?)?.join(name);
         if arke_core::path::is_same_or_inside(&target.real, &real) {
             return None;
         }
-        let entry = find_one(&real)?;
+        let entry = match probe {
+            Some(Probe::Found(entry)) => entry,
+            _ => find_one(&real)?,
+        };
         // Given by its short (8.3) name: the copy takes the real one, which must be free too.
         if !entry.name.eq_ignore_ascii_case(name)
             && (!self
@@ -823,6 +868,10 @@ impl Plan {
     /// the small ones one from each folder in turn, so threads seldom add names to the same
     /// folder at once.
     fn job_order(&self) -> Vec<usize> {
+        // A flat selection of small files already has the required order.
+        if self.folders.is_empty() && self.files.iter().all(|f| f.size < BIG_FILE) {
+            return (0..self.files.len()).collect();
+        }
         let mut big: Vec<usize> = (0..self.files.len())
             .filter(|&at| self.files[at].size >= BIG_FILE)
             .collect();
@@ -1377,6 +1426,22 @@ mod tests {
     }
 
     #[test]
+    fn parallel_probes_keep_collisions_and_missing_sources_for_windows() {
+        let sb = Scratch::new("batch");
+        let mut files: Vec<_> = (0..64)
+            .map(|i| sb.file(&format!("f{i}.txt"), b"source"))
+            .collect();
+        fs::write(sb.dst("f9.txt"), b"existing").unwrap();
+        files.push(files[1].clone());
+        files.push(sb.src("gone.txt"));
+        let (copied, _) = fast(&files, &sb.dst(""));
+        assert_eq!(copied.made.len(), 63);
+        assert_eq!(copied.rest, vec![(9, files[9].clone()), (64, files[64].clone()), (65, files[65].clone())]);
+        assert_eq!(fs::read(sb.dst("f9.txt")).unwrap(), b"existing");
+        assert_eq!(fs::read(sb.dst("f1.txt")).unwrap(), b"source");
+    }
+
+    #[test]
     fn cancel_before_the_start_copies_nothing() {
         let sb = Scratch::new("cancel");
         let source = sb.file(r"tree\a.txt", b"a");
@@ -1498,6 +1563,33 @@ mod tests {
             None,
             "nothing made"
         );
+    }
+
+    #[test]
+    #[ignore = "local transfer benchmark in an isolated temporary folder"]
+    #[allow(clippy::print_stderr, reason = "manual benchmark")]
+    fn gho_speed_transfer() {
+        let sb = Scratch::new("transfer-speed");
+        for (label, count, size) in [("tiny", 700, 2048), ("medium", 48, 512 * 1024)] {
+            let files: Vec<_> = (0..count)
+                .map(|i| sb.file(&format!("{label}-{i}.bin"), &vec![i as u8; size]))
+                .collect();
+            for run in 0..5 {
+                let dest = sb.dst(&format!("{label}-{run}"));
+                fs::create_dir(&dest).unwrap();
+                let start = std::time::Instant::now();
+                let (copied, progress) = fast(&files, &dest);
+                let elapsed = start.elapsed();
+                assert_eq!(copied.made.len(), count);
+                assert!(copied.failed.is_empty() && copied.rest.is_empty());
+                assert_eq!(progress.bytes.load(Ordering::Relaxed), (count * size) as u64);
+                for src in &files {
+                    assert_eq!(fs::read(dest.join(src.file_name().unwrap())).unwrap(), fs::read(src).unwrap());
+                }
+                eprintln!("{label}: {elapsed:?}");
+                fs::remove_dir_all(dest).unwrap();
+            }
+        }
     }
 
     /// Timing for 10,000 small files in 100 folders, this engine against Windows'. Run with

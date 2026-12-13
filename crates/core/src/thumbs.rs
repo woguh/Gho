@@ -84,7 +84,7 @@ pub struct Photo {
 /// Thumbnail from file content (format sniffed from content, not extension). Phone photos are
 /// rotated upright per EXIF.
 pub fn decode_thumbnail(bytes: &[u8], max_side: u32) -> Result<Thumbnail, DecodeError> {
-    decode_photo(bytes, max_side).map(|p| p.image)
+    decode(bytes, max_side, false).map(|p| p.image)
 }
 
 /// Like [`decode_thumbnail`], plus original size and capture info for the preview pane.
@@ -94,6 +94,10 @@ pub fn decode_thumbnail(bytes: &[u8], max_side: u32) -> Result<Thumbnail, Decode
 /// second full-size copy is made. What must be decoded at full size and is big takes turns with
 /// other such decodes (thumbnail threads run side by side).
 pub fn decode_photo(bytes: &[u8], max_side: u32) -> Result<Photo, DecodeError> {
+    decode(bytes, max_side, true)
+}
+
+fn decode(bytes: &[u8], max_side: u32, capture_info: bool) -> Result<Photo, DecodeError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|source| DecodeError::Sniff { source })?;
@@ -105,11 +109,12 @@ pub fn decode_photo(bytes: &[u8], max_side: u32) -> Result<Photo, DecodeError> {
         .into_decoder()
         .map_err(|source| DecodeError::Format { source })?;
     let orientation = decoder.orientation().ok();
-    let info = decoder
-        .exif_metadata()
-        .ok()
-        .flatten()
-        .and_then(|raw| crate::exif::parse(&raw));
+    // Grid tiles still need orientation, but only previews display camera details.
+    let info = if capture_info {
+        decoder.exif_metadata().ok().flatten().and_then(|raw| crate::exif::parse(&raw))
+    } else {
+        None
+    };
     let (raw_width, raw_height) = decoder.dimensions();
     let (width, height) = if orientation.is_some_and(turns_sideways) {
         (raw_height, raw_width)
@@ -118,7 +123,15 @@ pub fn decode_photo(bytes: &[u8], max_side: u32) -> Result<Photo, DecodeError> {
     };
     let scaled = (format == Some(ImageFormat::Jpeg)
         && (raw_width > max_side || raw_height > max_side))
-        .then(|| jpeg_scaled(bytes, raw_width, raw_height, max_side))
+        .then(|| {
+            #[cfg(windows)]
+            if !capture_info
+                && let Some(image) = windows_jpeg(bytes, raw_width, raw_height, max_side)
+            {
+                return Some(image);
+            }
+            jpeg_scaled(bytes, raw_width, raw_height, max_side)
+        })
         .flatten();
     let mut small = if let Some(image) = scaled {
         fit(image, max_side)
@@ -135,7 +148,7 @@ pub fn decode_photo(bytes: &[u8], max_side: u32) -> Result<Photo, DecodeError> {
     if let Some(orientation) = orientation {
         small.apply_orientation(orientation);
     }
-    let rgba = small.to_rgba8();
+    let rgba = small.into_rgba8();
     Ok(Photo {
         image: Thumbnail {
             width: rgba.width(),
@@ -167,6 +180,84 @@ const fn turns_sideways(orientation: Orientation) -> bool {
             | Orientation::Rotate90FlipH
             | Orientation::Rotate270FlipH
     )
+}
+
+/// Use only Microsoft's JPEG codec, never a registered shell thumbnail provider.
+/// Return to the portable path for unsupported formats, large buffers or COM failures.
+#[cfg(windows)]
+fn windows_jpeg(bytes: &[u8], width: u32, height: u32, side: u32) -> Option<DynamicImage> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    use windows::core::Interface;
+
+    let longest = width.max(height);
+    if side == 0 || side > 512 || longest < side * 2 || bytes.len() > u32::MAX as usize {
+        return None;
+    }
+    // Progressive files can need full-size coefficient buffers. Leave them
+    // and unusually large images under the existing Rust decoder's limits.
+    if u64::from(width) * u64::from(height) > 50_000_000 {
+        return None;
+    }
+    let mut header = jpeg_decoder::Decoder::new(bytes);
+    header.read_info().ok()?;
+    if header.info()?.coding_process != jpeg_decoder::CodingProcess::DctSequential {
+        return None;
+    }
+    let target = |n: u32| (u64::from(n) * u64::from(side)).div_ceil(u64::from(longest)) as u32;
+    let (mut w, mut h) = (target(width), target(height));
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: balances one successful initialization on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+    // SAFETY: the stream borrows bytes only within this block. The decoder reads
+    // synchronously and all COM objects drop before the stream's buffer expires.
+    // CopyPixels receives a checked, tightly packed BGR buffer of the requested size.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+        let _apartment = Apartment;
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = factory.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let decoder: IWICBitmapDecoder =
+            CoCreateInstance(&CLSID_WICJpegDecoder, None, CLSCTX_INPROC_SERVER).ok()?;
+        decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut fw, mut fh) = (0, 0);
+        frame.GetSize(&mut fw, &mut fh).ok()?;
+        if (fw, fh) != (width, height) || frame.GetPixelFormat().ok()? != GUID_WICPixelFormat24bppBGR {
+            return None;
+        }
+        let transform = frame.cast::<IWICBitmapSourceTransform>().ok()?;
+        transform.GetClosestSize(&mut w, &mut h).ok()?;
+        if w < target(width) || h < target(height) || w.max(h) >= longest
+            || w == 0 || h == 0 || u64::from(w) * u64::from(h) > 4_194_304
+        {
+            return None;
+        }
+        let mut data = vec![0; (w * h * 3) as usize];
+        transform.CopyPixels(
+            std::ptr::null(), w, h, &GUID_WICPixelFormat24bppBGR,
+            WICBitmapTransformRotate0, w * 3, &mut data,
+        ).ok()?;
+        Some(fit_bgr(image::RgbImage::from_raw(w, h, data)?, side))
+    }
+}
+
+// The box filter averages channels independently. Swap red and blue
+// only on the final grid tile, not on every intermediate pixel.
+#[cfg(windows)]
+fn fit_bgr(bgr: image::RgbImage, side: u32) -> DynamicImage {
+    let mut rgb = fit(DynamicImage::ImageRgb8(bgr), side).into_rgb8();
+    for pixel in rgb.as_chunks_mut::<3>().0 {
+        let [b, g, r] = *pixel;
+        *pixel = [r, g, b];
+    }
+    DynamicImage::ImageRgb8(rgb)
 }
 
 /// A `width`×`height` JPEG decoded at 1/2, 1/4 or 1/8 of its size (scaled in the DCT, so the
@@ -282,6 +373,55 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn converting_after_scaling_is_pixel_identical() {
+        for (w, h) in [(500, 375), (379, 593), (192, 144)] {
+            let bgr = image::RgbImage::from_fn(w, h, |x, y| {
+                image::Rgb([x as u8, (x ^ y) as u8, y as u8])
+            });
+            let mut original = bgr.clone();
+            for pixel in original.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            let expected = fit(DynamicImage::ImageRgb8(original), 192);
+            assert_eq!(fit_bgr(bgr, 192), expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_grid_jpeg_keeps_color_size_and_orientation() {
+        let bytes = jpeg_bytes(1024, 768, Some(6));
+        let fast = windows_jpeg(&bytes, 1024, 768, 128).expect("Windows scaled JPEG");
+        assert_eq!((fast.width(), fast.height()), (128, 96));
+        let grid = decode_thumbnail(&bytes, 128).unwrap();
+        let reference = decode_photo(&bytes, 128).unwrap().image;
+        assert_eq!((grid.width, grid.height), (96, 128));
+        assert_eq!(grid.rgba.len(), reference.rgba.len());
+        let difference: usize = grid.rgba.iter().zip(&reference.rgba)
+            .map(|(&a, &b)| usize::from(a.abs_diff(b))).sum();
+        assert!(difference < 5 * reference.rgba.len());
+        assert!(windows_jpeg(&bytes, 1024, 768, 960).is_none());
+        assert!(windows_jpeg(&bytes[..16], 1024, 768, 128).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "manual 12 MP JPEG thumbnail timing"]
+    fn grid_camera_speed() {
+        let bytes = jpeg_bytes(4000, 3000, Some(6));
+        for _ in 0..4 {
+            let start = std::time::Instant::now();
+            let old = fit(jpeg_scaled(&bytes, 4000, 3000, 192).unwrap(), 192);
+            let before = start.elapsed();
+            let start = std::time::Instant::now();
+            let new = fit(windows_jpeg(&bytes, 4000, 3000, 192).unwrap(), 192);
+            eprintln!("12 MP scaled JPEG: Rust {before:?}, native {:?}", start.elapsed());
+            assert_eq!((old.width(), old.height()), (new.width(), new.height()));
+        }
+    }
+
     /// A big JPEG is decoded at a quarter of its size here, the smallest reduction that still
     /// covers a 512 px thumbnail.
     #[test]
@@ -376,6 +516,7 @@ mod tests {
         out.extend_from_slice(&jpeg[2..]);
         let p = decode_photo(&out, 1000).unwrap();
         assert_eq!((p.width, p.height), (20, 40), "portrait after rotation");
+        assert_eq!(decode_thumbnail(&out, 1000).unwrap(), p.image);
         assert_eq!(
             p.info.and_then(|i| i.camera).as_deref(),
             Some("Canon EOS R6")

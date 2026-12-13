@@ -1,7 +1,7 @@
 //! Thumbnail and system icon cache, one per app, shared by all tabs and windows.
 //!
-//! - Thumbnails: 3 background threads read via `Fs::read` and decode with `arke_core::thumbs`.
-//!   Each result is also kept compressed ([`arke_core::thumb_cache`]) in memory and on disk, so
+//! - Thumbnails: 3–6 background threads read via `Fs::read` and decode with `arke_core::thumbs`.
+//!   Each result is also kept compressed ([`arke_core::thumb_cache`]) in memory, so
 //!   seeing it again costs a 0.1–0.2 ms decode instead of reading the original.
 //! - System icons: 1 background thread (COM STA), only for `.exe`, `.lnk`, `.ico`.
 //! - Both only on local fixed drives (cached per drive letter; the check itself runs in the
@@ -305,7 +305,8 @@ fn drive_root(path: &Path) -> Option<PathBuf> {
 pub(crate) fn to_render_image(t: Thumbnail) -> Option<Arc<RenderImage>> {
     let mut bgra = t.rgba;
     for p in bgra.as_chunks_mut::<4>().0 {
-        p.swap(0, 2);
+        let [r, g, b, alpha] = *p;
+        *p = [b, g, r, alpha];
     }
     let buffer = image::RgbaImage::from_raw(t.width, t.height, bgra)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
@@ -329,7 +330,11 @@ impl MediaStore {
         let thumbs = {
             let fs = Arc::clone(&services.fs);
             let tx = tx.clone();
-            Loader::new("thumbnail", 3, move |key: &MediaKey| {
+            // Leave headroom for navigation and file transfers. Big decodes
+            // still share the single memory gate in arke_core::thumbs.
+            let workers = std::thread::available_parallelism()
+                .map_or(3, |n| (n.get() / 2).clamp(3, 6));
+            Loader::new("thumbnail", workers, move |key: &MediaKey| {
                 #[cfg(test)]
                 THUMBNAIL_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let thumb = thumb_cache().load(&key.thumb_key(), || {
@@ -779,7 +784,7 @@ impl MediaStore {
     }
 
     fn apply_wanted(&mut self) {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(self.main_wanted.len() + self.side_wanted.len());
         let keys: Vec<MediaKey> = self
             .filmstrip.iter().flat_map(|(_, keys)| keys.iter())
             .chain(self.main_wanted.iter())
@@ -793,8 +798,14 @@ impl MediaStore {
         let (mut thumbs, mut icons, mut videos, mut pdfs) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut folders = Vec::new();
+        let mut recent = Vec::new();
         for key in &keys {
-            if self.cache.contains_key(key) {
+            if let Some(image) = self.cache.get(key) {
+                if image.is_some() {
+                    recent.push(key);
+                } else {
+                    seen.remove(key);
+                }
                 continue;
             }
             match key.kind {
@@ -811,13 +822,14 @@ impl MediaStore {
         self.videos.set_wanted(videos);
         self.pdfs.set_wanted(pdfs);
         // Move used entries to the recent end so visible thumbnails aren't evicted.
-        for key in &keys {
-            if self.cache.get(key).is_some_and(Option::is_some)
-                && let Some(pos) = self.order.iter().position(|k| k == key)
-                && let Some(k) = self.order.remove(pos)
-            {
-                self.order.push_back(k);
+        // One pass over the eviction queue instead of a full search per visible image.
+        if !recent.is_empty() {
+            if recent.len() == self.order.len() {
+                self.order.clear();
+            } else {
+                self.order.retain(|key| !seen.contains(key));
             }
+            self.order.extend(recent.into_iter().cloned());
         }
         self.last_wanted = keys;
     }

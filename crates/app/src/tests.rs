@@ -5054,6 +5054,109 @@ fn per_file_icon_types_are_asked_per_file() {
     assert!(MediaKey::type_icon(&file("plan.dwg", 10)).is_some());
 }
 
+#[test]
+fn thumbnail_display_preserves_color_and_alpha() {
+    let image = crate::media::to_render_image(arke_core::thumbs::Thumbnail {
+        width: 3,
+        height: 1,
+        rgba: vec![1, 2, 3, 255, 4, 5, 6, 127, 7, 8, 9, 0],
+    }).unwrap();
+    assert_eq!(image.as_bytes(0).unwrap(), &[3, 2, 1, 255, 6, 5, 4, 127, 9, 8, 7, 0]);
+}
+
+#[gpui::test]
+#[ignore = "time real disk reads and grid thumbnail delivery"]
+#[allow(clippy::print_stderr, reason = "manual benchmark")]
+fn gho_speed_photos(cx: &mut TestAppContext) {
+    photo_delivery(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "time a folder of 12 MP camera photos"]
+fn gho_speed_photos_camera(cx: &mut TestAppContext) {
+    photo_delivery(cx, true);
+}
+
+#[allow(clippy::print_stderr, reason = "manual benchmark")]
+fn photo_delivery(cx: &mut TestAppContext, camera: bool) {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("gho-speed-photos-{camera}-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let (w, h, side) = if camera { (4000, 3000, 192) } else { (1024, 768, 128) };
+    let photo = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x / 4) as u8, (y / 3) as u8, ((x * y) >> 8) as u8])
+    });
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    photo.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    if !camera {
+        photo.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    }
+    for (kind, data) in [("jpeg", jpeg.get_ref()), ("png", png.get_ref())] {
+        if data.is_empty() { continue; }
+        let start = Instant::now();
+        let mut samples = Vec::new();
+        for _ in 0..12 {
+            samples.push(arke_core::thumbs::decode_thumbnail(data, side).unwrap());
+        }
+        let decode = start.elapsed() / 12;
+        let start = Instant::now();
+        for sample in &samples {
+            std::hint::black_box(arke_core::thumb_cache::encode(sample).unwrap());
+        }
+        eprintln!("{kind} decode {decode:?}, cache encode {:?}", start.elapsed() / 12);
+    }
+    cx.executor().allow_parking();
+    let services = Services {
+        fs: Arc::new(arke_core::RealFs),
+        shell: Arc::new(FakeShell::default()),
+        remotes: crate::remote_shell::test_remotes(),
+    };
+    let store = cx.update(|cx| crate::media::MediaStore::global(&services, cx));
+    for run in 0..4 {
+        let dir = root.join(run.to_string());
+        fs::create_dir(&dir).unwrap();
+        for i in 0..18 {
+            let (ext, data) = if !camera && i % 3 == 2 { ("png", png.get_ref()) } else { ("jpg", jpeg.get_ref()) };
+            fs::write(dir.join(format!("photo{i:02}.{ext}")), data).unwrap();
+        }
+        let start = Instant::now();
+        let mut keys: Vec<_> = (0..18).map(|i| {
+            let ext = if !camera && i % 3 == 2 { "png" } else { "jpg" };
+            let name = format!("photo{i:02}.{ext}");
+            MediaKey::sized(&dir, &file(&name, 100), Some(side)).unwrap()
+        }).collect();
+        store.update(cx, |media, cx| media.want(keys.clone(), cx));
+        let mut first = None;
+        loop {
+            cx.run_until_parked();
+            let count = store.read_with(cx, |media, _| keys.iter().filter(|k| media.get(k).is_some()).count());
+            if count > 0 { first.get_or_insert(start.elapsed()); }
+            if count == 18 { break; }
+            assert!(start.elapsed() < Duration::from_secs(25), "only {count} thumbnails");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        eprintln!("first {:?}, all {:?}", first.unwrap(), start.elapsed());
+        store.update(cx, |m, cx| m.drop_decoded(cx));
+        let start = Instant::now();
+        store.update(cx, |m, cx| m.want(keys.clone(), cx));
+        loop {
+            cx.run_until_parked();
+            if store.read_with(cx, |m, _| keys.iter().all(|k| m.get(k).is_some())) { break; }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let warm = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..100 {
+            keys.rotate_left(1);
+            store.update(cx, |m, cx| m.want(keys.clone(), cx));
+        }
+        eprintln!("warm {warm:?}, 100 visible-set changes {:?}", start.elapsed());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Grid view: thumbnails for local images, system icons only for .exe. One hung image doesn't
 /// block other thumbnails or input.
 #[gpui::test]
@@ -5514,11 +5617,16 @@ fn extract_zip_from_context_menu(cx: &mut TestAppContext) {
 
     right_click(&view, cx, Some(0));
     run_command(&view, cx, MenuCommand::ExtractToFolder);
-    wait_until(cx, &view, "extract done", |v| {
-        v.extract_job.is_none() && v.notice.is_some()
+    // Clean extractions finish in the operation center without a second toast.
+    wait_until(cx, &view, "extract done", |v| v.extract_job.is_none());
+    view.update(cx, |v, _| {
+        assert!(v.error.is_none(), "{:?}", v.error);
+        assert!(v.notice.is_none());
     });
-    let notice = view.update(cx, |v, _| v.notice.clone().unwrap());
-    assert_eq!(notice, tn!("extract.done", 2));
+    assert_eq!(
+        std::fs::read_to_string(sandbox.join("album").join("readme.txt")).unwrap(),
+        "two"
+    );
     // The progress center has a finished extraction.
     let jobs = finished_jobs(cx);
     assert!(

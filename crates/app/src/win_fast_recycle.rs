@@ -390,7 +390,24 @@ fn layout_is_known(bin: &Path) -> bool {
 /// Total size of the files below `dir`, from directory listings (no file is opened). Links are
 /// not followed. `None` if part of the tree can't be listed.
 fn tree_size(dir: &Path) -> Option<u64> {
-    tree_size_upto(dir, u64::MAX)
+    use arke_core::{Fs, RealFs, fs::SizeItem};
+    // The same large-fetch listing used by folder sizes. Only directories
+    // need a path. Fall back to the original walk on unsupported drives.
+    let mut total = 0u64;
+    let mut pending = vec![arke_core::path::verbatim(dir)];
+    while let Some(folder) = pending.pop() {
+        let mut incomplete = false;
+        let result = RealFs.scan_sizes(&folder, &mut |item| match item {
+            SizeItem::File(size) => total = total.saturating_add(size),
+            SizeItem::Dir { name, .. } => pending.push(folder.join(name)),
+            SizeItem::Link | SizeItem::Skip => {}
+            SizeItem::Unreadable => incomplete = true,
+        });
+        if result.is_err() || incomplete {
+            return tree_size_upto(dir, u64::MAX);
+        }
+    }
+    Some(total)
 }
 
 /// Whether the files below `dir` add up to more than `limit` bytes; stops listing as soon as they
@@ -942,10 +959,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "local listing and size benchmark without deleting to the bin"]
+    #[allow(clippy::print_stderr, reason = "manual timing")]
+    fn gho_listing_benchmark() {
+        use arke_core::Fs;
+        use std::time::Instant;
+        let sb = Scratch::new("listing-bench");
+        for i in 0..2000 {
+            fs::write(sb.0.join(format!("Photo-{i:06}.bin")), [42; 32]).unwrap();
+        }
+        for _ in 0..7 {
+            let start = Instant::now();
+            let rows = arke_core::RealFs.read_dir(&sb.0).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+            assert_eq!(rows.len(), 2000);
+            let listing = start.elapsed();
+            let start = Instant::now();
+            assert_eq!(tree_size(&sb.0), Some(64000));
+            let recycle = start.elapsed();
+            let start = Instant::now();
+            assert_eq!(crate::win::total_size(std::slice::from_ref(&sb.0)), Some(64000));
+            eprintln!("list {listing:?}, recycle size {recycle:?}, copy estimate {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
     fn folder_sizes_stop_listing_once_past_the_limit() {
         let sb = Scratch::new("treesize");
         sized_tree(&sb.0);
         assert_eq!(tree_size(&sb.0), Some(1500));
+        assert_eq!(tree_size(&sb.0), tree_size_upto(&sb.0, u64::MAX));
+        assert_eq!(crate::win::total_size(std::slice::from_ref(&sb.0)), Some(1500));
+        assert_eq!(tree_size(&sb.0.join("missing")), None);
         assert_eq!(
             tree_size_over(&sb.0, 1500),
             Some(false),

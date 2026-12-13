@@ -824,14 +824,18 @@ pub struct ArchiveListing {
 impl ArchiveListing {
     /// Counts `item` and keeps it if fewer than `max` are kept.
     fn push(&mut self, item: ArchiveItem, max: usize) {
-        if item.is_dir {
+        self.count(item.is_dir, item.size);
+        if self.items.len() < max {
+            self.items.push(item);
+        }
+    }
+
+    fn count(&mut self, is_dir: bool, size: u64) {
+        if is_dir {
             self.dirs += 1;
         } else {
             self.files += 1;
-            self.size = self.size.saturating_add(item.size);
-        }
-        if self.items.len() < max {
-            self.items.push(item);
+            self.size = self.size.saturating_add(size);
         }
     }
 
@@ -942,21 +946,24 @@ pub fn list(
 ) -> Result<ArchiveListing, ArchiveError> {
     let name = |raw: &[u8]| display_name(raw, decode_legacy);
     let mut listing = ArchiveListing::default();
-    let push = |listing: &mut ArchiveListing, item: ArchiveItem| listing.push(item, max);
     match kind {
         ArchiveKind::Zip => {
-            let mut zip =
-                zip::ZipArchive::new(reader).map_err(|source| ArchiveError::NotZip { source })?;
+            // The central directory already has names and sizes. Opening each member
+            // would seek back through the payload even after the preview is full.
+            let zip = zip::ZipArchive::new(BufReader::new(reader))
+                .map_err(|source| ArchiveError::NotZip { source })?;
+            let metadata = zip.metadata();
             for i in 0..zip.len() {
-                let entry = zip
-                    .by_index_raw(i)
+                let entry = metadata.entry(i)
                     .map_err(|source| ArchiveError::CorruptZip { source })?;
-                let item = ArchiveItem {
-                    path: name(entry.name_raw()),
-                    size: entry.size(),
-                    is_dir: entry.is_dir(),
-                };
-                push(&mut listing, item);
+                if listing.items.len() < max {
+                    listing.items.push(ArchiveItem {
+                        path: name(entry.name_raw()),
+                        size: entry.size(),
+                        is_dir: entry.is_dir(),
+                    });
+                }
+                listing.count(entry.is_dir(), entry.size());
             }
             listing.complete = true;
         }
@@ -1098,14 +1105,20 @@ fn write_new_file(
     on_bytes: &mut dyn FnMut(u64),
     opts: &ExtractOptions<'_>,
 ) -> Result<Written, ArchiveError> {
-    if let Some(parent) = path.parent() {
+    // Most siblings share an existing directory. Try the atomic no-overwrite
+    // create first and only create missing parents on a path miss.
+    let create = || File::options().write(true).create_new(true).open(path);
+    let mut opened = create();
+    if opened.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        && let Some(parent) = path.parent()
+    {
         fs::create_dir_all(parent).map_err(|source| ArchiveError::Create {
             path: parent.to_path_buf(),
             source,
         })?;
+        opened = create();
     }
-    // create_new: atomic create-if-absent, never overwrites the user's file.
-    let file = match File::options().write(true).create_new(true).open(path) {
+    let file = match opened {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(Written::Exists),
         Err(source) => {
@@ -1141,7 +1154,9 @@ fn copy_entry(
     opts: &ExtractOptions<'_>,
 ) -> Result<bool, ArchiveError> {
     let mut out = BufWriter::new(file);
-    let mut buf = vec![0u8; 256 * 1024];
+    // Bound the allocation even when the advertised size is untrusted.
+    let capacity = expected.unwrap_or(u64::MAX).clamp(4096, 256 * 1024) as usize;
+    let mut buf = vec![0u8; capacity];
     let mut written = 0u64;
     loop {
         if cancelled(opts) {
@@ -1188,8 +1203,13 @@ fn extract_zip(
     let mut encrypted = vec![false; zip.len()];
     // Each entry's method, to name one Gho can't read.
     let mut methods = vec![0u16; zip.len()];
+    let metadata = zip.metadata();
     for (i, (flag, method)) in encrypted.iter_mut().zip(&mut methods).enumerate() {
-        if let Ok(entry) = zip.by_index_raw(i) {
+        if cancelled(opts) {
+            summary.cancelled = true;
+            return Ok(summary);
+        }
+        if let Ok(entry) = metadata.entry(i) {
             *flag = entry.encrypted() && !entry.is_dir();
             #[allow(
                 deprecated,
@@ -1207,6 +1227,10 @@ fn extract_zip(
     if encrypted.contains(&true) {
         let password = opts.password.ok_or(ArchiveError::Encrypted)?;
         for i in (0..zip.len()).filter(|&i| encrypted[i]) {
+            if cancelled(opts) {
+                summary.cancelled = true;
+                return Ok(summary);
+            }
             zip.by_index_decrypt(i, password.as_bytes())
                 .map_err(|source| zip_error(source, true, methods[i]))?;
         }
@@ -1639,6 +1663,46 @@ mod tests {
                 "a-b.txt"
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "local disk benchmark, creates temporary files"]
+    #[allow(clippy::print_stderr, reason = "manual timing")]
+    fn zip_throughput() {
+        use std::time::Instant;
+        let sb = Sandbox::new("zip-throughput");
+        let path = sb.0.join("test.zip");
+        let mut zip = zip::ZipWriter::new(BufWriter::new(File::create(&path).unwrap()));
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for i in 0..2000 {
+            zip.start_file(format!("d{}/item{i}.txt", i / 100), options).unwrap();
+            zip.write_all(&[42; 512]).unwrap();
+        }
+        zip.finish().unwrap().flush().unwrap();
+        for round in 0..5 {
+            let start = Instant::now();
+            let listing = list(ArchiveKind::Zip, File::open(&path).unwrap(), 100, &fake_big5).unwrap();
+            let listing_time = start.elapsed();
+            assert_eq!(listing.files, 2000);
+            let dest = sb.0.join(round.to_string());
+            let start = Instant::now();
+            let result = extract(&path, &dest, ArchiveKind::Zip, &opts(&AtomicBool::new(false), &|_| {})).unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(result.files, 2000);
+            assert_eq!(fs::read(dest.join("d19/item1999.txt")).unwrap(), [42; 512]);
+            eprintln!("list {listing_time:?} extract {elapsed:?}");
+        }
+    }
+
+    #[test]
+    fn zip_totals_do_not_need_to_decode_hidden_names() {
+        let sb = Sandbox::new("zip-no-names");
+        let path = sb.0.join("a.zip");
+        write_zip(&path, &[(b"dir/", b""), (b"dir/file", b"abc")]);
+        let listing = list(ArchiveKind::Zip, File::open(path).unwrap(), 0, &fake_big5).unwrap();
+        assert!(listing.items.is_empty());
+        assert!(listing.complete);
+        assert_eq!((listing.files, listing.dirs, listing.size), (1, 1, 3));
     }
 
     #[test]

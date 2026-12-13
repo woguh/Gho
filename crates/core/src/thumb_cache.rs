@@ -80,13 +80,11 @@ pub fn encode(thumb: &Thumbnail) -> Option<Vec<u8>> {
         .iter()
         .all(|p| p[3] == u8::MAX);
     if opaque {
-        let rgb: Vec<u8> = thumb
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect();
+        let pixels = thumb.rgba.as_chunks::<4>().0;
+        let mut rgb = vec![0; pixels.len() * 3];
+        for (&[r, g, b, _], out) in pixels.iter().zip(rgb.as_chunks_mut::<3>().0) {
+            *out = [r, g, b];
+        }
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
             .write_image(&rgb, thumb.width, thumb.height, ExtendedColorType::Rgb8)
             .ok()?;
@@ -105,7 +103,7 @@ pub fn encode(thumb: &Thumbnail) -> Option<Vec<u8>> {
 
 /// Decodes what [`encode`] made.
 pub fn decode(bytes: &[u8]) -> Option<Thumbnail> {
-    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
     Some(Thumbnail {
         width: rgba.width(),
         height: rgba.height(),
@@ -532,6 +530,17 @@ mod tests {
             height: h,
             rgba,
         }
+    }
+
+    #[test]
+    fn opaque_cache_encoding_matches_original_rgb_bytes() {
+        let thumb = photo(193, 107, 255);
+        let rgb: Vec<u8> = thumb.rgba.chunks_exact(4).flat_map(|p| p[..3].iter().copied()).collect();
+        let mut expected = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut expected, JPEG_QUALITY)
+            .write_image(&rgb, thumb.width, thumb.height, ExtendedColorType::Rgb8)
+            .unwrap();
+        assert_eq!(encode(&thumb).unwrap(), expected);
     }
 
     #[test]

@@ -351,7 +351,8 @@ pub(crate) fn read_dir(dir: &Path) -> Option<io::Result<crate::fs::DirIter>> {
     match find {
         Ok(find) => Some(Ok(Box::new(FindEntries {
             find: Some(Find(find)),
-            first: Some(data),
+            data,
+            first: true,
         }))),
         Err(err) => match find_failure(win32_code(&err)) {
             // Nothing matched, as for the root of an empty drive (which has no `.`): std lists
@@ -454,8 +455,9 @@ pub(crate) fn is_network(path: &Path) -> bool {
 struct FindEntries {
     /// `None` once the listing has ended (or failed).
     find: Option<Find>,
-    /// What `FindFirstFileExW` returned, not handed out yet.
-    first: Option<WIN32_FIND_DATAW>,
+    // Reuse one Windows find record for the entire listing.
+    data: WIN32_FIND_DATAW,
+    first: bool,
 }
 
 // SAFETY: a find handle may be used from any thread, one at a time (the iterator is not Sync).
@@ -467,19 +469,17 @@ impl Iterator for FindEntries {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let find = self.find.as_ref()?;
-            let data = if let Some(first) = self.first.take() {
-                first
+            if self.first {
+                self.first = false;
             } else {
-                let mut data = WIN32_FIND_DATAW::default();
-                // SAFETY: valid find handle and output buffer.
-                if let Err(err) = unsafe { FindNextFileW(find.0, &raw mut data) } {
+                // SAFETY: valid find handle and output buffer. No entry borrows it.
+                if let Err(err) = unsafe { FindNextFileW(find.0, &raw mut self.data) } {
                     self.find = None;
                     return (err.code() != ERROR_NO_MORE_FILES.to_hresult())
                         .then(|| Err(err.into()));
                 }
-                data
-            };
-            if let Some(entry) = entry_of(&data) {
+            }
+            if let Some(entry) = entry_of(&self.data) {
                 return Some(Ok(entry));
             }
         }
