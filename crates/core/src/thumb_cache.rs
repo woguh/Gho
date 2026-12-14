@@ -101,8 +101,34 @@ pub fn encode(thumb: &Thumbnail) -> Option<Vec<u8>> {
     Some(out)
 }
 
+// Windows already links this decoder. Decode our small JPEGs from the
+// borrowed cache entry straight to RGBA, avoiding two extra image copies.
+#[cfg(windows)]
+fn cache_jpeg(bytes: &[u8]) -> Option<Thumbnail> {
+    use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(512)
+        .set_max_height(512)
+        .jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().ok()?;
+    let (w, h) = decoder.dimensions()?;
+    if w > 512 || h > 512 || decoder.input_colorspace()? != ColorSpace::YCbCr {
+        return None;
+    }
+    let rgba = decoder.decode().ok()?;
+    (rgba.len() == w * h * 4).then_some(Thumbnail { width: w as u32, height: h as u32, rgba })
+}
+
 /// Decodes what [`encode`] made.
 pub fn decode(bytes: &[u8]) -> Option<Thumbnail> {
+    #[cfg(windows)]
+    if bytes.starts_with(&[0xff, 0xd8, 0xff])
+        && let Some(tile) = cache_jpeg(bytes)
+    {
+        return Some(tile);
+    }
     let rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
     Some(Thumbnail {
         width: rgba.width(),
@@ -552,6 +578,23 @@ mod tests {
         let back = decode(&bytes).unwrap();
         assert_eq!((back.width, back.height), (192, 128));
         assert!(back.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn direct_cache_decode_preserves_every_channel() {
+        for (w, h) in [(1, 1), (75, 113), (128, 96), (192, 144), (512, 237)] {
+            let bytes = encode(&photo(w, h, 255)).unwrap();
+            let expected = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            let tile = cache_jpeg(&bytes).unwrap();
+            assert_eq!((tile.width, tile.height), (w, h));
+            assert_eq!(tile.rgba, expected.into_raw());
+            assert!(cache_jpeg(&bytes[..12]).is_none());
+        }
+        // Larger callers keep the general decoder.
+        let large = encode(&photo(513, 13, 255)).unwrap();
+        assert!(cache_jpeg(&large).is_none());
+        assert_eq!(decode(&large).unwrap().width, 513);
     }
 
     #[test]

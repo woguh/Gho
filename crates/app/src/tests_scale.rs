@@ -9,7 +9,10 @@ use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point, px};
 /// out-of-range values are clamped.
 #[test]
 fn interface_scale_multiplies_themed_sizes() {
-    assert!(!theme::set_scale(100), "100% is already the default");
+    let previous = (theme::scale_pct(), theme::sidebar_base());
+    theme::set_scale(100);
+    theme::set_sidebar_base(0.);
+    assert!(!theme::set_scale(100), "reapplying the same scale is a no-op");
     assert_eq!(theme::h_ctl(), px(32.));
     assert_eq!(theme::sidebar_full_width(), px(248.));
     assert!(theme::set_scale(150));
@@ -23,6 +26,8 @@ fn interface_scale_multiplies_themed_sizes() {
     assert_eq!(theme::scale_pct(), 150);
     theme::set_scale(1);
     assert_eq!(theme::scale_pct(), 80);
+    theme::set_scale(previous.0);
+    theme::set_sidebar_base(previous.1);
 }
 
 /// The scale and the dragged sidebar width are saved, and old files without them
@@ -39,13 +44,27 @@ fn interface_scale_and_sidebar_width_persist() {
     assert_eq!(back.ui_scale, 125);
     assert!((back.sidebar_width - 300.).abs() < 1e-3);
     let old: Settings = serde_json::from_str(r#"{"density":"compact"}"#).unwrap();
-    assert_eq!(old.ui_scale, 100);
-    assert!(old.sidebar_width.abs() < 1e-3);
+    let defaults = Settings::default();
+    assert_eq!(old.ui_scale, defaults.ui_scale);
+    assert!((old.sidebar_width - defaults.sidebar_width).abs() < 1e-3);
+}
+
+// Start geometry checks at 1:1 scale with no stored width override.
+fn use_unscaled_geometry(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| {
+                st.ui_scale = 100;
+                st.sidebar_width = 0.;
+            }, cx);
+        });
+    });
 }
 
 /// Changing the scale in the settings store resizes the open window right away.
 #[gpui::test]
 fn changing_the_interface_scale_applies_live(cx: &mut TestAppContext) {
+    use_unscaled_geometry(cx);
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\s", vec![file("a.txt", 1)]);
     let (ws, cx) = setup_workspace_with(cx, fs, Arc::default(), r"C:\s");
@@ -71,6 +90,7 @@ fn changing_the_interface_scale_applies_live(cx: &mut TestAppContext) {
 /// width; a double-click on the edge brings the default back.
 #[gpui::test]
 fn sidebar_edge_drag_resizes_and_double_click_resets(cx: &mut TestAppContext) {
+    use_unscaled_geometry(cx);
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\s", vec![file("a.txt", 1)]);
     let (ws, cx) = setup_workspace_with(cx, fs, Arc::default(), r"C:\s");

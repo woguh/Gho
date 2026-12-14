@@ -123,6 +123,7 @@ const USAGE_DANGER: f32 = 0.9;
 /// Free space shown on a drive row: the text on the right and the used share for the bar.
 struct DriveSpace {
     free: String,
+    total: u64,
     used: f32,
 }
 /// Max subfolders listed per folder; past that a tree is not useful.
@@ -1325,6 +1326,7 @@ impl Workspace {
             let used = 1. - free as f32 / total as f32;
             DriveSpace {
                 free: arke_core::format::format_size(free),
+                total,
                 used: used.clamp(0., 1.),
             }
         });
@@ -1459,6 +1461,16 @@ impl Workspace {
                     let label = label.clone();
                     move || format!("sidebar {label}")
                 })
+                .when_some(space.as_ref(), |d, capacity| {
+                    let summary = format!(
+                        "{} free of {}",
+                        capacity.free,
+                        arke_core::format::format_size(capacity.total),
+                    );
+                    d.aria_description(summary.clone())
+                        .tooltip_show_delay(Duration::from_millis(500))
+                        .tooltip(tooltip_text(summary))
+                })
                 .aria_level(depth)
                 .aria_selected(here)
                 .when(!leaf, |d| d.aria_expanded(expanded))
@@ -1480,7 +1492,11 @@ impl Workspace {
                 .when(depth == 0, |d| d.when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8()))))
                 .child(Self::tree_chevron(path, depth, expanded, leaf, cue, cx))
                 .child(match icon {
-                    Some(icon) => crate::assets::tinted(icon, theme::icon(), theme::text_muted()),
+                    Some(icon) => crate::assets::tinted(
+                        icon,
+                        theme::icon(),
+                        if here { theme::signal() } else { theme::text_muted() },
+                    ),
                     None => kind_icon(FileKind::Folder, theme::icon()),
                 })
                 .child(match renaming {
@@ -1531,19 +1547,24 @@ impl Workspace {
             }
             _ => out.push(loading_row(indent + tree_indent() + theme::s_32())),
         }
-        // Just expanded: the new rows drop in under their parent.
-        if let Some(serial) = cue {
-            let rows: Vec<AnyElement> = out.drain(start..).collect();
-            out.extend(rows.into_iter().enumerate().map(|(ix, row)| {
-                div()
-                    .child(row)
-                    .with_animation(
-                        gpui::ElementId::Name(format!("tree-in-{serial}-{ix}").into()),
-                        crate::motion::fast(),
-                        crate::motion::fade_in,
-                    )
-                    .into_any_element()
-            }));
+        // One cue per branch, even for directories with hundreds of children.
+        // Keep labels readable from the first frame and preserve the row spacing.
+        if let Some(serial) = cue
+            && start < out.len()
+            && crate::motion::enabled()
+        {
+            let branch = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(theme::s_2())
+                .children(out.drain(start..))
+                .with_animation(
+                    gpui::ElementId::Name(format!("tree-in-{serial}").into()),
+                    crate::motion::fast(),
+                    |el, t| el.opacity(0.72 + 0.28 * t.clamp(0., 1.)),
+                );
+            out.push(branch.into_any_element());
         }
     }
 
@@ -2470,12 +2491,11 @@ impl Workspace {
                 }),
             );
         // Title on the drag preview; both sides for dual pane.
-        let drag_title: SharedString = titles
-            .iter()
-            .map(SharedString::as_ref)
-            .collect::<Vec<_>>()
-            .join(" | ")
-            .into();
+        let drag_title: SharedString = match titles.as_slice() {
+            [title] => title.clone(),
+            [left, right] => format!("{left} | {right}").into(),
+            _ => SharedString::default(),
+        };
         let icon = self
             .page_title(tab.view().entity_id())
             .map(|(_, icon)| icon);
@@ -2511,6 +2531,7 @@ impl Workspace {
                                 .collect();
                         }
                     }
+                    ws.sidebar_ui.strip_wheel.cancel();
                     ws.dragging_tab = Some(dragged.ix);
                     ws.activate(dragged.ix, window, cx);
                     cx.notify();

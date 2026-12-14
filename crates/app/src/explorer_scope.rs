@@ -308,11 +308,12 @@ impl Explorer {
             this.focus_panel(at, window, cx);
         }))
         .on_action(cx.listener(|this, _: &PanelEnterLast, window, cx| {
-            let at = this
-                .panel_rows(cx)
-                .last()
-                .and_then(|row| row.first().copied())
-                .unwrap_or(PanelItem::Contents);
+            // Shift+Tab goes straight to the top suggestion, ready for Enter.
+            let at = if this.query_suggestions(cx).is_empty() {
+                PanelItem::Contents
+            } else {
+                PanelItem::Suggestion(0)
+            };
             this.focus_panel(at, window, cx);
         }))
     }
@@ -343,9 +344,7 @@ impl Explorer {
         }
         rows.push(filters);
         rows.push(vec![PanelItem::Contents]);
-        if count > 0 {
-            rows.push((0..count).map(PanelItem::Suggestion).collect());
-        }
+        rows.extend((0..count).map(|ix| vec![PanelItem::Suggestion(ix)]));
         rows
     }
 
@@ -477,13 +476,32 @@ impl Explorer {
         self.keep_filter_focus(window, cx);
     }
 
-    /// Delete on a filter removes it.
+    /// Delete acts only on a filter or a visible recent search, never a file.
     fn panel_clear(&mut self, _: &PanelClear, window: &mut Window, cx: &mut Context<Self>) {
-        if self.filter_menu.is_none()
-            && let PanelItem::Filter(facet) = self.panel_cursor
-        {
-            self.set_facet(facet, None, window, cx);
+        if self.filter_menu.is_some() {
+            return;
         }
+        match self.panel_cursor {
+            PanelItem::Filter(facet) => self.set_facet(facet, None, window, cx),
+            PanelItem::Suggestion(ix) if self.query.trim().is_empty() => {
+                if let Some(term) = self.query_suggestions(cx).get(ix) {
+                    self.remove_recent(term, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_recent(&mut self, term: &str, cx: &mut Context<Self>) {
+        crate::search_history::SearchHistory::forget_query(term, cx);
+        if let PanelItem::Suggestion(ix) = self.panel_cursor {
+            let remaining = self.query_suggestions(cx).len();
+            self.panel_cursor = match remaining.checked_sub(1) {
+                Some(last) => PanelItem::Suggestion(ix.min(last)),
+                None => PanelItem::Contents,
+            };
+        }
+        cx.notify();
     }
 
     /// A character typed while the panel has focus goes on into the box.
@@ -751,9 +769,31 @@ impl Explorer {
                 ),
                 (Scope::Here, "narrow-here", t!("scope.search_here")),
             ],
-            Scope::Computer => return None,
+            Scope::Computer => &[],
         };
-        let mut row = div().mt(theme::s_8()).flex().gap(theme::s_8());
+        let filtered = self.any_filter();
+        if targets.is_empty() && !filtered {
+            return None;
+        }
+        let mut row = div().mt(theme::s_8()).max_w_full()
+            .flex().flex_wrap().justify_center().gap(theme::s_8());
+        if filtered {
+            row = row.child(div()
+                .id("no-match-clear-filters")
+                .debug_selector(|| "no-match-clear-filters".to_owned())
+                .a11y_button(t!("filter.clear_all"))
+                .h(theme::h_ctl()).px(theme::s_12())
+                .flex().items_center().gap(theme::s_6())
+                .rounded(theme::r_8()).bg(theme::signal_wash())
+                .hover(|s| s.bg(theme::selection()))
+                .cursor_pointer().text_color(theme::text()).text_size(theme::fs_14())
+                .child(svg().path(Icon::Close.path()).size(theme::icon_sm()).text_color(theme::text_muted()))
+                .child(t!("filter.clear_all").into_owned())
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.clear_filters(window, cx);
+                })));
+        }
         for (target, id, label) in targets {
             let target = *target;
             row = row.child(
@@ -914,35 +954,61 @@ impl Explorer {
     fn suggestion_row(
         &self, terms: Vec<String>, cursor: Option<PanelItem>, cx: &mut Context<Self>,
     ) -> AnyElement {
-        let label = if self.query.trim().is_empty() { t!("scope.recent") } else { t!("scope.suggestions") };
+        let recent = self.query.trim().is_empty();
+        let heading = if recent { t!("scope.recent") } else { t!("scope.suggestions") };
+        let icon = if recent { Icon::History } else { Icon::Search };
         div()
             .flex()
-            .items_center()
-            .gap(theme::s_4())
-            .text_size(theme::fs_12())
-            .text_color(theme::text_muted())
-            .child(div().flex_none().pr(theme::s_4()).child(label.into_owned()))
+            .flex_col()
+            .min_w_0()
+            .gap(theme::s_2())
+            .child(div().px(theme::s_8()).py(theme::s_2())
+                .text_size(theme::fs_12()).text_color(theme::text_muted())
+                .child(heading.into_owned()))
             .children(terms.into_iter().enumerate().map(|(ix, text)| {
                 let at = cursor == Some(PanelItem::Suggestion(ix));
+                let label = gpui::SharedString::from(text);
+                let accept = label.clone();
                 div()
-                    .id(("search-suggestion", ix))
-                    .debug_selector(move || format!("search-suggestion-{ix}"))
-                    .a11y_button(text.clone())
-                    .when(at, gpui::StatefulInteractiveElement::aria_active_descendant)
+                    .flex()
+                    .items_center()
                     .min_w_0()
-                    .truncate()
-                    .py(theme::s_4())
-                    .px(theme::s_8())
                     .rounded(theme::r_8())
-                    .text_color(theme::text())
-                    .bg(if at { theme::selection() } else { theme::wash() })
-                    .hover(|s| s.bg(theme::wash_strong()))
-                    .cursor_pointer()
-                    .child(text.clone())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.accept_suggestion(text.clone(), window, cx);
-                    }))
+                    .when(at, |d| d.bg(theme::selection()))
+                    .when(!at, |d| d.hover(|s| s.bg(theme::wash())))
+                    .child(div()
+                        .id(("search-suggestion", ix))
+                        .debug_selector(move || format!("search-suggestion-{ix}"))
+                        .a11y_button(label.clone())
+                        .when(at, gpui::StatefulInteractiveElement::aria_active_descendant)
+                        .flex().flex_1().min_w_0().items_center()
+                        .h(theme::h_ctl_sm()).px(theme::s_8()).gap(theme::s_8())
+                        .rounded(theme::r_8()).cursor_pointer()
+                        .active(|s| s.bg(theme::signal_wash()))
+                        .text_size(theme::fs_13()).text_color(theme::text())
+                        .child(svg().path(icon.path()).size(theme::icon_sm()).flex_none()
+                            .text_color(if at { theme::signal() } else { theme::text_muted() }))
+                        .child(div().min_w_0().truncate().child(label.clone()))
+                        .tooltip(super::tooltip(label.clone()))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.accept_suggestion(accept.to_string(), window, cx);
+                        })))
+                    .when(recent, |d| d.child(div()
+                        .id(("forget-query", ix))
+                        .debug_selector(move || format!("forget-query-{ix}"))
+                        .a11y_button(format!("Remove {label} from recent searches"))
+                        .tooltip_below("Remove from recent searches")
+                        .size(theme::s_24()).mr(theme::s_2()).flex_none()
+                        .flex().items_center().justify_center()
+                        .rounded(theme::r_8()).cursor_pointer()
+                        .hover(|s| s.bg(theme::wash_strong()))
+                        .child(svg().path(Icon::Close.path()).size(theme::icon_sm())
+                            .text_color(theme::text_muted()))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.remove_recent(&label, cx);
+                        }))))
             }))
             .into_any_element()
     }

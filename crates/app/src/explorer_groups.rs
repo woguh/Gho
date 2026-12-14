@@ -387,6 +387,7 @@ impl Explorer {
         groups: &GridGroups,
         range: std::ops::Range<usize>,
         focused: bool,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let tile_h = self.tile().h;
@@ -404,7 +405,7 @@ impl Explorer {
             .iter()
             .map(|(r, _)| groups.rows[*r].0.clone())
             .collect();
-        let mut tiles = self.render_tile_rows(ranges, focused, cx).into_iter();
+        let mut tiles = self.render_tile_rows(ranges, focused, window, cx).into_iter();
         let mut wanted = wanted.into_iter().peekable();
         range
             .map(|slot| match groups.slots.get(slot) {

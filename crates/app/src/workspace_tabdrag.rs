@@ -134,15 +134,24 @@ fn crosses(from: usize, over: usize, pos: f32, start: f32, len: f32) -> bool {
 
 impl Workspace {
     /// A tab reports its bounds during a drag. Records them and moves the dragged tab once its midline is crossed.
-    fn on_tab_drag_move(&mut self, id: u64, e: &DragMoveEvent<DraggedTab>, cx: &mut Context<Self>) {
+    fn on_tab_drag_move(&mut self, slot: usize, id: u64, e: &DragMoveEvent<DraggedTab>, cx: &mut Context<Self>) {
         self.tab_drag.bounds.insert(id, e.bounds);
         let Some(from) = self.dragging_tab else {
             return;
         };
-        let Some(over) = self.tabs.iter().position(|t| t.id == id) else {
+        if self.tab_drag.moved {
+            return;
+        }
+        // Every slot receives each pointer move. Reuse the rendered index
+        // unless another action changed the order before this event.
+        let over = if self.tabs.get(slot).is_some_and(|tab| tab.id == id) {
+            slot
+        } else if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+            index
+        } else {
             return;
         };
-        if over == from || self.tab_drag.moved {
+        if over == from {
             return;
         }
         let p = e.event.position;
@@ -191,6 +200,12 @@ impl Workspace {
             let order: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
             let now = std::time::Instant::now();
             for (id, delta) in flip_offsets(&old, &order) {
+                // The drag preview already follows the pointer. Replaying a
+                // slide on its hidden row would pull it back on release.
+                if id == self.tabs[to].id {
+                    self.tab_drag.shift.remove(&id);
+                    continue;
+                }
                 // A tab still sliding from the last swap continues from where it is drawn.
                 let left = self.tab_drag.shift.get(&id).map_or(0., |s| s.left(now));
                 self.tab_drag.serial += 1;
@@ -287,20 +302,31 @@ impl Workspace {
     /// The bar filling under a tab while files hover over it, until it comes forward.
     fn tab_spring_bar(&self, id: u64) -> Option<AnyElement> {
         let (_, serial) = self.tab_drag.spring.filter(|(tab, _)| *tab == id)?;
+        let fill = div()
+            .h_full()
+            .rounded(theme::R_FULL)
+            .bg(theme::signal())
+            .debug_selector(|| "tab-spring-bar".to_owned());
+        let indicator = if crate::motion::enabled() {
+            fill.with_animation(
+                ("tab-spring", serial),
+                gpui::Animation::new(SPRING_DELAY),
+                |el, t| el.w(gpui::relative(t)),
+            )
+            .into_any_element()
+        } else {
+            fill.w_full().into_any_element()
+        };
         Some(
             div()
                 .absolute()
                 .left(theme::s_8())
-                .bottom_0()
-                .h(px(2.))
+                .right(theme::s_8())
+                .bottom(theme::s_4())
+                .h(theme::s_2())
                 .rounded(theme::R_FULL)
-                .bg(theme::signal())
-                .debug_selector(|| "tab-spring-bar".to_owned())
-                .with_animation(
-                    ("tab-spring", serial),
-                    gpui::Animation::new(SPRING_DELAY),
-                    |el, t| el.w(gpui::relative(t * 0.9)),
-                )
+                .bg(theme::signal_wash())
+                .child(indicator)
                 .into_any_element(),
         )
     }
@@ -372,13 +398,12 @@ impl Workspace {
         let id = self.tabs[ix].id;
         let dragged = self.dragging_tab == Some(ix);
         let row = row.opacity(if dragged { 0. } else { 1. });
-        let now = std::time::Instant::now();
         let inner = match self
             .tab_drag
             .shift
             .get(&id)
             .copied()
-            .filter(|s| s.live(now))
+            .filter(|s| s.live(std::time::Instant::now()))
         {
             Some(Slide {
                 from: delta,
@@ -394,11 +419,11 @@ impl Workspace {
             None => row.into_any_element(),
         };
         div()
-            .id(("tab-slot", ix))
+            .id(("tab-slot", id as usize))
             .relative()
             .child(self.tab_slot_recorder(id))
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedTab>, _: &mut Window, cx| {
-                this.on_tab_drag_move(id, e, cx);
+                this.on_tab_drag_move(ix, id, e, cx);
             }))
             // Files dragged over this tab (from Gho or from Windows) switch to it after a short wait.
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<crate::explorer::DraggedFiles>, window, cx| {

@@ -259,6 +259,16 @@ impl SearchHistory {
         });
     }
 
+    /// Recent search text is session-only. Removing a term leaves file rankings alone.
+    pub(crate) fn forget_query(term: &str, cx: &mut App) {
+        if let Some(store) = cx.try_global::<GlobalHistory>().map(|g| g.0.clone()) {
+            store.update(cx, |store, cx| {
+                store.recent_queries.retain(|s| !s.eq_ignore_ascii_case(term));
+                cx.notify();
+            });
+        }
+    }
+
     pub(crate) fn forget_queries(cx: &mut App) {
         if let Some(store) = cx.try_global::<GlobalHistory>().map(|g| g.0.clone()) {
             store.update(cx, |store, _| store.recent_queries.clear());

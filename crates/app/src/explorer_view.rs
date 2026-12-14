@@ -34,6 +34,7 @@ use super::{
     GoBack, GoForward, GoUp, NewFolder, OpenSelected, PasteFiles, RenameFile, ViewColumns,
     ViewDetails, ViewMode,
 };
+use super::sizes::FolderSize;
 use super::{DragPreview, DraggedFiles, drop_external_into, drop_into};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
@@ -419,8 +420,9 @@ impl Explorer {
         if self.selection_folds() {
             return self.render_folded_selection(count, cx);
         }
-        if !bottom {
-            let _ = write!(summary, " · {}", self.selection_summary_size());
+        let total = (!bottom).then(|| self.selection_summary_size());
+        if let Some(size) = total {
+            let _ = write!(summary, " · {}", selection_size_label(size));
         }
         let peer_actions = self.render_peer_actions(cx);
         let crowded = peer_actions.is_some();
@@ -431,9 +433,11 @@ impl Explorer {
             .items_center()
             .gap(theme::s_4())
             .overflow_hidden()
-            .when(!bottom, |d| {
+            .when_some(total, |d, size| {
                 d.child(
                     div()
+                        .id("selection-summary")
+                        .tooltip(move |window, cx| tooltip(selection_size_detail(size))(window, cx))
                         .flex()
                         .flex_none()
                         .items_center()
@@ -547,8 +551,10 @@ impl Explorer {
                                 .rounded(theme::R_FULL)
                                 .bg(theme::signal()),
                         )
-                        .child(format!("{count_label} · {size}"))
-                        .tooltip_below(format!("{summary} · {size}")),
+                        .child(format!("{count_label} · {}", selection_size_label(size)))
+                        .tooltip(move |window, cx| {
+                            tooltip(format!("{summary} · {}", selection_size_detail(size)))(window, cx)
+                        }),
                 )
             })
             .child(
@@ -671,32 +677,38 @@ impl Explorer {
             .is_some_and(|global| global.0.read(cx).settings.selection_bottom_right)
     }
 
-    fn selection_summary_size(&self) -> String {
+    pub(crate) fn selection_summary_size(&self) -> FolderSize {
+        let Some(entries) = self.view() else { return FolderSize::Unknown };
         let count = self.selection.len();
-        let total = self.view().and_then(|entries| {
-            let mut bytes = 0u64;
-            let mut matched = 0;
-            for entry in entries
-                .iter()
-                .filter(|entry| self.selection.contains(&entry.name))
-            {
-                let size = if entry.is_dir_like() {
-                    match self.folder_size(&entry.name) {
-                        super::sizes::FolderSize::Known { bytes, .. } => bytes,
-                        _ => return None,
+        // The cursor can diverge after Ctrl+click or sorting. Only trust a matching row.
+        let candidates = self.cursor
+            .filter(|_| count == 1)
+            .and_then(|ix| entries.get(ix))
+            .filter(|entry| self.selection.contains(&entry.name))
+            .map(std::slice::from_ref)
+            .unwrap_or(entries.as_slice());
+        let mut bytes = 0u64;
+        let mut fresh = true;
+        let mut matched = 0;
+        for entry in candidates.iter().filter(|e| self.selection.contains(&e.name)) {
+            let size = if entry.is_dir_like() {
+                match self.folder_size(&entry.name) {
+                    FolderSize::Known { bytes, fresh: current } => {
+                        fresh &= current;
+                        bytes
                     }
-                } else {
-                    entry.size
-                };
-                bytes = bytes.saturating_add(size);
-                matched += 1;
-                if matched == count {
-                    return Some(bytes);
+                    pending => return pending,
                 }
+            } else {
+                entry.size
+            };
+            bytes = bytes.saturating_add(size);
+            matched += 1;
+            if matched == count {
+                return FolderSize::Known { bytes, fresh };
             }
-            None
-        });
-        total.map_or_else(|| "—".to_owned(), format_size)
+        }
+        FolderSize::Unknown
     }
 
     fn selection_footer(&self) -> Option<AnyElement> {
@@ -712,13 +724,14 @@ impl Explorer {
             .px(theme::s_16())
             .h_full()
             .id("selection-footer")
+            .tooltip(move |window, cx| tooltip(selection_size_detail(size))(window, cx))
             .map(theme::footer_corners)
             .bg(theme::frame_solid())
             .text_size(theme::fs_13())
             .font_weight(theme::FW_STRONG)
             .whitespace_nowrap()
             .child(label)
-            .child(div().text_color(theme::text_muted()).child(size));
+            .child(div().text_color(theme::text_muted()).child(selection_size_label(size)));
         Some(crate::motion::appear(
             badge,
             "selection-footer-enter",
@@ -1125,15 +1138,24 @@ impl Explorer {
                 }
             })
         };
-        let keys: Vec<Option<MediaKey>> = range.clone().map(key).collect();
+        // Keep only a slot per visible entry. The request owns each path once,
+        // including when gaps in the list have no thumbnail or system icon.
+        let mut wanted = Vec::with_capacity(range.len() * 2);
+        let slots: Vec<_> = range.clone().map(|ix| {
+            key(ix).map(|item| {
+                let slot = wanted.len();
+                wanted.push(item);
+                slot
+            })
+        }).collect();
         // Already visited rows stay in the decoded cache. Only build keys
         // for the next page in the direction of travel, nearest rows first.
         if self.grid_first != range.start {
             self.grid_backwards = range.start < self.grid_first;
             self.grid_first = range.start;
         }
-        let mut wanted = Vec::with_capacity(range.len() * 2);
-        wanted.extend(keys.iter().flatten().cloned());
+
+        let visible = wanted.len();
         if range.start > 0 && (self.grid_backwards || range.end >= entries.len()) {
             let start = range.start.saturating_sub(range.len());
             wanted.extend((start..range.start).rev().filter_map(key));
@@ -1141,11 +1163,11 @@ impl Explorer {
             let end = (range.end + range.len()).min(entries.len());
             wanted.extend((range.end..end).filter_map(key));
         }
-        self.media.update(cx, |m, cx| m.want(wanted, cx));
+        self.media.update(cx, |m, cx| m.want_visible(wanted, visible, cx));
         let media = self.media.read(cx);
         // A thumbnail decoded for another icon size stands in until this size's arrives.
-        keys.iter()
-            .map(|k| k.as_ref().and_then(|k| media.get_or_nearby(k)))
+        slots.into_iter()
+            .map(|slot| slot.and_then(|i| media.main_image(i)))
             .collect()
     }
 
@@ -1154,6 +1176,7 @@ impl Explorer {
         &mut self,
         rows: Range<usize>,
         focused: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let len = self.view().map_or(0, |v| v.len());
@@ -1161,11 +1184,9 @@ impl Explorer {
         let rows: Vec<Range<usize>> = rows
             .map(|r| (r * cols).min(len)..((r + 1) * cols).min(len))
             .collect();
-        self.render_tile_rows(rows, focused, cx)
+        self.render_tile_rows(rows, focused, window, cx)
     }
 
-    /// Rows of grid tiles: each row is a contiguous run of items (when grouped, a group's last row
-    /// may be partial).
     /// A tile's name (two lines at most), or its rename box.
     fn tile_label(
         &self,
@@ -1199,34 +1220,30 @@ impl Explorer {
         }
     }
 
-    // Fade only freshly decoded images. Recycling a grid row or revisiting a cached
-    // folder must not restart the reveal or delay interaction with the tile.
-    fn grid_visual(
-        &self,
-        share: bool,
-        entry: &Entry,
-        image: Option<Arc<RenderImage>>,
-        size: Pixels,
-        icon: Pixels,
-        cx: &App,
-    ) -> AnyElement {
-        let progress = image.as_ref().and_then(|img| self.media.read(cx).reveal_progress(img));
-        let visual = listed_visual(share, entry, image, size, icon);
-        let Some(t) = progress else { return visual };
-        let layer = || div().absolute().inset_0().flex().items_center().justify_center();
-        div().size(size).relative()
-            .child(layer().opacity(1. - t).child(listed_visual(share, entry, None, size, icon)))
-            .child(layer().opacity(t).child(visual))
-            .child(gpui::canvas(|_, _, _| (), |_, _, window, _| {
+    // One clock and one animation request per grid, including search and grouped
+    // views. Fade the existing tile instead of painting a second icon under it.
+    fn grid_reveal<'a>(
+        &'a self,
+        window: &'a mut Window,
+    ) -> impl FnMut(Option<&Arc<RenderImage>>, &App) -> Option<f32> + 'a {
+        let now = Instant::now();
+        let mut requested = false;
+        move |image, cx| {
+            let alpha = self.media.read(cx).reveal_opacity(image?, now)?;
+            if !requested {
                 window.request_animation_frame();
-            }).absolute().size_0())
-            .into_any_element()
+                requested = true;
+            }
+            Some(alpha)
+        }
     }
 
+    /// Each row covers a contiguous range of tiles, including partial group rows.
     pub(super) fn render_tile_rows(
         &mut self,
         rows: Vec<Range<usize>>,
         focused: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(entries) = self.view() else {
@@ -1241,6 +1258,7 @@ impl Explorer {
         let names = names_in(&entries, start..end);
         let cut = self.cut_flags(&names, cx);
         let images = self.media_for(&entries, start..end, true, cx);
+        let mut reveal = self.grid_reveal(window);
         let cursor = self.cursor;
         let shares = lists_shares(self.current_path());
         let single = self.selection.len() <= 1;
@@ -1262,6 +1280,8 @@ impl Explorer {
                             .filter(|(name, _)| *name == entry.name)
                             .map(|(_, rename)| rename.clone());
                         let image = images.get(k).cloned().flatten();
+                        let opacity = reveal(image.as_ref(), cx);
+
                         let label = self.tile_label(ix, entry, rename_input, cx);
                         // Folder compare badge in the tile's top-right
                         let badge = super::compare::compare_badge(self.compare_mark(&entry.name))
@@ -1306,8 +1326,9 @@ impl Explorer {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(self.grid_visual(
-                                        shares, entry, image, tile.image, tile.icon, cx,
+                                    .when_some(opacity, |d, alpha| d.opacity(alpha))
+                                    .child(listed_visual(
+                                        shares, entry, image, tile.image, tile.icon,
                                     )),
                             )
                             .child(label)
@@ -1346,9 +1367,9 @@ impl Explorer {
             "grid",
             count + tail_items(item_h),
             cx.processor(
-                move |this, range: Range<usize>, _window, cx| match this.grid_groups() {
-                    Some(groups) => this.render_grouped_grid(&groups, range, focused, cx),
-                    None => this.render_grid_rows(range, focused, cx),
+                move |this, range: Range<usize>, window, cx| match this.grid_groups() {
+                    Some(groups) => this.render_grouped_grid(&groups, range, focused, window, cx),
+                    None => this.render_grid_rows(range, focused, window, cx),
                 },
             ),
         )
@@ -1729,8 +1750,8 @@ impl Explorer {
         let list = uniform_list(
             "search-grid",
             len.div_ceil(self.grid_cols),
-            cx.processor(move |this, rows: Range<usize>, _window, cx| {
-                this.render_search_tiles(rows, focused, cx)
+            cx.processor(move |this, rows: Range<usize>, window, cx| {
+                this.render_search_tiles(rows, focused, window, cx)
             }),
         )
         .track_scroll(&self.search_scroll)
@@ -1744,6 +1765,7 @@ impl Explorer {
         &mut self,
         rows: Range<usize>,
         focused: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(results) = self.search_results.clone() else {
@@ -1754,21 +1776,25 @@ impl Explorer {
         let thumb_px = self.show_thumbnails.then(|| self.thumbnail_px());
         let start = rows.start * cols;
         let end = (rows.end * cols).min(results.hits.len());
-        let keys: Vec<_> = (start..end)
+        // Keep the path built for the local-drive check. The request owns it
+        // and tiles use the original slots, just as in the folder grid.
+        let mut wanted = Vec::with_capacity(end.saturating_sub(start));
+        let slots: Vec<_> = (start..end)
             .map(|ix| {
                 let hit = &results.hits[ix];
                 let path = results.root.join(&*hit.rel);
-                match path.parent() {
-                    Some(dir) if self.media_ok(dir, cx) => {
-                        MediaKey::sized(dir, &hit.entry, thumb_px)
-                    }
+                let key = match path.parent() {
+                    Some(dir) if self.media_ok(dir, cx) => MediaKey::at(path, &hit.entry, thumb_px),
                     _ => MediaKey::type_icon(&hit.entry),
-                }
+                }?;
+                let slot = wanted.len();
+                wanted.push(key);
+                Some(slot)
             })
             .collect();
-        self.media.update(cx, |media, cx| {
-            media.want(keys.iter().flatten().cloned().collect(), cx);
-        });
+        self.media.update(cx, |media, cx| media.want(wanted, cx));
+        let mut reveal = self.grid_reveal(window);
+
         rows.map(|row| {
             let first = row * cols;
             let last = (first + cols).min(end);
@@ -1777,9 +1803,8 @@ impl Explorer {
                     let hit = &results.hits[ix];
                     let entry = &hit.entry;
                     let selected = self.search_cursor == Some(ix);
-                    let image = keys[ix - start]
-                        .as_ref()
-                        .and_then(|key| self.media.read(cx).get_or_nearby(key));
+                    let image = slots[ix - start].and_then(|i| self.media.read(cx).main_image(i));
+                    let opacity = reveal(image.as_ref(), cx);
                     Self::item_shell(ix, selected, false, focused, None, cx)
                         .a11y_item(ix, selected, selected, || {
                             crate::a11y::item_label(&entry.name, &[&hit.rel])
@@ -1805,7 +1830,8 @@ impl Explorer {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(self.grid_visual(false, entry, image, tile.image, tile.icon, cx)),
+                                .when_some(opacity, |d, alpha| d.opacity(alpha))
+                                .child(listed_visual(false, entry, image, tile.image, tile.icon)),
                         )
                         .child(self.tile_label(ix, entry, None, cx))
                         .into_any_element()
@@ -2537,6 +2563,28 @@ fn toast_body(
             }),
         )
         .into_any_element()
+}
+
+fn selection_size_label(size: FolderSize) -> String {
+    match size {
+        FolderSize::Known { bytes, .. } => format_size(bytes),
+        FolderSize::Computing => "…".to_owned(),
+        FolderSize::Unknown => "—".to_owned(),
+    }
+}
+
+// Format exact bytes only when the pointer rests over the summary.
+fn selection_size_detail(size: FolderSize) -> String {
+    match size {
+        FolderSize::Known { bytes, fresh } => {
+            let number = usize::try_from(bytes).map(format_count).unwrap_or_else(|_| bytes.to_string());
+            let unit = if bytes == 1 { "byte" } else { "bytes" };
+            let suffix = if fresh { "" } else { " (last calculated)" };
+            format!("{number} {unit}{suffix}")
+        }
+        FolderSize::Computing => "Calculating folder size…".to_owned(),
+        FolderSize::Unknown => "Size unavailable".to_owned(),
+    }
 }
 
 pub(crate) fn tooltip(

@@ -2807,9 +2807,15 @@ impl Explorer {
         let mut keys = Vec::with_capacity(photos.len());
         let mut tiles = Vec::with_capacity(photos.len());
         let mut allowed_dir = None;
+        let folder = self.current_path();
         for ix in photos {
             let entry = entry_at(ix)?;
-            let (path, _) = self.path_at(ix)?;
+            // Reuse the view resolved above during zoom and navigation.
+            let path = if self.search_mode {
+                self.path_at(ix)?.0
+            } else {
+                folder?.join(&*entry.name)
+            };
             let dir = path.parent()?;
             if allowed_dir.as_deref() != Some(dir) {
                 if !self.media_ok(dir, cx) { continue; }
@@ -2824,20 +2830,24 @@ impl Explorer {
             // An existing grid image at another resolution needs no second decode.
             if needs_key || picture.is_none() { keys.push(key); }
             let active = ix == cursor;
+            let label = SharedString::from(Arc::clone(&entry.name));
             tiles.push(div()
                 .id(("photo-thumb", ix))
                 .debug_selector(move || format!("photo-thumb-{ix}"))
-                .a11y_button(entry.name.to_string())
-                .tooltip(crate::workspace::tooltip(entry.name.to_string()))
+                .a11y_button(label.clone())
+                .tooltip(super::tooltip(label))
                 .aria_selected(active)
                 .size(edge).flex_none().flex().items_center().justify_center()
                 .rounded(theme::r_8()).p(theme::s_2())
                 .border_2().border_color(if active { theme::signal() } else { theme::clear() })
-                .bg(theme::wash())
-                .when(!active, |d| d.cursor_pointer().hover(|s| s.bg(theme::wash_strong()).border_color(theme::line_strong())))
+                .bg(if active { theme::signal_wash() } else { theme::wash() })
+                .when(!active, |d| d.cursor_pointer()
+                    .hover(|s| s.bg(theme::wash_strong()).border_color(theme::line_strong()))
+                    .active(|s| s.bg(theme::selection()).border_color(theme::signal_line())))
                 .child(match picture {
+                    // Keep the entire frame visible for portraits and panoramas.
                     Some(image) => img(image).size_full().rounded(theme::r_4())
-                        .object_fit(ObjectFit::Cover).into_any_element(),
+                        .object_fit(ObjectFit::Contain).into_any_element(),
                     None => kind_icon(FileKind::Image, theme::icon()),
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -3277,7 +3287,12 @@ impl Explorer {
     /// Open, Open with, Show in folder (search results) and Close. A name too long for the bar
     /// shows whole on hover.
     fn quick_look_header(&self, preview: &Preview, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = SharedString::from(arke_core::tree::leaf(&preview.entry.name).to_owned());
+        let leaf = arke_core::tree::leaf(&preview.entry.name);
+        let name = if leaf.len() == preview.entry.name.len() {
+            SharedString::from(Arc::clone(&preview.entry.name))
+        } else {
+            SharedString::from(leaf.to_owned())
+        };
         let is_dir = preview.entry.is_dir_like();
         div()
             .h(theme::h_bar())
@@ -3490,8 +3505,10 @@ impl Explorer {
                     }),
             )
             .children(details.map(|details| {
+                let details = SharedString::from(details);
                 div()
                     .id("ql-file-details")
+                    .tooltip(super::tooltip(details.clone()))
                     .debug_selector(|| "ql-file-details".into())
                     .max_w(width / 2.)
                     .when(compact, |d| d.flex_1().min_w_0().text_right())

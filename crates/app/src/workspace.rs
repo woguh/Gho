@@ -354,7 +354,7 @@ impl Render for DraggedTab {
             let snap = self.snap_slots.iter().find_map(|slot| {
                 let delta = *slot - center;
                 let distance = delta.abs() / radius;
-                (distance < 1.).then(|| delta * (1. - crate::motion::ease_in_out(distance)))
+                (distance < 1.).then(|| delta * (0.32 * (1. - crate::motion::ease_in_out(distance))))
             }).unwrap_or_default();
             Some((snap, bounds.top() + grab.y - pointer.y))
         });
@@ -1657,7 +1657,11 @@ impl Workspace {
         let at = at.clamp(self.pinned_count(), self.tabs.len());
         self.tabs.insert(at, Tab::new(pane));
         self.animate_strip(StripChange::Opening(self.tabs[at].id));
-        if activate {
+        if activate && deferred {
+            // Home installs and focuses its page immediately after insertion.
+            // Don't first focus the dormant folder or record a second switch.
+            self.active = at;
+        } else if activate {
             self.activate(at, window, cx);
         } else {
             if at <= self.active {
@@ -3334,6 +3338,12 @@ impl Workspace {
     }
 
     fn animate_strip(&self, change: StripChange) {
+        if matches!(change, StripChange::Opening(_)) {
+            // The previous bounds belong to the old tab order. Target the
+            // inserted item during layout, even if it reuses an existing index.
+            self.sidebar_ui.strip_wheel.cancel();
+            self.sidebar_ui.strip_revealed.set(None);
+        }
         self.sidebar_ui.strip_change.set(
             (crate::motion::enabled() && self.dragging_tab.is_none()).then(|| (change, Instant::now()))
         );
@@ -3341,15 +3351,21 @@ impl Workspace {
 
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let change = self.sidebar_ui.strip_change.get().and_then(|(change, start)| {
-            let t = start.elapsed().as_secs_f32() / crate::motion::BASE.as_secs_f32();
+            let duration = match change {
+                StripChange::Opening(_) => crate::motion::FAST,
+                _ => crate::motion::BASE,
+            };
+            let t = start.elapsed().as_secs_f32() / duration.as_secs_f32();
             if t >= 1. || self.dragging_tab.is_some() || !crate::motion::enabled() {
                 self.sidebar_ui.strip_change.set(None);
-                // Retarget the reveal from its current offset after the last width change.
-                self.sidebar_ui.strip_revealed.set(Some((usize::MAX, self.sidebar_ui.strip_scroll.bounds().size.width)));
+                // Only closing and pinning animate widths.
+                if !matches!(change, StripChange::Opening(_)) {
+                    self.sidebar_ui.strip_revealed.set(None);
+                }
                 return None;
             }
             window.request_animation_frame();
-            Some((change, crate::motion::ease_in_out(t)))
+            Some((change, crate::motion::ease_out(t)))
         });
         // Use the viewport for preferred sizes. Using the last tab's own width here
         // would cause a feedback loop when the strip grows or shrinks.
@@ -3366,15 +3382,16 @@ impl Workspace {
                 // Pinned tabs are narrow and don't shrink, like a browser's.
                 let tab = &self.tabs[ix];
                 let pinned = tab.pinned;
-                let mut minimum = theme::scaled_px(if tab.is_split() { 132. } else { 96. });
+                let minimum = theme::scaled_px(if tab.is_split() { 132. } else { 96. });
                 let mut width = if pinned { pinned_width } else { tab_width };
                 let mut slot = div();
                 if let Some((change, t)) = change {
                     match change {
                         StripChange::Opening(id) if id == tab.id => {
-                            width *= t;
-                            minimum *= t;
-                            slot = slot.overflow_hidden().opacity(t);
+                            // Allocate the final width on the first frame. The label,
+                            // close target and adjacent tabs no longer reflow mid-click.
+                            slot = slot.relative().top(theme::s_2() * (1. - t))
+                                .opacity(0.65 + 0.35 * t);
                         }
                         StripChange::Resizing(id, old) if id == tab.id => {
                             width = old + (width - old) * t;
@@ -3479,6 +3496,7 @@ impl Workspace {
                     .cursor_pointer()
                     .relative()
                     .children(crate::liquid_glass::soft_hover(theme::r_8()))
+                    .active(|s| s.bg(theme::signal_wash()))
                     .child(
                         gpui::svg()
                             .path(crate::assets::Icon::Plus.path())

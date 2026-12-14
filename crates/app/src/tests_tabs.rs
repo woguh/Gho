@@ -2328,6 +2328,22 @@ fn plus_opens_home_even_when_ctrl_t_opens_the_palette(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn rapid_plus_clicks_keep_tabs_wide_and_clickable(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_workspace(cx, folders(&[r"C:\a"]), r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\a"));
+    crate::motion::force_for_test(true);
+    for selector in ["tab-1", "tab-2", "tab-3"] {
+        click_drawn(cx, "strip-new-tab");
+        let bounds = cx.debug_bounds(selector).expect("new tab");
+        assert!(bounds.size.width >= crate::theme::scaled_px(96.) - gpui::px(1.));
+    }
+    click_drawn(cx, "tab-1");
+    assert_eq!(ws.update(cx, |ws, _| ws.active), 1);
+    crate::motion::force_for_test(false);
+}
+
 /// Ctrl+T set to Home opens a Home tab every time, also when Home is already open.
 #[gpui::test]
 fn ctrl_t_opens_home_again_and_again(cx: &mut TestAppContext) {

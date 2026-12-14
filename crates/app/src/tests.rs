@@ -4552,11 +4552,11 @@ fn sorting_by_size_uses_folder_sizes(cx: &mut TestAppContext) {
         Some("c-mid")
     );
 
-    // Largest first; folders still sort before files.
+    // Descending keeps files first, then folders ordered by their computed sizes.
     let mut spec = SortSpec::by(SortColumn::Size, false, false);
     view.update(cx, |v, cx| v.set_sort(spec, cx));
     wait_until(cx, &view, "sort by size", |v| {
-        names(v) == ["b-big", "c-mid", "a-small", "f.bin"]
+        names(v) == ["f.bin", "b-big", "c-mid", "a-small"]
     });
     assert_eq!(
         view.update(cx, |v, _| selected_name(v)).as_deref(),
@@ -5332,6 +5332,22 @@ fn freed_thumbnails_come_back_from_the_compressed_copy_at_once(cx: &mut TestAppC
         std::thread::sleep(Duration::from_millis(5));
     }
 
+    // A missing icon must not shift the following slots. Duplicate keys can
+    // share a single image even though the loader schedules the path once.
+    let mixed = [
+        file("a.png", 100),
+        file("notes.txt", 1),
+        file("a.png", 100),
+        file("b.png", 100),
+    ];
+    let images = view.update(cx, |v, cx| v.media_for(&mixed, 0..mixed.len(), true, cx));
+    assert_eq!(images.len(), 4);
+    assert!(images[1].is_none());
+    let a = images[0].as_ref().unwrap();
+    assert!(Arc::ptr_eq(a, images[2].as_ref().unwrap()));
+    assert!(!Arc::ptr_eq(a, images[3].as_ref().unwrap()));
+    drop(images);
+
     fs.hang(r"C:\pics\a.png");
     fs.hang(r"C:\pics\b.png");
     view.update(cx, |v, cx| v.media.update(cx, |m, cx| m.drop_decoded(cx)));
@@ -5574,13 +5590,18 @@ fn context_menu_items_selection_and_keyboard(cx: &mut TestAppContext) {
     assert_eq!(labels.first(), Some(&t!("menu.new_folder").into_owned()));
     cx.simulate_keystrokes("escape");
 
-    // Keyboard: Shift+F10 opens the menu; Down x6 then Enter runs the sixth enabled item (after
-    // "Add to shelf"). Cut, copy, rename and delete are in the icon row, and the keyboard uses
-    // their shortcuts.
+    // Navigate to Copy path using the visible menu order, which can vary with installed apps.
     *shell.clipboard_text.lock() = None;
     cx.simulate_keystrokes("home down shift-f10");
-    assert!(menu_labels(&view, cx).is_some());
-    cx.simulate_keystrokes("down down down down down down enter");
+    let labels = menu_labels(&view, cx).expect("keyboard menu");
+    let copy = t!("menu.copy_path");
+    let index = labels.iter().filter(|s| s.as_str() != "—")
+        .position(|s| s == copy.as_ref()).expect("Copy path is available");
+    for _ in 0..=index {
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter");
+
     wait_shell("copy path", || shell.clipboard_text.lock().is_some());
     assert_eq!(
         shell.clipboard_text.lock().as_deref(),
@@ -6693,6 +6714,68 @@ fn blur_switch_hides_and_restores_the_frame_controls(cx: &mut TestAppContext) {
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
     }
+}
+
+#[gpui::test]
+fn search_panel_removes_single_recent_queries(cx: &mut TestAppContext) {
+    use crate::search_history::SearchHistory;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\k", vec![file("alpha", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\k");
+    wait_until(cx, &view, "load", loaded(r"C:\k"));
+    cx.update(|_, cx| {
+        for word in ["alpha", "beta", "gamma"] {
+            SearchHistory::remember_query(word, cx);
+        }
+    });
+    cx.dispatch_action(FocusFilter);
+    click_drawn(cx, "forget-query-1");
+    cx.update(|_, cx| assert_eq!(SearchHistory::recent_queries(cx), ["gamma", "alpha"]));
+    cx.simulate_keystrokes("shift-tab down delete");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(SearchHistory::recent_queries(cx), ["gamma"]));
+    view.update(cx, |v, _| {
+        assert!(v.query.is_empty());
+        assert_eq!(view_names(v), ["alpha"]);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "gamma");
+}
+
+#[gpui::test]
+fn no_match_clear_filters_preserves_name(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\k", vec![file("memo.txt", 1), file("other.jpg", 2)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\k");
+    wait_until(cx, &view, "load", loaded(r"C:\k"));
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("memo type:image");
+    wait_until(cx, &view, "filtered away", |v| view_names(v).is_empty());
+    click_drawn(cx, "no-match-clear-filters");
+    wait_until(cx, &view, "found by name", |v| view_names(v) == ["memo.txt"]);
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "memo");
+}
+
+#[gpui::test]
+fn selection_summary_survives_cursor_movement(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\k", vec![file("a.txt", 4), file("b.txt", 25)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\k");
+    wait_until(cx, &view, "load", loaded(r"C:\k"));
+    cx.simulate_keystrokes("end");
+    view.update(cx, |v, _| {
+        let last = FolderSize::Known { bytes: 25, fresh: true };
+        assert_eq!(v.selection_summary_size(), last);
+        v.cursor = Some(0);
+        assert_eq!(v.selection_summary_size(), last);
+        v.cursor = None;
+        assert_eq!(v.selection_summary_size(), last);
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(view.update(cx, |v, _| v.selection_summary_size()),
+        FolderSize::Known { bytes: 29, fresh: true });
 }
 
 #[gpui::test]
@@ -8044,6 +8127,10 @@ fn narrow_window_scrolls_columns_and_squeezes_the_preview(cx: &mut TestAppContex
     use gpui::{ScrollDelta, ScrollEvent, point, px};
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\n", vec![file("a.txt", 1)]);
+    // These breakpoints are specified at 100%, independent of the last
+    // workspace's process-wide interface scale.
+    let previous_scale = crate::theme::scale_pct();
+    crate::theme::set_scale(100);
     let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\n");
     wait_until(cx, &view, "load", loaded(r"C:\n"));
     view.update(cx, |v, cx| {
@@ -8112,6 +8199,7 @@ fn narrow_window_scrolls_columns_and_squeezes_the_preview(cx: &mut TestAppContex
         view.update(cx, |v, _| v.header_offset_for_test()),
         Some(px(0.))
     );
+    crate::theme::set_scale(previous_scale);
 }
 
 /// Ctrl+Y and Ctrl+Shift+Z redo what Ctrl+Z undid, the progress center offers Redo on the undo,

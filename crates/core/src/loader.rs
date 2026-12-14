@@ -38,6 +38,16 @@ where
 {
     /// Spawns `threads` workers. `work` runs on a background thread and may block.
     pub fn new(name: &str, threads: usize, work: impl Fn(&K) + Send + Sync + 'static) -> Self {
+        Self::with_worker_state(name, threads, move |_: &(), key| work(key))
+    }
+
+    /// State is constructed and dropped inside each worker, so thread-affine
+    /// resources can be reused without locks or thread-local destructors.
+    pub fn with_worker_state<S: Default + 'static>(
+        name: &str,
+        threads: usize,
+        work: impl Fn(&S, &K) + Send + Sync + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 queue: VecDeque::new(),
@@ -52,7 +62,10 @@ where
             let work = Arc::clone(&work);
             let spawned = std::thread::Builder::new()
                 .name(format!("{name}-{i}"))
-                .spawn(move || worker(&shared, &*work));
+                .spawn(move || {
+                    let state = S::default();
+                    worker(&shared, &|key| work(&state, key));
+                });
             if let Err(err) = spawned {
                 log::error!("failed to spawn {name} worker thread: {err}");
             }
@@ -97,7 +110,7 @@ impl<K> Drop for Loader<K> {
     }
 }
 
-fn worker<K: Clone + Eq + Hash>(shared: &Shared<K>, work: &(dyn Fn(&K) + Send + Sync)) {
+fn worker<K: Clone + Eq + Hash>(shared: &Shared<K>, work: &dyn Fn(&K)) {
     loop {
         let key = {
             let mut state = shared.state.lock();

@@ -645,6 +645,8 @@ impl Explorer {
             .child(capture);
         if self.editing_path {
             return bar
+                .bg(theme::surface())
+                .border_color(theme::signal_line())
                 .key_context("PathBar")
                 .on_action(cx.listener(Self::path_up))
                 .on_action(cx.listener(Self::path_down))
@@ -994,10 +996,12 @@ fn crumb_piece(
         .truncate()
         .when(is_last, |d| {
             d.font_weight(theme::FW_STRONG)
+                .bg(theme::wash())
                 .text_color(theme::text())
         })
         .when(!is_last, |d| d.text_color(theme::text_muted()))
-        .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+        .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+        .active(|s| s.bg(theme::signal_wash()))
         .can_drop({
             let check = target.clone();
             move |value, _, cx| super::accepts_drop(value, &check, cx)
@@ -1048,8 +1052,9 @@ fn chevron_button(id: impl Into<gpui::ElementId>, open: bool) -> gpui::Stateful<
         .justify_center()
         .rounded(theme::r_4())
         .cursor_pointer()
-        .when(open, |d| d.bg(theme::wash_strong()))
+        .when(open, |d| d.bg(theme::signal_wash()))
         .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
+        .active(|s| s.bg(theme::wash_strong()))
         .child(
             svg()
                 .path(Icon::ChevronRight.path())

@@ -84,19 +84,69 @@ pub struct Photo {
 /// Thumbnail from file content (format sniffed from content, not extension). Phone photos are
 /// rotated upright per EXIF.
 pub fn decode_thumbnail(bytes: &[u8], max_side: u32) -> Result<Thumbnail, DecodeError> {
+    ThumbnailDecoder::default().decode(bytes, max_side)
+}
+
+/// Reuse the imaging factory on one dedicated worker. Each file gets a new
+/// stream and codec, and neither the source bytes nor pixel buffers are kept.
+#[derive(Default)]
+pub struct ThumbnailDecoder {
     #[cfg(windows)]
-    if bytes.starts_with(&[0xff, 0xd8, 0xff])
-        && let Some(thumb) = grid_jpeg(bytes, max_side)
-    {
-        return Ok(thumb);
+    imaging: std::cell::OnceCell<Option<Imaging>>,
+}
+
+impl ThumbnailDecoder {
+    /// As for [`decode_thumbnail`], with lazy per-worker setup for JPEGs.
+    pub fn decode(&self, bytes: &[u8], max_side: u32) -> Result<Thumbnail, DecodeError> {
+        #[cfg(windows)]
+        if bytes.starts_with(&[0xff, 0xd8, 0xff])
+            && let Some(thumb) = grid_jpeg(self, bytes, max_side)
+        {
+            return Ok(thumb);
+        }
+        decode(bytes, max_side, false).map(|p| p.image)
     }
-    decode(bytes, max_side, false).map(|p| p.image)
+}
+
+#[cfg(windows)]
+struct Imaging {
+    // Field order matters: release the factory before leaving COM.
+    factory: windows::Win32::Graphics::Imaging::IWICImagingFactory,
+    _apartment: Apartment,
+}
+
+#[cfg(windows)]
+struct Apartment(std::marker::PhantomData<std::rc::Rc<()>>);
+
+#[cfg(windows)]
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: this non-Send guard balances one successful initialization
+        // on the same thread, including when creation of the factory fails.
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
+}
+
+#[cfg(windows)]
+impl Imaging {
+    fn new() -> Option<Self> {
+        use windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory;
+        use windows::Win32::System::Com::*;
+        // SAFETY: only the worker owns this apartment and factory. A thread
+        // with an incompatible apartment uses the portable decoder instead.
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+            let apartment = Apartment(std::marker::PhantomData);
+            let factory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            Some(Self { factory, _apartment: apartment })
+        }
+    }
 }
 
 // Read dimensions and orientation together from borrowed bytes. Constructing
 // image's full JPEG decoder here would copy the entire photo before WIC runs.
 #[cfg(windows)]
-fn grid_jpeg(bytes: &[u8], side: u32) -> Option<Thumbnail> {
+fn grid_jpeg(worker: &ThumbnailDecoder, bytes: &[u8], side: u32) -> Option<Thumbnail> {
     use zune_jpeg::zune_core::{bytestream::ZCursor, options::DecoderOptions};
     let options = DecoderOptions::default()
         .set_strict_mode(false)
@@ -105,7 +155,7 @@ fn grid_jpeg(bytes: &[u8], side: u32) -> Option<Thumbnail> {
     let mut header = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     header.decode_headers().ok()?;
     let (w, h) = header.dimensions()?;
-    let mut image = windows_jpeg(bytes, w.try_into().ok()?, h.try_into().ok()?, side)?;
+    let mut image = windows_jpeg(worker, bytes, w.try_into().ok()?, h.try_into().ok()?, side)?;
     if let Some(turn) = header.exif().and_then(|raw| Orientation::from_exif_chunk(raw)) {
         image.apply_orientation(turn);
     }
@@ -184,12 +234,67 @@ fn decode(bytes: &[u8], max_side: u32, capture_info: bool) -> Result<Photo, Deco
 
 /// `image` shrunk to fit in `max_side` × `max_side`; never enlarged.
 fn fit(image: DynamicImage, max_side: u32) -> DynamicImage {
-    // thumbnail() uses a faster downscaler than resize(), better for many thumbnails.
-    if image.width() > max_side || image.height() > max_side {
-        image.thumbnail(max_side, max_side)
-    } else {
-        image
+    let (w, h) = (image.width(), image.height());
+    if w.max(h) <= max_side {
+        return image;
     }
+    // The common RGB(A) case can average contiguous rows directly. Leave
+    // wide-gamut, grayscale and unusual dimensions on image's general path.
+    if max_side > 0 && w.min(h) > 0 && w.max(h) <= 65_535 {
+        let scale = f64::from(max_side) / f64::from(w.max(h));
+        let scaled = |n: u32| (f64::from(n) * scale).round().max(1.) as u32;
+        let (tw, th) = (scaled(w), scaled(h));
+        let reduced = match &image {
+            DynamicImage::ImageRgb8(src) => shrink::<3>(src, w, h, tw, th)
+                .and_then(|data| image::RgbImage::from_raw(tw, th, data))
+                .map(DynamicImage::ImageRgb8),
+            DynamicImage::ImageRgba8(src) => shrink::<4>(src, w, h, tw, th)
+                .and_then(|data| image::RgbaImage::from_raw(tw, th, data))
+                .map(DynamicImage::ImageRgba8),
+            _ => None,
+        };
+        if let Some(smaller) = reduced {
+            return smaller;
+        }
+    }
+    image.thumbnail(max_side, max_side)
+}
+
+// Use the same cell boundaries and round-to-nearest rule as image::thumbnail.
+// Summing packed bytes avoids a pixel lookup and conversion for every sample.
+fn shrink<const C: usize>(src: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Option<Vec<u8>> {
+    let cells = |n: u32, out: u32| {
+        let step = n as f32 / out as f32;
+        (0..out).map(move |i| {
+            let start = i as f32 * step;
+            let end = (start + step).ceil().min(n as f32);
+            start.ceil() as usize..end as usize
+        })
+    };
+    let columns: Vec<_> = cells(w, tw).collect();
+    let pixels = src.as_chunks::<C>().0;
+    let mut output = Vec::with_capacity(tw as usize * th as usize * C);
+    let stride = w as usize;
+    for rows in cells(h, th) {
+        let block = &pixels[rows.start * stride..rows.end * stride];
+        for col in &columns {
+            let count = (rows.len() * col.len()) as u32;
+            // Allow for both the sum and the rounding bias, including thin panoramas.
+            if count == 0 || count > u32::MAX / 256 {
+                return None;
+            }
+            let mut sum = [count / 2; C];
+            for row in block.chunks_exact(stride) {
+                for pixel in &row[col.clone()] {
+                    for i in 0..C {
+                        sum[i] += u32::from(pixel[i]);
+                    }
+                }
+            }
+            output.extend_from_slice(&sum.map(|v| (v / count) as u8));
+        }
+    }
+    Some(output)
 }
 
 /// An orientation that swaps width and height.
@@ -206,7 +311,9 @@ const fn turns_sideways(orientation: Orientation) -> bool {
 /// Use only Microsoft's JPEG codec, never a registered shell thumbnail provider.
 /// Return to the portable path for unsupported formats, large buffers or COM failures.
 #[cfg(windows)]
-fn windows_jpeg(bytes: &[u8], width: u32, height: u32, side: u32) -> Option<DynamicImage> {
+fn windows_jpeg(
+    worker: &ThumbnailDecoder, bytes: &[u8], width: u32, height: u32, side: u32,
+) -> Option<DynamicImage> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
     use windows::core::Interface;
@@ -227,22 +334,13 @@ fn windows_jpeg(bytes: &[u8], width: u32, height: u32, side: u32) -> Option<Dyna
     }
     let target = |n: u32| (u64::from(n) * u64::from(side)).div_ceil(u64::from(longest)) as u32;
     let (mut w, mut h) = (target(width), target(height));
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            // SAFETY: balances one successful initialization on this thread.
-            unsafe { CoUninitialize() };
-        }
-    }
+    let imaging = worker.imaging.get_or_init(Imaging::new).as_ref()?;
+
     // SAFETY: the stream borrows bytes only within this block. The decoder reads
     // synchronously and all COM objects drop before the stream's buffer expires.
     // CopyPixels receives a checked, tightly packed BGR buffer of the requested size.
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
-        let _apartment = Apartment;
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let stream = factory.CreateStream().ok()?;
+        let stream = imaging.factory.CreateStream().ok()?;
         stream.InitializeFromMemory(bytes).ok()?;
         let decoder: IWICBitmapDecoder =
             CoCreateInstance(&CLSID_WICJpegDecoder, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -394,6 +492,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn packed_resize_is_pixel_identical_to_thumbnail() {
+        for (w, h, side) in [
+            (1024, 768, 128), (500, 375, 192), (389, 701, 256), (215, 137, 192),
+            (197, 196, 96), (53, 78, 7), (1, 999, 96), (571, 1, 256), (37, 73, 1),
+            (193, 192, 192), (93, 40, 96), (4003, 113, 512),
+        ] {
+            let rgba = image::RgbaImage::from_fn(w, h, |x, y| {
+                image::Rgba([x as u8, y as u8, (x ^ y) as u8, (x * y) as u8])
+            });
+            let rgba = DynamicImage::ImageRgba8(rgba);
+            for src in [DynamicImage::ImageRgb8(rgba.to_rgb8()), rgba] {
+                let expected = if w.max(h) > side {
+                    src.thumbnail(side, side)
+                } else {
+                    src.clone()
+                };
+                let actual = fit(src, side);
+                assert_eq!(actual, expected, "{w}x{h} at {side}");
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn converting_after_scaling_is_pixel_identical() {
@@ -413,23 +534,40 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn borrowed_headers_match_original_grid_for_every_orientation() {
+        let worker = ThumbnailDecoder::default();
         for exif in (1..=8).map(Some).chain([None]) {
             let bytes = jpeg_bytes(512, 384, exif);
             let mut decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&bytes)).unwrap();
-            let mut expected = windows_jpeg(&bytes, 512, 384, 96).unwrap();
+            let mut expected = windows_jpeg(&worker, &bytes, 512, 384, 96).unwrap();
             expected.apply_orientation(decoder.orientation().unwrap());
-            let actual = grid_jpeg(&bytes, 96).unwrap();
+            let actual = grid_jpeg(&worker, &bytes, 96).unwrap();
             assert_eq!((actual.width, actual.height), (expected.width(), expected.height()));
             assert_eq!(actual.rgba, expected.into_rgba8().into_raw());
-            assert!(grid_jpeg(&bytes[..16], 96).is_none());
+            assert!(grid_jpeg(&worker, &bytes[..16], 96).is_none());
         }
     }
 
     #[cfg(windows)]
     #[test]
+    fn worker_recovers_from_bad_input_without_carrying_over_rotation() {
+        let worker = ThumbnailDecoder::default();
+        let portrait = jpeg_bytes(1024, 768, Some(6));
+        let plain = jpeg_bytes(651, 319, None);
+        assert!(worker.imaging.get().is_none());
+        let first = worker.decode(&portrait, 128).unwrap();
+        assert_eq!((first.width, first.height), (96, 128));
+        assert!(matches!(worker.imaging.get(), Some(Some(_))));
+        assert!(worker.decode(&portrait[..16], 128).is_err());
+        assert_eq!(worker.decode(&plain, 192).unwrap(), decode_thumbnail(&plain, 192).unwrap());
+        assert_eq!(worker.decode(&portrait, 128).unwrap(), first);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn native_grid_jpeg_keeps_color_size_and_orientation() {
+        let worker = ThumbnailDecoder::default();
         let bytes = jpeg_bytes(1024, 768, Some(6));
-        let fast = windows_jpeg(&bytes, 1024, 768, 128).expect("Windows scaled JPEG");
+        let fast = windows_jpeg(&worker, &bytes, 1024, 768, 128).expect("Windows scaled JPEG");
         assert_eq!((fast.width(), fast.height()), (128, 96));
         let grid = decode_thumbnail(&bytes, 128).unwrap();
         let reference = decode_photo(&bytes, 128).unwrap().image;
@@ -438,21 +576,22 @@ mod tests {
         let difference: usize = grid.rgba.iter().zip(&reference.rgba)
             .map(|(&a, &b)| usize::from(a.abs_diff(b))).sum();
         assert!(difference < 5 * reference.rgba.len());
-        assert!(windows_jpeg(&bytes, 1024, 768, 960).is_none());
-        assert!(windows_jpeg(&bytes[..16], 1024, 768, 128).is_none());
+        assert!(windows_jpeg(&worker, &bytes, 1024, 768, 960).is_none());
+        assert!(windows_jpeg(&worker, &bytes[..16], 1024, 768, 128).is_none());
     }
 
     #[cfg(windows)]
     #[test]
     #[ignore = "manual 12 MP JPEG thumbnail timing"]
     fn grid_camera_speed() {
+        let worker = ThumbnailDecoder::default();
         let bytes = jpeg_bytes(4000, 3000, Some(6));
         for _ in 0..4 {
             let start = std::time::Instant::now();
             let old = fit(jpeg_scaled(&bytes, 4000, 3000, 192).unwrap(), 192);
             let before = start.elapsed();
             let start = std::time::Instant::now();
-            let new = fit(windows_jpeg(&bytes, 4000, 3000, 192).unwrap(), 192);
+            let new = fit(windows_jpeg(&worker, &bytes, 4000, 3000, 192).unwrap(), 192);
             eprintln!("12 MP scaled JPEG: Rust {before:?}, native {:?}", start.elapsed());
             assert_eq!((old.width(), old.height()), (new.width(), new.height()));
         }

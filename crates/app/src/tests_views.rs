@@ -327,23 +327,23 @@ fn tree_follows_sort_and_watcher(cx: &mut TestAppContext) {
         ]
     );
 
-    // Name descending: children reverse too (folders still first).
+    // Name descending: files precede folders at both levels.
     view.update(cx, |v, cx| {
         v.set_sort(SortSpec::by(SortColumn::Name, false, false), cx);
     });
     wait_until(cx, &view, "resorted", |v| {
-        view_names(v).first().map(String::as_str) == Some("beta")
+        view_names(v).first().map(String::as_str) == Some("top.txt")
             && view_names(v).get(4) == Some(&sep(&["alpha", "a0.txt"]))
     });
     assert_eq!(
         view.update(cx, |v, _| view_names(v)),
         [
-            "beta".to_string(),
+            "top.txt".to_string(),
+            "beta".into(),
             "alpha".into(),
-            sep(&["alpha", "inner"]),
             sep(&["alpha", "a1.txt"]),
             sep(&["alpha", "a0.txt"]),
-            "top.txt".into(),
+            sep(&["alpha", "inner"]),
         ]
     );
 
@@ -352,7 +352,7 @@ fn tree_follows_sort_and_watcher(cx: &mut TestAppContext) {
     fs.remove(Path::new(r"C:\t"), "alpha");
     fs.emit_changed(Path::new(r"C:\t"), &["alpha"]);
     wait_until(cx, &view, "alpha gone", |v| {
-        view_names(v) == ["beta", "top.txt"] && v.tree_expanded().is_empty()
+        view_names(v) == ["top.txt", "beta"] && v.tree_expanded().is_empty()
     });
 }
 
@@ -526,7 +526,8 @@ fn tree_keeps_rows_in_place_while_expanding_and_collapsing(cx: &mut TestAppConte
     view.update(cx, |v, _| v.set_list_scroll_for_test(scrolled));
     paint(cx);
     let before = screen_y(&view, cx, "f1");
-    assert_eq!(before, row_h * 3.);
+    // Subtracting two long, fractional f32 row offsets loses a few low bits.
+    assert!((before - row_h * 3.).abs() < px(0.001), "initial offset: {before:?}");
 
     // Collapsing f1 by its chevron: f1 stays put, the list doesn't jump to the cursor at the end.
     view.update(cx, |v, cx| v.click_chevron_for_test("f1", cx));

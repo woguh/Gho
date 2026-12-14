@@ -24,7 +24,7 @@ use arke_core::filetype::{
 };
 use arke_core::loader::Loader;
 use arke_core::thumb_cache::{ThumbCache, ThumbKey};
-use arke_core::thumbs::{SOURCE_SIZES, THUMBNAIL_SIZE, Thumbnail, decode_thumbnail};
+use arke_core::thumbs::{SOURCE_SIZES, THUMBNAIL_SIZE, Thumbnail, ThumbnailDecoder, decode_thumbnail};
 use gpui::{App, AppContext, Context, Entity, Global, RenderImage, Task};
 use parking_lot::Mutex;
 
@@ -280,7 +280,6 @@ pub(crate) struct MediaStore {
     icons: Loader<MediaKey>,
     videos: Loader<MediaKey>,
     pdfs: Loader<MediaKey>,
-    last_wanted: Vec<MediaKey>,
     /// Wanted by the main list (in priority order)
     main_wanted: Vec<MediaKey>,
     /// Wanted by the side column (column view's parent), queued after the main list
@@ -345,13 +344,13 @@ impl MediaStore {
             // still share the single memory gate in arke_core::thumbs.
             let workers = std::thread::available_parallelism()
                 .map_or(3, |n| (n.get() / 2).clamp(3, 8));
-            Loader::new("thumbnail", workers, move |key: &MediaKey| {
+            Loader::with_worker_state("thumbnail", workers, move |decoder: &ThumbnailDecoder, key: &MediaKey| {
                 #[cfg(test)]
                 THUMBNAIL_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let thumb = thumb_cache().load(&key.thumb_key(), || {
                     fs.read(&key.path, MAX_THUMBNAIL_SOURCE)
                         .ok()
-                        .and_then(|bytes| decode_thumbnail(&bytes, key.px.max(1)).ok())
+                        .and_then(|bytes| decoder.decode(&bytes, key.px.max(1)).ok())
                 });
                 let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb.and_then(prepare)));
             })
@@ -511,7 +510,6 @@ impl MediaStore {
             icons,
             videos,
             pdfs,
-            last_wanted: Vec::new(),
             main_wanted: Vec::new(),
             side_wanted: Vec::new(),
             filmstrip: None,
@@ -547,7 +545,6 @@ impl MediaStore {
                     _ => self.videos.acknowledge(&key),
                 }
                 // Asked again with the next change of what's wanted.
-                self.last_wanted.clear();
             }
             MediaEvent::LocalDisk(root, local) => {
                 self.local_pending.remove(&root);
@@ -556,10 +553,15 @@ impl MediaStore {
         }
     }
 
-    pub(crate) fn reveal_progress(&self, image: &Arc<RenderImage>) -> Option<f32> {
+    /// Show the photo on its first frame. Only the last bit of opacity eases in.
+    pub(crate) fn reveal_opacity(&self, image: &Arc<RenderImage>, now: Instant) -> Option<f32> {
+        const REVEAL: Duration = Duration::from_millis(55);
         let since = self.arrivals.get(&(Arc::as_ptr(image) as usize))?;
-        let t = since.elapsed().as_secs_f32() / crate::motion::FAST.as_secs_f32();
-        (t < 1. && crate::motion::enabled()).then(|| crate::motion::ease_out(t))
+        let elapsed = now.saturating_duration_since(*since);
+        (elapsed < REVEAL && crate::motion::enabled()).then(|| {
+            let progress = elapsed.as_secs_f32() / REVEAL.as_secs_f32();
+            0.65 + 0.35 * crate::motion::ease_out(progress)
+        })
     }
 
     fn insert(&mut self, key: MediaKey, thumb: Option<PreparedImage>, reveal: bool) {
@@ -588,7 +590,10 @@ impl MediaStore {
         if self.bytes <= CACHE_BUDGET {
             return;
         }
-        let wanted: HashSet<&MediaKey> = self.last_wanted.iter().collect();
+        let wanted: HashSet<&MediaKey> = self.main_wanted.iter()
+            .chain(self.side_wanted.iter())
+            .chain(self.filmstrip.iter().flat_map(|(_, keys)| keys.iter()))
+            .collect();
         let mut kept = VecDeque::new();
         while self.bytes > CACHE_BUDGET {
             let Some(key) = self.order.pop_front() else {
@@ -646,7 +651,6 @@ impl MediaStore {
         self.main_wanted = Vec::new();
         self.side_wanted = Vec::new();
         self.filmstrip = None;
-        self.last_wanted = Vec::new();
     }
 
     /// Decoded bytes held (tests).
@@ -745,12 +749,19 @@ impl MediaStore {
     /// with a compressed copy in memory are decoded right away while that stays within a few
     /// milliseconds, so scrolling back shows them in the same frame.
     pub(crate) fn want(&mut self, keys: Vec<MediaKey>, cx: &mut Context<Self>) {
+        let visible = keys.len();
+        self.want_visible(keys, visible, cx);
+    }
+
+    // A compressed hit can cost milliseconds to decode. Only spend frame time
+    // on visible items and leave all prefetch work to the background loaders.
+    pub(crate) fn want_visible(&mut self, keys: Vec<MediaKey>, visible: usize, cx: &mut Context<Self>) {
         if keys == self.main_wanted {
             return;
         }
         let start = Instant::now();
         let mut decoded = false;
-        for key in &keys {
+        for key in keys.iter().take(visible) {
             if start.elapsed() > SYNC_DECODE {
                 break;
             }
@@ -773,6 +784,11 @@ impl MediaStore {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |this, cx| this.evict(cx)));
         }
+    }
+
+    /// Slot in the original request, before worker queues deduplicate icons.
+    pub(crate) fn main_image(&self, slot: usize) -> Option<Arc<RenderImage>> {
+        self.main_wanted.get(slot).and_then(|key| self.get_or_nearby(key))
     }
 
     /// Items for the side column: queued after the main list and never cancel it.
@@ -803,21 +819,19 @@ impl MediaStore {
 
     fn apply_wanted(&mut self) {
         let mut seen = HashSet::with_capacity(self.main_wanted.len() + self.side_wanted.len());
-        let keys: Vec<MediaKey> = self
-            .filmstrip.iter().flat_map(|(_, keys)| keys.iter())
+        // Each source already skips unchanged requests. Borrow the originals
+        // instead of cloning a second list of every visible and prefetched path.
+        let keys = self.filmstrip.iter().flat_map(|(_, keys)| keys.iter())
             .chain(self.main_wanted.iter())
-            .chain(self.side_wanted.iter())
-            .filter(|&key| seen.insert(key))
-            .cloned()
-            .collect();
-        if keys == self.last_wanted {
-            return;
-        }
+            .chain(self.side_wanted.iter());
         let (mut thumbs, mut icons, mut videos, mut pdfs) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut folders = Vec::new();
         let mut recent = Vec::new();
-        for key in &keys {
+        for key in keys {
+            if !seen.insert(key) {
+                continue;
+            }
             if let Some(image) = self.cache.get(key) {
                 if image.is_some() {
                     recent.push(key);
@@ -849,7 +863,6 @@ impl MediaStore {
             }
             self.order.extend(recent.into_iter().cloned());
         }
-        self.last_wanted = keys;
     }
 }
 

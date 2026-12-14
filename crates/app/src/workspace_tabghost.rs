@@ -112,10 +112,13 @@ pub(super) fn joined_tab_surface(animate: bool) -> AnyElement {
             d.children(crate::liquid_glass::soft_hover(theme::r_8()))
         });
     if animate && crate::motion::enabled() {
-        face.with_animation("active-tab-face", crate::motion::enter(), |el, t| {
+        // Keep the selected tab centered on its label during quick switches.
+        face.with_animation("active-tab-face", crate::motion::fast(), |el, t| {
+            let inset = theme::s_2() * (1. - t);
             el.bg(theme::blend(theme::wash(), theme::selection(), t))
-                .border_color(theme::blend(theme::clear(), theme::signal_line(), t))
-                .top(theme::s_4() + theme::s_2() * (1. - t))
+                .border_color(theme::blend(theme::signal_wash(), theme::signal_line(), t))
+                .left(inset)
+                .right(inset)
         })
         .into_any_element()
     } else {
@@ -321,10 +324,18 @@ fn ghost_chip(icon: Option<Icon>, title: SharedString, hint: SharedString) -> An
                 .text_size(theme::fs_14())
                 .text_color(theme::text())
                 .child(tab_icon(icon))
-                .child(title),
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(theme::s_24() * 11.)
+                        .truncate()
+                        .font_weight(theme::FW_STRONG)
+                        .child(title),
+                ),
         )
         .child(
             div()
+                .pl(theme::icon() + theme::s_8())
                 .text_size(theme::fs_12())
                 .text_color(theme::text_muted())
                 .child(hint),
