@@ -322,7 +322,7 @@ impl Workspace {
     pub(super) fn render_add_favorite_slot(
         &self,
         count: usize,
-        large: bool,
+        size: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !over_tiles(cx) {
@@ -334,7 +334,7 @@ impl Workspace {
             div()
                 .id("tile-add-favorite")
                 .debug_selector(|| "tile-add-favorite".to_owned())
-                .h(if large { px(56.) } else { px(48.) })
+                .h(size + theme::scaled_px(36.))
                 .flex()
                 .flex_col()
                 .items_center()

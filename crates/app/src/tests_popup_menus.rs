@@ -261,7 +261,7 @@ fn a_deep_submenu_near_the_screen_edge_opens_left_of_its_own_level(cx: &mut Test
     crate::popup::set_test_monitors(one_monitor(ScreenRect::new(0, 0, edge, 3000)));
     let tight = open_send_to(&view, cx, at);
     assert_eq!(&tight[..2], &wide[..2], "the outer levels stay");
-    let overlap = 2;
+    let overlap = 5;
     assert_eq!(
         tight[2].right,
         tight[1].left + overlap,
@@ -330,7 +330,10 @@ fn open_new_tab_dropdown_scrolled(
     cx.simulate_resize(size(px(1200.), px(640.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    // Appearance now shares a continuous scroll area with the other sections.
+    // The New tab selector now lives in the Sidebar and tabs disclosure.
+    ws.update(cx, |ws, cx| ws.expand_settings_card_for_test("more-sidebar", cx));
+    cx.run_until_parked();
+    // Appearance shares a continuous scroll area with the other sections.
     for _ in 0..10 {
         cx.simulate_event(gpui::ScrollEvent {
             position: point(px(700.), px(400.)),

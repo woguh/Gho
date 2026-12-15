@@ -332,8 +332,9 @@ impl Explorer {
         if let Some(probe) = self.services.shell.net_probe() {
             service = service.with_probe(probe);
         }
-        let generation = service.navigate(path.clone(), self.tree_list_options());
-        let model = DirModel::new(path, generation, self.sort);
+        let options = self.tree_list_options();
+        let generation = service.navigate(path.clone(), options);
+        let model = DirModel::new(path, generation, options.sort);
         self.tree
             .nodes
             .insert(Arc::clone(&entry.name), Node { id, service, model });
@@ -440,7 +441,10 @@ impl Explorer {
 
     const fn tree_list_options(&self) -> ListOptions {
         ListOptions {
-            sort: self.sort,
+            sort: arke_core::SortSpec {
+                downloads: None,
+                ..self.sort
+            },
             show_hidden: self.show_hidden,
             watch: true,
         }
@@ -457,8 +461,8 @@ impl Explorer {
 
     /// The sort changed: expanded folders follow.
     pub(super) fn tree_resort(&mut self) {
-        let spec = self.sort;
         let opts = self.tree_list_options();
+        let spec = opts.sort;
         let mut changed = false;
         for node in self.tree.nodes.values_mut() {
             if node.model.sorted_by == spec {

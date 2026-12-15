@@ -410,32 +410,24 @@ settings.selection_top:
   en: Top right
 settings.selection_bottom:
   en: Bottom right
-settings.background:
-  en: Background image
-settings.background_desc:
-  en: "Shown behind the file list"
-settings.background_none:
-  en: None
-settings.background_path:
-  en: "Paste an image path and press Enter"
-settings.background_clear:
-  en: Clear
-settings.background_opacity:
-  en: "Opacity"
+settings.essentials:
+  en: "File visibility and deletion"
+settings.browsing:
+  en: "Previews"
+settings.grouping:
+  en: "Grouping"
+settings.sidebar_reset:
+  en: "Reset sidebar icons to the default size"
+settings.sidebar_icons:
+  en: "Sidebar icon size"
+settings.show_workspaces:
+  en: "Show Workspaces button"
+settings.integration:
+  en: "Windows integration"
+settings.launch:
+  en: "Opening Gho"
 settings.browse:
   en: "Browse…"
-settings.background_pick_title:
-  en: Choose a background image
-settings.filter_images:
-  en: Images
-settings.background_unreadable:
-  en: "Can't read this image"
-settings.background_preview:
-  en: "Preview on the left: the file list over the image at this opacity"
-settings.background_hint:
-  en: "You can also right-click an image › Set as Gho background"
-menu.set_background:
-  en: Set as Gho background
 menu.import_settings:
   en: Import as Gho settings
 settings.checkboxes:
@@ -444,10 +436,14 @@ settings.checkboxes_desc:
   en: "Select several items without holding Ctrl"
 checks.select_all:
   en: Select all
+settings.group_downloads:
+  en: "Group Downloads by date"
+group.older:
+  en: Older
 settings.group_rows:
   en: "Group items"
 settings.group_rows_desc:
-  en: "By the sort column, such as Today, Yesterday, Last week"
+  en: "Use the current sort column in other folders."
 settings.details_tree:
   en: "Expand folders in the list"
 settings.details_tree_desc:
@@ -534,8 +530,6 @@ menupref.folders:
   en: On folders
 menupref.tree:
   en: "Details view, with “Expand folders in the list” on"
-menupref.images:
-  en: On pictures
 menupref.json:
   en: On .json files
 menupref.blank:
@@ -780,8 +774,6 @@ settings.show_extensions:
   en: "Show file name extensions"
 settings.show_thumbnails:
   en: "Show thumbnails"
-settings.show_thumbnails_desc:
-  en: "For pictures in Large icons view"
 settings.network_thumbnails:
   en: "Thumbnails on network locations"
 settings.network_thumbnails_desc:
@@ -859,21 +851,21 @@ settings.autostart_desc:
 settings.tray:
   en: "Show icon in the notification area"
 settings.keep_running:
-  en: "Keep running after closing windows"
+  en: "Keep running in the background"
 settings.keep_running_desc:
-  en: "Opens faster next time"
+  en: "Keep Gho ready after the last window closes."
 settings.takeover:
   en: "Open folders in Gho"
 settings.takeover_desc:
-  en: "Registers Gho as the folder handler for this Windows account, so \"Show in folder\" in other apps opens Gho too. Turn it off to undo it"
+  en: "Windows opens folders in Gho even when it’s closed. This includes “Show in folder” in other apps. Turn off to restore your previous app."
 settings.single_window:
   en: "Single window"
 settings.single_window_desc:
-  en: "Folders from other apps, Win+E and starting Gho again add a tab to the window you used last. Off: each gets a new window"
+  en: "Open folders from other apps as tabs in the last window."
 settings.win_e:
-  en: "Win+E and the File Explorer icon open Gho too"
+  en: "Use Gho for Win+E"
 settings.win_e_desc:
-  en: "Off: File Explorer you start yourself stays File Explorer"
+  en: "Also redirects the File Explorer shortcut while folder integration is on."
 settings.nav_scope:
   en: "Back and forward"
 settings.nav_scope_desc:

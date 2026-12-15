@@ -744,7 +744,7 @@ fn follow_takeover_setting(
             return;
         }
         let wanted = store.settings.open_folders_in_arke && store.settings.keep_running;
-        tray::set_takeover(wanted);
+        tray::set_takeover(store.settings.open_folders_in_arke);
         let mut watcher = watcher.borrow_mut();
         if wanted && watcher.is_none() {
             log::info!("takeover: starting");
@@ -1476,9 +1476,6 @@ fn install_tray(cx: &mut App, services: &Services, store: &gpui::Entity<settings
                         store.update(
                             |st| {
                                 st.open_folders_in_arke = !st.open_folders_in_arke;
-                                if st.open_folders_in_arke {
-                                    st.keep_running = true;
-                                }
                             },
                             cx,
                         );

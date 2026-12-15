@@ -135,9 +135,9 @@ impl Explorer {
             + theme::s_4()
             + px(2.)
             + theme::icon()
-            + theme::s_6() * 3.
+            + theme::s_8() * 3.
             + text_width(text, theme::fs_14(), normal, window)
-            + theme::s_20()
+            + theme::s_24()
             + chip
             + theme::s_8()
     }

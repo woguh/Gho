@@ -103,7 +103,7 @@ unsafe impl Send for FakeClipboardData {}
 unsafe impl Sync for FakeClipboardData {}
 
 #[derive(Default)]
-struct FakeShell {
+pub(crate) struct FakeShell {
     opened: Mutex<Vec<PathBuf>>,
     /// The view order each `opened` file was opened in.
     opened_sorts: Mutex<Vec<Option<SortSpec>>>,
@@ -7184,6 +7184,118 @@ fn item_checkboxes_add_to_the_selection(cx: &mut TestAppContext) {
     assert!(view.update(cx, |v, _| v.selection.is_empty()));
 }
 
+#[gpui::test]
+fn downloads_grouping_tracks_known_path_sort_filter_and_view(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let path = r"C:\relocated";
+    let mut z = file("z.txt", 2);
+    z.modified = Some(SystemTime::now());
+    let mut y = file("y.txt", 7);
+    y.modified = z.modified;
+    fs.insert_dir(path, vec![file("a.txt", 1), z, y, dir("old")]);
+    let shell = Arc::new(FakeShell::default());
+    shell.extra_places.lock().push(Place {
+        label: "Downloads".into(),
+        path: path.into(),
+        kind: PlaceKind::Folder(KnownFolder::Downloads),
+    });
+    let (view, cx) = setup(cx, fs, shell, path);
+    wait_until(cx, &view, "downloads sorted", |v| {
+        loaded(path)(v) && v.groups().is_some_and(|g| g.rows.len() == 6)
+    });
+    view.update(cx, |v, cx| {
+        v.set_sort(SortSpec::by(SortColumn::Size, false, true), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _| view_names(v)),
+        ["y.txt", "z.txt", "a.txt", "old"]
+    );
+    cx.dispatch_action(crate::explorer::ViewIcons);
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.grid_groups().is_some()));
+    cx.dispatch_action(crate::explorer::ViewColumns);
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.groups().unwrap().rows.len()), 6);
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("txt");
+    assert_eq!(
+        view.update(cx, |v, _| view_names(v)),
+        ["y.txt", "z.txt", "a.txt"]
+    );
+    assert_eq!(view.update(cx, |v, _| v.groups().unwrap().rows.len()), 5);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.group_downloads = false, cx));
+    });
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.groups().is_none()));
+}
+
+#[gpui::test]
+fn sidebar_size_is_independent_of_favorite_count(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\s", vec![file("file", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\s");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\s"));
+    cx.simulate_resize(gpui::size(gpui::px(1250.), gpui::px(850.)));
+    let resize = |cx: &mut VisualTestContext, count: usize, size: u8| {
+        cx.update(|_, cx| {
+            crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+                store.update(
+                    |s| {
+                        s.favorites = Some(
+                            (0..count)
+                                .map(|i| PathBuf::from(format!(r"C:\pin{i}")))
+                                .collect(),
+                        );
+                        s.show_workspaces = count <= 6;
+                    },
+                    cx,
+                );
+                store.set_sidebar_icon_size(size, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.debug_bounds("favorite-tile-0").unwrap().size.height
+    };
+    let small = resize(cx, 6, 20);
+    assert!(cx.debug_bounds("open-workspaces").is_some());
+    assert_eq!(resize(cx, 9, 20), small);
+    assert!(cx.debug_bounds("open-workspaces").is_none());
+    assert!(resize(cx, 9, 32) > small);
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(2400.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    let disclosure = cx.debug_bounds("more-sidebar").expect("sidebar options");
+    cx.simulate_click(disclosure.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let reset = cx.debug_bounds("reset-sidebar-icons").expect("reset size");
+    cx.simulate_click(reset.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(settings(cx).sidebar_icon_size, crate::settings::SIDEBAR_DEFAULT);
+}
+
+#[test]
+fn legacy_background_is_ignored_and_sidebar_settings_round_trip() {
+    use crate::settings::Settings;
+    let mut s: Settings =
+        serde_json::from_str(r#"{"background_image":"old.png","background_opacity":60}"#).unwrap();
+    assert!(s.show_workspaces && s.group_downloads);
+    assert_eq!(s.ui_scale, 100);
+    assert_eq!(s.sidebar_icon_size, 21);
+    assert_eq!(s.sidebar_size(), crate::theme::scaled_px(21.));
+    assert_eq!(s.sidebar_row_size(), crate::theme::scaled_px(17.));
+    s.show_workspaces = false;
+    s.sidebar_icon_size = 32;
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("background_image") && !json.contains("background_opacity"));
+    let saved: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(saved.sidebar_icon_size, 32);
+    assert!(!saved.show_workspaces);
+}
+
 /// Grouped details: sections by sort column; headers take rows but aren't items. Clicking a header
 /// selects its section, and the keyboard steps item by item, skipping headers.
 #[gpui::test]
@@ -7838,6 +7950,13 @@ fn settings_starts_simple_and_advanced_can_be_shown_or_hidden(cx: &mut TestAppCo
         cx.debug_bounds("start").is_some(),
         "startup location is basic"
     );
+    assert!(cx.debug_bounds("takeover").unwrap().top() < cx.debug_bounds("start").unwrap().top());
+    click(cx, "takeover");
+    assert!(settings(cx).open_folders_in_arke && !settings(cx).keep_running);
+    click(cx, "keep-running");
+    assert!(settings(cx).keep_running);
+    click(cx, "keep-running");
+    assert!(settings(cx).open_folders_in_arke && !settings(cx).keep_running);
     click(cx, "settings-advanced");
     assert!(cx.debug_bounds("settings-category:7").is_some());
     click(cx, "settings-category:5");
@@ -8081,9 +8200,9 @@ fn browse_buttons_apply_the_chosen_file(cx: &mut TestAppContext) {
     let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\o");
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    let browse = |cx: &mut VisualTestContext, image: bool, pick: Option<&str>| {
+    let browse = |cx: &mut VisualTestContext, pick: Option<&str>| {
         shell.picks.lock().push(pick.map(PathBuf::from));
-        ws.update_in(cx, |ws, window, cx| ws.browse_for_test(image, window, cx));
+        ws.update_in(cx, |ws, window, cx| ws.browse_for_test(window, cx));
         let deadline = Instant::now() + Duration::from_secs(20);
         while !shell.picks.lock().is_empty() {
             assert!(Instant::now() < deadline, "file dialog never ran");
@@ -8096,21 +8215,9 @@ fn browse_buttons_apply_the_chosen_file(cx: &mut TestAppContext) {
         }
     };
 
-    browse(cx, true, None);
-    assert_eq!(
-        settings(cx).background_image,
-        None,
-        "cancel changes nothing"
-    );
-    browse(cx, true, Some(r"C:\pics\sky.png"));
-    assert_eq!(
-        settings(cx).background_image,
-        Some(PathBuf::from(r"C:\pics\sky.png"))
-    );
-    let request = shell.pick_requests.lock().last().cloned().unwrap();
-    assert!(request.patterns.contains("*.png"), "{request:?}");
-
-    browse(cx, false, Some(r"C:\tools\editor.exe"));
+    browse(cx, None);
+    assert!(settings(cx).open_with_extra.is_empty());
+    browse(cx, Some(r"C:\tools\editor.exe"));
     assert_eq!(
         settings(cx).open_with_extra,
         vec![PathBuf::from(r"C:\tools\editor.exe")]

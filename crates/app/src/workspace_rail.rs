@@ -294,6 +294,11 @@ impl Workspace {
     /// The quick access folders, the current one lit.
     fn rail_tiles(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let current = self.rail_here(cx);
+        let size = SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .sidebar_row_size()
+            .min(px(BUTTON - 4.));
         self.favorites(cx)
             .into_iter()
             .enumerate()
@@ -301,7 +306,7 @@ impl Workspace {
                 let here = current.as_deref() == Some(path.as_path());
                 let tint = crate::assets::tinted(
                     kf_icon,
-                    theme::icon(),
+                    size,
                     if here {
                         theme::signal()
                     } else {
@@ -358,6 +363,7 @@ impl Workspace {
     fn rail_pins(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let (pinned, recycle_pinned) = (settings.pinned.clone(), settings.recycle_pinned);
+        let size = settings.sidebar_row_size().min(px(BUTTON - 4.));
         let current = self.rail_here(cx);
         let mut out = vec![divider()];
         for (ix, path) in pinned.into_iter().enumerate() {
@@ -365,7 +371,7 @@ impl Workspace {
             let label = display_name(&path);
             out.push(Self::rail_folder(
                 ("rail-pin", ix),
-                kind_icon(FileKind::Folder, theme::icon()),
+                kind_icon(FileKind::Folder, size),
                 &label,
                 path,
                 here,
@@ -377,7 +383,16 @@ impl Workspace {
             out.push(
                 rail_button(
                     "rail-recycle",
-                    icon(Icon::Trash, open),
+                    svg()
+                        .path(Icon::Trash.path())
+                        .size(size)
+                        .flex_none()
+                        .text_color(if open {
+                            theme::text()
+                        } else {
+                            theme::text_muted()
+                        })
+                        .into_any_element(),
                     &t!("recycle.title"),
                     open,
                     true,

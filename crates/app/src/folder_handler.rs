@@ -250,6 +250,11 @@ mod tests {
                 .is_some_and(|t| t.contains(r"C:\Apps\Gho\gho.exe"))
         });
         assert!(backup.load().unwrap().is_some(), "backup saved first");
+        assert!(!cx.update(|cx| store.read(cx).settings.keep_running));
+        assert_eq!(
+            reg.text(DIR_CMD, "").as_deref(),
+            Some(r#""C:\Apps\Gho\gho.exe" "%1""#)
+        );
 
         cx.update(|cx| {
             store.update(cx, |s, cx| {

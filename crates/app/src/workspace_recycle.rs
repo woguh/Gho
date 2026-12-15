@@ -122,6 +122,12 @@ impl Workspace {
     /// Pinned Recycle Bin shortcut, laid out as a tile or row.
     pub(super) fn render_recycle_favorite(&self, tile: bool, cx: &mut Context<Self>) -> AnyElement {
         let open = self.recycle_open();
+        let settings = &SettingsStore::global(cx).read(cx).settings;
+        let size = if tile {
+            settings.sidebar_size()
+        } else {
+            settings.sidebar_row_size()
+        };
         let menu = vec![
             (
                 t!("sidebar.open_in_new_tab").to_string().into(),
@@ -149,8 +155,8 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .when(tile, |d| d.h(theme::scaled_px(56.)).flex_col().justify_center().gap(theme::s_4()).px(theme::s_2()).text_size(theme::fs_12()))
-            .when(!tile, |d| d.h(theme::h_row()).gap(theme::s_8()).px(theme::s_8()))
+            .when(tile, |d| d.h(size + theme::scaled_px(36.)).flex_col().justify_center().gap(theme::s_4()).px(theme::s_2()).text_size(theme::fs_12()))
+            .when(!tile, |d| d.h(theme::h_row().max(size + theme::s_8())).gap(theme::s_8()).px(theme::s_8()))
             .rounded(theme::r_8())
             .cursor_pointer()
             // Shown in the active tab: marked like the current folder in the tree above.
@@ -161,7 +167,7 @@ impl Workspace {
             .child(
                 svg()
                     .path(Icon::Trash.path())
-                    .size(if tile { theme::s_20() } else { theme::icon() })
+                    .size(size)
                     .flex_none()
                     .text_color(theme::text_muted()),
             )

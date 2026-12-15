@@ -70,6 +70,31 @@ pub struct SortSpec {
     /// the section of their date, as in File Explorer, so the sections come first and the folder
     /// block applies within each. `None` when not grouping by a date.
     pub sections: Option<DayBuckets>,
+    /// Optional Downloads bands, newest first regardless of the sort within each band.
+    pub downloads: Option<DownloadDates>,
+}
+
+/// UTC seconds of the six local calendar boundaries, in priority order.
+/// Computed once per listing. No calendar conversion or allocation in comparisons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DownloadDates {
+    /// Today, yesterday, Monday, previous Monday, month start, year start.
+    pub start: [i64; 6],
+    /// Re-evaluate when the local date changes, including short and long DST days.
+    pub tomorrow: i64,
+}
+
+impl DownloadDates {
+    /// Missing times go last. Future timestamps stay together with today's files.
+    #[must_use]
+    pub fn band(&self, modified: Option<std::time::SystemTime>) -> usize {
+        let Some(time) = modified else { return 6 };
+        let seconds = unix_secs(time);
+        self.start
+            .iter()
+            .position(|&start| seconds >= start)
+            .unwrap_or(6)
+    }
 }
 
 /// The day the date sections (today, yesterday, ..., years) are counted from: the local day
@@ -192,6 +217,7 @@ impl SortSpec {
             mixed,
             then: [None; MAX_SORT_KEYS - 1],
             sections: None,
+            downloads: None,
         }
     }
 
@@ -319,6 +345,12 @@ impl SortSpec {
         size_b: u64,
         types: &TypeKeys,
     ) -> Ordering {
+        if let Some(dates) = &self.downloads {
+            let order = dates.band(a.modified).cmp(&dates.band(b.modified));
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
         if let Some(days) = self.date_sections() {
             let ord = days
                 .section(self.date_of(a))

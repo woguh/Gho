@@ -22,7 +22,7 @@ use super::{DraggedTab, Tab, Workspace};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::explorer::{DraggedFiles, Explorer, drop_external_into, drop_into, kind_icon};
-use crate::settings::{FAVORITES_LARGE, FAVORITES_MAX, PinSlot, SettingsStore};
+use crate::settings::{FAVORITES_MAX, PinSlot, SettingsStore};
 use crate::shell::{KnownFolder, Place, PlaceKind};
 use crate::theme::{self, UiFont as _};
 use crate::workspace::{Tooltip, TooltipBelowExt as _};
@@ -785,12 +785,12 @@ impl Workspace {
         let recycle_pinned = settings.recycle_pinned;
         let recycle_as_tile = settings.recycle_as_tile;
         let places = self.active_view().read(cx).places.clone();
+        let size = settings.sidebar_size();
         let favorites = self.favorites(cx);
-        let large = favorites.len() <= FAVORITES_LARGE;
         let width = theme::sidebar_full_width();
         let columns = if width < theme::scaled_px(224.) {
             2
-        } else if large || width < theme::scaled_px(300.) {
+        } else if width < theme::scaled_px(300.) {
             3
         } else {
             4
@@ -801,7 +801,7 @@ impl Workspace {
             .enumerate()
             .map(|(ix, (path, label, icon))| {
                 let here = current == Some(path.as_path());
-                let tile = self.render_tile(ix, &path, label, icon, here, large, cx);
+                let tile = self.render_tile(ix, &path, label, icon, here, size, cx);
                 self.tile_drag_shell(ix, &path, tile, cx)
             })
             .collect();
@@ -858,11 +858,12 @@ impl Workspace {
         });
         // A folder or tab over the tiles: they wash over, and an "Add to favorites" slot follows
         // the last one (`workspace_pindrop.rs`).
-        let add_slot = self.render_add_favorite_slot(tile_count, large, cx);
+        let add_slot = self.render_add_favorite_slot(tile_count, size, cx);
         let mut out = vec![
             div()
                 .id("pin-tiles")
                 .debug_selector(|| "pin-tiles".to_owned())
+                .flex_none()
                 .grid()
                 .grid_cols(columns)
                 .gap(theme::s_4())
@@ -1203,7 +1204,7 @@ impl Workspace {
         label: String,
         icon: Icon,
         here: bool,
-        large: bool,
+        size: Pixels,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let open = path.to_path_buf();
@@ -1218,14 +1219,15 @@ impl Workspace {
         };
         div()
             .id(SharedString::from(format!("tile-{}", path.display())))
+            .debug_selector(move || format!("favorite-tile-{ix}"))
             .a11y_lazy(gpui::Role::TreeItem, || label.clone())
             .aria_selected(here)
-            .h(if large { crate::theme::scaled_px(56.) } else { crate::theme::scaled_px(48.) })
+            .h(size + theme::scaled_px(36.))
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(if large { theme::s_4() } else { theme::s_2() })
+            .gap(theme::s_4())
             .rounded(theme::r_8())
             .cursor_pointer()
             .text_size(theme::fs_12())
@@ -1243,7 +1245,7 @@ impl Workspace {
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8())))
             .child(crate::assets::tinted(
                 icon,
-                if large { theme::s_20() } else { crate::theme::scaled_px(18.) },
+                size,
                 if here {
                     theme::signal()
                 } else {
@@ -1450,6 +1452,7 @@ impl Workspace {
             path: path.to_path_buf(),
             label: label.clone(),
         };
+        let icon_size = SettingsStore::global(cx).read(cx).settings.sidebar_row_size();
         out.push(
             div()
                 .id(SharedString::from(format!(
@@ -1475,7 +1478,7 @@ impl Workspace {
                 .aria_selected(here)
                 .when(!leaf, |d| d.aria_expanded(expanded))
                 .relative()
-                .h(theme::h_row() + if depth == 0 { theme::s_6() } else { px(0.) })
+                .h((theme::h_row() + if depth == 0 { theme::s_6() } else { px(0.) }).max(icon_size + theme::s_8()))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1494,10 +1497,10 @@ impl Workspace {
                 .child(match icon {
                     Some(icon) => crate::assets::tinted(
                         icon,
-                        theme::icon(),
+                        icon_size,
                         if here { theme::signal() } else { theme::text_muted() },
                     ),
-                    None => kind_icon(FileKind::Folder, theme::icon()),
+                    None => kind_icon(FileKind::Folder, icon_size),
                 })
                 .child(match renaming {
                     Some(input) => crate::place_names::rename_box(input),

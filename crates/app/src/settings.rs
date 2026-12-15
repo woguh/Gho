@@ -29,8 +29,8 @@ pub(crate) const RESTORED_WINDOWS_MAX: usize = 20;
 pub(crate) const RECENT_MAX: usize = 50;
 /// Max favorite tiles; further pins go to the list below.
 pub(crate) const FAVORITES_MAX: usize = 12;
-/// Above this many tiles they shrink to 4 per row.
-pub(crate) const FAVORITES_LARGE: usize = 6;
+/// Default quick access tile size. List and compact icons sit four pixels below it.
+pub(crate) const SIDEBAR_DEFAULT: u8 = 21;
 
 /// Where a pin ended up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,10 +496,9 @@ pub(crate) struct Settings {
     pub(crate) font: String,
     /// Fonts explicitly added to the short font picker.
     pub(crate) added_fonts: Vec<String>,
-    /// Image drawn under the file list.
-    pub(crate) background_image: Option<PathBuf>,
-    /// Background image opacity in percent.
-    pub(crate) background_opacity: u8,
+    /// Favorite tile size in logical pixels, independent of the pin count.
+    pub(crate) sidebar_icon_size: u8,
+    pub(crate) show_workspaces: bool,
     /// Interface scale in percent (80..=150), on top of the Windows DPI scale.
     pub(crate) ui_scale: u32,
     /// Dragged sidebar width at 100% scale; 0 is the default width.
@@ -524,8 +523,7 @@ pub(crate) struct Settings {
     pub(crate) remember_folder_views: bool,
     /// Keep running in the background after the last window closes, for faster reopening.
     pub(crate) keep_running: bool,
-    /// Show folders opened from anywhere in Gho instead of File Explorer (`win_takeover.rs`).
-    /// Only while Gho runs in the background; needs `keep_running`.
+    /// Register the per-user folder verb. Windows can launch Gho on demand.
     pub(crate) open_folders_in_arke: bool,
     /// With `open_folders_in_arke`, Win+E and File Explorer started from the taskbar or Start
     /// (the same verb) open Gho too. Off: File Explorer started on purpose stays File Explorer.
@@ -566,6 +564,7 @@ pub(crate) struct Settings {
     pub(crate) show_checkboxes: bool,
     /// Group rows in details view by the sort column.
     pub(crate) group_rows: bool,
+    pub(crate) group_downloads: bool,
     /// Details view: folders get an expand arrow and list their contents indented below them.
     pub(crate) details_tree: bool,
     /// Full date and time for modified dates instead of the short form ("Today 07:49").
@@ -687,9 +686,9 @@ impl Default for Settings {
             sidebar_collapsed: false,
             font: String::new(),
             added_fonts: Vec::new(),
-            background_image: None,
-            background_opacity: 20,
-            ui_scale: 110,
+            sidebar_icon_size: SIDEBAR_DEFAULT,
+            show_workspaces: true,
+            ui_scale: 100,
             sidebar_width: 246.,
             show_hidden: true,
             start_location: StartLocation::default(),
@@ -753,7 +752,7 @@ impl Default for Settings {
             .to_vec(),
             decimal_sizes: false,
             tray_icon: true,
-            menu_hidden: ["open_with", "set_background", "search_folder", "terminal"]
+            menu_hidden: ["open_with", "search_folder", "terminal"]
                 .map(str::to_owned)
                 .to_vec(),
             menu_pinned: Vec::new(),
@@ -774,6 +773,7 @@ impl Default for Settings {
             open_with_hidden: Vec::new(),
             show_checkboxes: false,
             group_rows: false,
+            group_downloads: true,
             details_tree: true,
             autostart: false,
             start_menu: false,
@@ -790,6 +790,14 @@ impl Default for Settings {
 const NET_PLACES_MAX: usize = 6;
 
 impl Settings {
+    pub(crate) fn sidebar_size(&self) -> gpui::Pixels {
+        crate::theme::scaled_px(f32::from(self.sidebar_icon_size.clamp(16, 36)))
+    }
+
+    pub(crate) fn sidebar_row_size(&self) -> gpui::Pixels {
+        crate::theme::scaled_px(f32::from(self.sidebar_icon_size.clamp(16, 36) - 4))
+    }
+
     /// Default sort from settings.
     pub(crate) fn default_sort(&self) -> SortSpec {
         SortSpec::by(
@@ -1010,6 +1018,10 @@ impl Settings {
     }
 }
 
+/// Slider changes affect workspace chrome only. Leave file lists and folder watchers alone.
+pub(crate) struct SidebarChanged;
+impl gpui::EventEmitter<SidebarChanged> for SettingsStore {}
+
 /// Only the outer frame needs to update while a material slider moves.
 pub(crate) struct FrameChanged;
 impl gpui::EventEmitter<FrameChanged> for SettingsStore {}
@@ -1171,6 +1183,18 @@ impl SettingsStore {
             crate::search_history::SearchHistory::forget_queries(cx);
         }
         cx.notify();
+        if self.loaded {
+            self.schedule_save(cx);
+        }
+    }
+
+    pub(crate) fn set_sidebar_icon_size(&mut self, value: u8, cx: &mut Context<Self>) {
+        let size = value.clamp(16, 36);
+        if self.settings.sidebar_icon_size == size {
+            return;
+        }
+        self.settings.sidebar_icon_size = size;
+        cx.emit(SidebarChanged);
         if self.loaded {
             self.schedule_save(cx);
         }

@@ -208,7 +208,16 @@ impl Explorer {
             ViewMode::Details | ViewMode::Columns => None,
         };
         let mut toggles: Vec<AnyElement> = Vec::new();
-        if mode != ViewMode::Columns {
+        if self.current_path().is_some_and(|p| self.is_downloads(p)) {
+            toggles.push(toggle_row(
+                "vo-group-rows",
+                t!("settings.group_downloads"),
+                None,
+                None,
+                settings.group_downloads,
+                |st| st.group_downloads = !st.group_downloads,
+            ));
+        } else if mode != ViewMode::Columns {
             toggles.push(toggle_row(
                 "vo-group-rows",
                 t!("settings.group_rows"),

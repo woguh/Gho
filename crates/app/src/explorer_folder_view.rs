@@ -78,6 +78,7 @@ impl Explorer {
     const fn spec_of(&self, view: FolderView) -> SortSpec {
         SortSpec {
             sections: None,
+            downloads: None,
             column: view.column,
             ascending: view.ascending,
             // Where folders go is one setting for every folder

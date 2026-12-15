@@ -37,8 +37,8 @@ use gpui::{
 const SHADOW_X: f32 = 24.;
 const SHADOW_TOP: f32 = 16.;
 const SHADOW_BOTTOM: f32 = 32.;
-/// A submenu overlaps its parent level by this much, as before.
-const OVERLAP: f32 = 2.;
+/// Bridge the rounded panel edges, including at fractional display scales.
+const OVERLAP: f32 = 5.;
 /// Space between a control and the dropdown under it.
 const DROP_GAP: f32 = 4.;
 /// Widest a popup window starts, so its panel lays out at its natural width before the window is

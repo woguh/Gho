@@ -74,9 +74,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Hover delay before a submenu opens or switches, so moving diagonally into a submenu doesn't
-/// close it.
-const SUBMENU_DELAY: Duration = Duration::from_millis(180);
+// Show the first flyout quickly. Give diagonal movement into an open flyout
+// longer to cross a sibling row, especially when the flyout opens upward.
+fn hover_delay(open: bool, submenu: bool) -> Duration {
+    Duration::from_millis(match (open, submenu) {
+        (false, _) => 85,
+        (true, true) => 150,
+        (true, false) => 260,
+    })
+}
 /// Row ids for submenu alignment are `level * LEVEL_STRIDE + row`.
 const LEVEL_STRIDE: usize = 1000;
 static NEXT_MENU: AtomicU64 = AtomicU64::new(1);
@@ -122,8 +128,6 @@ pub(crate) enum MenuCommand {
     CopyToPeer,
     /// Split view: move the selection to the other pane's folder (Alt+M).
     MoveToPeer,
-    /// Use this image as the Gho background.
-    SetBackground,
     /// Import this `.json` as an Gho settings backup.
     ImportSettings,
     /// Path bar: copy the address as plain text, without quotes.
@@ -293,7 +297,6 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::Properties => Icon::Info,
         C::OpenWith(_) | C::ChooseApp => Icon::OpenWith,
         C::ImportSettings => Icon::Settings,
-        C::SetBackground => Icon::Image,
         C::KeepOnDevice => Icon::Drive,
         C::OpenFileLocation | C::GoToLinkTarget => Icon::Folder,
         C::ToggleSearchNetwork | C::SearchInFolder => Icon::Search,
@@ -615,7 +618,7 @@ pub(crate) struct ContextMenu {
     /// Scroll position of each level: a level taller than the window scrolls (#114).
     scrolls: RefCell<Vec<gpui::ScrollHandle>>,
     wheels: RefCell<Vec<crate::wheel_scroll::WheelScroll>>,
-    hover_task: Option<Task<()>>,
+    hover_task: Option<(usize, Task<()>)>,
 }
 
 /// A menu made on a right press, before it shows on release: what comes back for it meanwhile
@@ -1406,10 +1409,6 @@ impl Explorer {
             ));
             entries.push(item(t!("menu.extract_here"), None, C::ExtractHere));
         }
-        if single && !*is_dir && is_backdrop_image(&name) {
-            entries.push(MenuEntry::Separator);
-            entries.push(item(t!("menu.set_background"), None, C::SetBackground));
-        }
         // Settings backup. Whether it's really an Gho backup is checked in the background on
         // import.
         if single && !*is_dir && name.to_lowercase().ends_with(".json") {
@@ -1674,6 +1673,9 @@ impl Explorer {
         let Some(menu) = self.context_menu.as_mut() else {
             return;
         };
+        let delay = hover_delay(menu.open.len() > level, submenu);
+        let more = submenu && level == 0 && menu.shell_slot == Some(ix);
+        let serial = menu.serial;
         let want: Vec<usize> = menu
             .open
             .iter()
@@ -1686,9 +1688,18 @@ impl Explorer {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SUBMENU_DELAY).await;
+            cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(menu) = this.context_menu.as_mut() {
+                if let Some(menu) = this.context_menu.as_mut().filter(|m| m.serial == serial) {
+                    // Pinned shell commands may have arrived during the hover delay.
+                    let mut want = want;
+                    let ix = if more {
+                        let Some(slot) = menu.shell_slot else { return };
+                        want[0] = slot;
+                        slot
+                    } else {
+                        ix
+                    };
                     menu.open = want;
                     menu.highlighted = None;
                     menu.keyboard = false;
@@ -1703,7 +1714,7 @@ impl Explorer {
                 }
             });
         });
-        menu.hover_task = Some(task);
+        menu.hover_task = Some((level, task));
     }
 
     /// Clicking a submenu row opens it immediately.
@@ -1937,13 +1948,6 @@ impl Explorer {
             C::ImportSettings => {
                 if let Some((path, false)) = targets.first().cloned() {
                     cx.emit(ExplorerEvent::ImportSettings(path));
-                }
-            }
-            C::SetBackground => {
-                if let Some((path, false)) = targets.first().cloned() {
-                    crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
-                        store.update(|s| s.background_image = Some(path), cx);
-                    });
                 }
             }
             // Disabled rows like "Loading..."; never executed.
@@ -3038,6 +3042,18 @@ impl Explorer {
         let scroll = menu.scroll(level);
         let list = div()
             .id(("context-menu", level))
+            .on_hover(cx.listener(move |this, inside: &bool, _, _| {
+                // Landing on padding or a divider counts as reaching the child window.
+                if *inside
+                    && let Some(menu) = &mut this.context_menu
+                    && menu
+                        .hover_task
+                        .as_ref()
+                        .is_some_and(|(parent, _)| *parent < level)
+                {
+                    menu.hover_task = None;
+                }
+            }))
             .role(gpui::Role::Menu)
             .occlude()
             .min_w(crate::theme::scaled_px(240.))
@@ -3216,6 +3232,7 @@ impl Explorer {
                 .bg(theme::line())
                 .into_any_element();
         };
+        let more = level == 0 && menu.shell_slot == Some(ix);
         let key = level * LEVEL_STRIDE + ix;
         let geometry = Rc::clone(&menu.geometry);
         let popups = menu.group.clone();
@@ -3236,9 +3253,9 @@ impl Explorer {
             .when_some(shortcut, gpui::StatefulInteractiveElement::aria_keyshortcuts)
             .group(group)
             .relative()
-            .h(theme::h_ctl_sm() + theme::s_4())
-            .mx(theme::s_4())
-            .px(theme::s_8())
+            .h(theme::h_ctl_sm() + if more { theme::s_8() } else { theme::s_4() })
+            .when(submenu, |d| d.px(theme::s_12()))
+            .when(!submenu, |d| d.mx(theme::s_4()).px(theme::s_8()))
             .flex()
             .items_center()
             .gap(theme::s_8())
@@ -3457,7 +3474,6 @@ const fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::SearchInFolder => Some("search_folder"),
             C::RevealInExplorer => Some("reveal"),
             C::Properties => Some("properties"),
-            C::SetBackground => Some("set_background"),
             C::ImportSettings => Some("import_settings"),
             C::ViewDetails | C::ViewIcons | C::ViewColumns | C::Refresh => Some("view"),
             C::KeepOnDevice | C::FreeUpSpace => Some("cloud"),
@@ -3480,7 +3496,6 @@ const fn local_only(command: &MenuCommand) -> bool {
             | C::Compress
             | C::ExtractToFolder
             | C::ExtractHere
-            | C::SetBackground
             | C::ImportSettings
             | C::RevealInExplorer
             | C::OpenInNewWindow
@@ -3683,18 +3698,6 @@ fn pin_label(pinned: bool) -> std::borrow::Cow<'static, str> {
     } else {
         t!("sidebar.add_favorite")
     }
-}
-
-/// Images usable as a background (formats gpui can draw).
-fn is_backdrop_image(name: &str) -> bool {
-    std::path::Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            ["png", "jpg", "jpeg", "bmp", "gif", "webp"]
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known))
-        })
 }
 
 /// Opens the folder in a new window by launching Gho again, on a background thread. In

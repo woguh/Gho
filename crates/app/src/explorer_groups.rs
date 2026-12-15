@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use arke_core::{Entry, SortColumn};
+use arke_core::sort::{DownloadDates, days_from_civil, year_month};
 use gpui::{AnyElement, ClickEvent, Context, SharedString, div, prelude::*, px};
 use rust_i18n::t;
 
@@ -79,7 +80,7 @@ impl GridGroups {
         let cols = cols.max(1);
         let mut slots = Vec::new();
         let mut rows = Vec::new();
-        let mut row_of_item = Vec::new();
+        let mut row_of_item = Vec::with_capacity(key.1);
         for row in detail {
             let Row::Header {
                 label,
@@ -196,31 +197,50 @@ fn unix_secs(t: SystemTime) -> i64 {
     }
 }
 
-/// Civil date to days since 1970-01-01 (Howard Hinnant's algorithm).
-const fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+// Resolve each local midnight separately: the UTC offset can change across a DST
+// boundary. Overlapping ranges (e.g. Monday or January 1) use first-match priority.
+fn download_boundaries(today: Today, shell: &dyn crate::shell::Shell) -> DownloadDates {
+    let day = today.day;
+    let monday = day - (day + 3).rem_euclid(7);
+    let (year, month) = year_month(day);
+    let dates = [
+        day,
+        day - 1,
+        monday,
+        monday - 7,
+        days_from_civil(year, month, 1),
+        days_from_civil(year, 1, 1),
+    ];
+    let midnight = |d: i64| {
+        let candidate = d * 86400 - today.offset;
+        let instant =
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(candidate.max(0) as u64);
+        shell
+            .local_parts(instant)
+            .map_or(candidate, |[y, m, day, h, min, sec]| {
+                let actual = days_from_civil(y.into(), m.into(), day.into());
+                candidate + (d - actual) * 86400
+                    - i64::from(h) * 3600
+                    - i64::from(min) * 60
+                    - i64::from(sec)
+            })
+    };
+    DownloadDates {
+        start: dates.map(midnight),
+        tomorrow: midnight(day + 1),
+    }
 }
 
-/// Day number to (year, month).
-fn year_month(days: i64) -> (i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m)
-}
+const DOWNLOAD_LABELS: [&str; 7] = [
+    "group.today",
+    "group.yesterday",
+    "group.this_week",
+    "group.last_week",
+    "group.this_month",
+    "group.this_year",
+    "group.older",
+];
 
-/// Date-modified section label.
 fn date_group(t: Option<SystemTime>, today: Today) -> String {
     let Some(t) = t else {
         return t!("group.unknown").into_owned();
@@ -306,54 +326,132 @@ fn group_of(entry: &Entry, column: SortColumn, folders_apart: bool, today: Today
 }
 
 /// Splits the list into sections, merging adjacent entries with the same label.
-fn build(
+// Icon grids need distinct headers and counts only. Skip allocating a second
+// full-sized layout and per-file index vector for every grid resize.
+fn build<const HEADERS_ONLY: bool>(
     entries: &[Entry],
     column: SortColumn,
     folders_apart: bool,
     today: Today,
+    downloads: Option<&DownloadDates>,
 ) -> (Vec<Row>, Vec<u32>) {
-    let mut rows = Vec::with_capacity(entries.len() + 16);
-    let mut row_of = Vec::with_capacity(entries.len());
+    let detail_len = if HEADERS_ONLY { 0 } else { entries.len() };
+    let mut rows = Vec::with_capacity(detail_len + 16);
+    let mut row_of = Vec::with_capacity(detail_len);
     let mut current: Option<String> = None;
     let mut header_at = 0usize;
+    let mut last_band = None;
     for (ix, entry) in entries.iter().enumerate() {
-        let group = group_of(entry, column, folders_apart, today);
-        if current.as_deref() != Some(group.as_str()) {
+        // An expanded child stays with its parent, even if its own date differs.
+        let nested = !HEADERS_ONLY && downloads.is_some() && arke_core::tree::parent(&entry.name).is_some();
+        let label = if nested {
+            None
+        } else if let Some(dates) = downloads {
+            let band = dates.band(entry.modified);
+            (last_band.replace(band) != Some(band)).then(|| t!(DOWNLOAD_LABELS[band]).into_owned())
+        } else {
+            let group = group_of(entry, column, folders_apart, today);
+            (current.as_deref() != Some(group.as_str())).then(|| {
+                current = Some(group.clone());
+                group
+            })
+        };
+        if let Some(group) = label {
             header_at = rows.len();
             rows.push(Row::Header {
-                label: SharedString::from(group.clone()),
+                label: SharedString::from(group),
                 start: ix,
                 count: 0,
             });
-            current = Some(group);
         }
         if let Some(Row::Header { count, .. }) = rows.get_mut(header_at) {
             *count += 1;
         }
-        row_of.push(u32::try_from(rows.len()).unwrap_or(u32::MAX));
-        rows.push(Row::Item(ix));
+        if !HEADERS_ONLY {
+            row_of.push(u32::try_from(rows.len()).unwrap_or(u32::MAX));
+            rows.push(Row::Item(ix));
+        }
     }
     (rows, row_of)
 }
 
 impl Explorer {
-    /// Whether to group: setting on, details view, not search results or column view.
+    pub(super) fn is_downloads(&self, path: &std::path::Path) -> bool {
+        use crate::shell::{KnownFolder, PlaceKind};
+        self.places.iter().any(|place| {
+            matches!(place.kind, PlaceKind::Folder(KnownFolder::Downloads))
+                && place
+                    .path
+                    .as_os_str()
+                    .eq_ignore_ascii_case(path.as_os_str())
+        })
+    }
+
+    pub(super) fn download_dates(&self, path: &std::path::Path) -> Option<DownloadDates> {
+        (self.group_downloads && self.is_downloads(path)).then(|| {
+            let shell = self.services.shell.as_ref();
+            download_boundaries(Today::now(shell), shell)
+        })
+    }
+
+    pub(super) fn sync_download_dates(&mut self, cx: &mut Context<Self>) {
+        let dates = self.current_path().and_then(|p| self.download_dates(p));
+        if self.sort.downloads != dates {
+            self.sort.downloads = dates;
+            self.ensure_sorted(cx);
+        }
+    }
+
+    // Only show headings for the order actually on screen, including while a
+    // background sort is running. Filtered results preserve the input order.
+    fn download_order(&self) -> Option<&DownloadDates> {
+        if let Some(filtered) = self.displayed_filter() {
+            return filtered.key.2.downloads.as_ref();
+        }
+        self.model.as_ref()?.sorted_by.downloads.as_ref()
+    }
+
+    // Only visible Downloads views check the clock. No timers or wakeups while idle.
+    pub(super) fn refresh_download_day(&mut self, cx: &mut Context<Self>) {
+        if let Some(dates) = &self.sort.downloads {
+            let now = unix_secs(SystemTime::now());
+            if now < dates.start[0] || now >= dates.tomorrow {
+                self.sync_download_dates(cx);
+            }
+        }
+    }
+
+    fn group_clock(&self) -> Today {
+        // The sort already froze the local boundaries. Avoid querying Windows for
+        // a time-zone conversion on every hit test, scroll event and grid paint.
+        if let Some(dates) = self.download_order() {
+            Today {
+                day: dates.start[0],
+                offset: 0,
+            }
+        } else {
+            Today::now(self.services.shell.as_ref())
+        }
+    }
+
     pub(super) fn grouping(&self) -> bool {
-        self.group_rows
-            && self.view_mode == ViewMode::Details
-            && !self.search_mode
-            && !self.columns_active()
-            // An expanded tree folder lists its items under itself, not in sections.
-            && !self.tree_expanding()
+        !self.search_mode
+            && if self.download_order().is_some() {
+                self.view_mode != ViewMode::Icons
+            } else {
+                self.group_rows && self.view_mode == ViewMode::Details && !self.tree_expanding()
+            }
     }
 
     /// Grouped grid layout, or `None` when not grouping.
     pub(crate) fn grid_groups(&self) -> Option<Rc<GridGroups>> {
-        if !(self.group_rows && self.view_mode == ViewMode::Icons && !self.search_mode) {
+        if self.view_mode != ViewMode::Icons || self.search_mode
+            || (!self.group_rows && self.download_order().is_none())
+        {
             return None;
         }
         let view = self.view()?;
-        let today = Today::now(self.services.shell.as_ref());
+        let today = self.group_clock();
         let folders_apart = !self.sort.mixed;
         let cols = self.grid_cols.max(1);
         let key = (
@@ -373,7 +471,14 @@ impl Explorer {
         {
             return Some(Rc::clone(cached));
         }
-        let (rows, _) = build(&view, self.sort.column, folders_apart, today);
+        let (rows, grid_index) = build::<true>(
+            &view,
+            self.sort.column,
+            folders_apart,
+            today,
+            self.download_order(),
+        );
+        debug_assert!(grid_index.is_empty());
         let grid = Rc::new(GridGroups::new(key, &rows, cols));
         *self.group_cache.1.borrow_mut() = Some(Rc::clone(&grid));
         Some(grid)
@@ -443,7 +548,7 @@ impl Explorer {
             return None;
         }
         let view = self.view()?;
-        let today = Today::now(self.services.shell.as_ref());
+        let today = self.group_clock();
         let folders_apart = !self.sort.mixed;
         let key = (
             Arc::as_ptr(&view) as usize,
@@ -461,7 +566,13 @@ impl Explorer {
         {
             return Some(Rc::clone(cached));
         }
-        let (rows, row_of) = build(&view, self.sort.column, folders_apart, today);
+        let (rows, row_of) = build::<false>(
+            &view,
+            self.sort.column,
+            folders_apart,
+            today,
+            self.download_order(),
+        );
         let groups = Rc::new(Groups { key, rows, row_of });
         *self.group_cache.0.borrow_mut() = Some(Rc::clone(&groups));
         Some(groups)
@@ -556,13 +667,13 @@ impl Explorer {
             .cursor_pointer()
             .rounded(theme::r_8())
             .hover(|s| s.bg(theme::wash()))
-            // A heading, not a caption: item size, semibold, full ink.
+            // Keep the heading quieter than filenames.
             .child(
                 div()
                     .flex_none()
-                    .text_size(theme::fs_14())
+                    .text_size(theme::fs_13())
                     .font_weight(theme::FW_STRONG)
-                    .text_color(theme::text())
+                    .text_color(theme::text_muted())
                     .child(label),
             )
             .child(
@@ -589,7 +700,10 @@ impl Explorer {
                     Vec::new()
                 };
                 let end = (start + count).min(view.len());
-                names.extend(view[start.min(end)..end].iter().map(|e| Arc::clone(&e.name)));
+                let roots_only = this.tree_expanding();
+                names.extend(view[start.min(end)..end].iter()
+                    .filter(|e| !roots_only || arke_core::tree::parent(&e.name).is_none())
+                    .map(|e| Arc::clone(&e.name)));
                 this.selection.select_names(names);
                 this.selection
                     .set_cursor_name(view.get(start).map(|e| Arc::clone(&e.name)));
@@ -616,8 +730,10 @@ mod tests {
         for name in ["a1", "a2", "a3", "a4", "a5", "b1", "b2"] {
             entries.push(Entry::new(name, EntryKind::File, 1, None, 0));
         }
-        let (rows, _) = build(&entries, SortColumn::Name, true, today);
-        let grid = GridGroups::new((0, 0, SortColumn::Name, true, 0, 3), &rows, 3);
+        let (rows, grid_index) = build::<true>(&entries, SortColumn::Name, true, today, None);
+        assert_eq!(rows.len(), 3, "only the three section headings are allocated");
+        assert!(grid_index.is_empty());
+        let grid = GridGroups::new((0, entries.len(), SortColumn::Name, true, 0, 3), &rows, 3);
         // Folders 1 row, A two rows (3+2), B 1 row; a header slot before each section.
         let ranges: Vec<_> = grid.rows.iter().map(|(r, _)| r.clone()).collect();
         assert_eq!(ranges, [0..1, 1..4, 4..6, 6..8]);
@@ -640,6 +756,28 @@ mod tests {
     fn at(today: Today, days_ago: i64) -> SystemTime {
         let secs = today.day * 86_400 - today.offset + 12 * 3600 - days_ago * 86_400;
         SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(secs).unwrap())
+    }
+
+    #[test]
+    fn download_dates_cover_every_band_and_cross_years() {
+        let shell = crate::tests::FakeShell::default();
+        let today = Today {
+            day: days_from_civil(2026, 12, 24),
+            offset: 0,
+        };
+        let dates = download_boundaries(today, &shell);
+        for (ix, ago) in [0, 1, 2, 5, 20, 40, 400].into_iter().enumerate() {
+            assert_eq!(dates.band(Some(at(today, ago))), ix);
+        }
+        assert_eq!(dates.band(None), 6);
+        let monday = Today {
+            day: days_from_civil(2024, 1, 1),
+            offset: 0,
+        };
+        let dates = download_boundaries(monday, &shell);
+        assert_eq!(dates.band(Some(at(monday, 1))), 1);
+        assert_eq!(dates.band(Some(at(monday, 2))), 3);
+        assert_eq!(dates.band(Some(at(monday, 8))), 6);
     }
 
     #[test]
@@ -684,7 +822,7 @@ mod tests {
             // A non-ASCII first letter falls into "Other".
             Entry::new("報告.docx", EntryKind::File, 1, None, 0),
         ];
-        let (rows, row_of) = build(&entries, SortColumn::Name, true, today);
+        let (rows, row_of) = build::<false>(&entries, SortColumn::Name, true, today, None);
         let headers: Vec<(String, usize)> = rows
             .iter()
             .filter_map(|r| match r {

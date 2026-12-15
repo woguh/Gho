@@ -168,25 +168,6 @@ pub(crate) fn ui_font_at(weight: FontWeight) -> gpui::Font {
     }
 }
 
-/// Background image under the list and its opacity (0-1).
-static BACKDROP: parking_lot::RwLock<Option<(std::path::PathBuf, f32)>> =
-    parking_lot::RwLock::new(None);
-
-pub(crate) fn backdrop() -> Option<(std::path::PathBuf, f32)> {
-    BACKDROP.read().clone()
-}
-
-/// Sets the background image (`None` for none). Returns whether it changed.
-pub(crate) fn set_backdrop(image: Option<(std::path::PathBuf, f32)>) -> bool {
-    let mut backdrop = BACKDROP.write();
-    if *backdrop == image {
-        return false;
-    }
-    *backdrop = image;
-    drop(backdrop);
-    LOOK.fetch_add(1, Ordering::Relaxed);
-    true
-}
 pub(crate) const FW_STRONG: FontWeight = FontWeight::SEMIBOLD;
 
 // --- Interface scale ---

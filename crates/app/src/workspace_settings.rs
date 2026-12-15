@@ -61,7 +61,7 @@ fn page_max_w() -> gpui::Pixels {
 /// Minimum row height on every settings page (one or two lines of text), matching Windows 11
 /// Settings.
 pub(super) fn card_min_h() -> gpui::Pixels {
-    crate::theme::scaled_px(56.)
+    crate::theme::scaled_px(50.)
 }
 /// Width of the icon column at the start of each row, so titles line up whatever the icon.
 pub(super) fn icon_col() -> gpui::Pixels {
@@ -98,9 +98,6 @@ pub(super) struct SettingsPage {
     theme_color_error: bool,
     /// Expanded cards.
     pub(super) expanded: HashSet<&'static str>,
-    /// Background image path input.
-    image_input: Entity<TextInput>,
-    _image_input: Subscription,
     /// Installed fonts, listed in the background when the page opens.
     fonts: std::rc::Rc<Vec<SharedString>>,
     font_search: Entity<TextInput>,
@@ -136,10 +133,7 @@ pub(super) struct SettingsPage {
     /// Where each dropdown's button is in the window.
     dropdown_buttons:
         Rc<std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
-    /// Thumbnail of the background image, decoded in the background when it changes.
-    backdrop: Option<BackdropThumb>,
-    /// Whether the opacity slider is being dragged.
-    slider_drag: std::rc::Rc<std::cell::Cell<bool>>,
+    icon_drag: std::rc::Rc<std::cell::Cell<bool>>,
     transparency_drag: Rc<std::cell::Cell<bool>>,
     blur_drag: Rc<std::cell::Cell<bool>>,
     /// "Remove Gho from this PC" confirmation, when open.
@@ -230,19 +224,6 @@ impl gpui::Element for VisibleSetting {
     }
 }
 
-/// The background image card's thumbnail.
-struct BackdropThumb {
-    path: PathBuf,
-    /// `None` while decoding.
-    image: Option<std::sync::Arc<gpui::RenderImage>>,
-    /// The file couldn't be read or decoded.
-    failed: bool,
-}
-
-/// Thumbnail and preview size in the background image card.
-const BACKDROP_THUMB: (f32, f32) = (160., 100.);
-/// Decoded size: twice the thumbnail, for high-DPI screens.
-const BACKDROP_THUMB_PX: u32 = 320;
 fn slider_w() -> gpui::Pixels {
     crate::theme::scaled_px(240.)
 }
@@ -250,23 +231,13 @@ fn slider_w() -> gpui::Pixels {
 /// What a Browse button picks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Browse {
-    BackgroundImage,
     OpenWithProgram,
     ImportSettings,
 }
 
 impl Browse {
-    fn request(self, s: &Settings, downloads: Option<PathBuf>) -> crate::shell::PickRequest {
+    fn request(self, downloads: Option<PathBuf>) -> crate::shell::PickRequest {
         let (title, filter_name, patterns, folder) = match self {
-            Self::BackgroundImage => (
-                t!("settings.background_pick_title"),
-                t!("settings.filter_images"),
-                "*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.bmp;*.webp;*.tif;*.tiff",
-                s.background_image
-                    .as_deref()
-                    .and_then(std::path::Path::parent)
-                    .map(PathBuf::from),
-            ),
             Self::OpenWithProgram => (
                 t!("openwith.pick_title"),
                 t!("openwith.filter"),
@@ -291,12 +262,12 @@ impl Browse {
 }
 
 /// What selecting a dropdown option does (change a setting, or act, like resizing a journal).
-type Applier = std::rc::Rc<dyn Fn(&mut App)>;
+type Applier = std::rc::Rc<dyn Fn(usize, &mut App)>;
 
 /// Font for each option's label, by option index (the font list draws each name in its font).
 type OptionFont = std::rc::Rc<dyn Fn(usize) -> Option<SharedString>>;
 
-/// Open dropdown: its id, keyboard cursor, and per-option appliers for arrow keys and Enter.
+/// Open dropdown: its id, keyboard cursor and action for Enter.
 struct Dropdown {
     id: &'static str,
     cursor: usize,
@@ -304,7 +275,8 @@ struct Dropdown {
     /// row under the pointer is the only one lit, as in a Windows combo box; the current row lit
     /// next to the hovered one read as two selections.
     keyboard: bool,
-    options: Vec<Applier>,
+    option_count: usize,
+    apply: Applier,
     /// The window its list is drawn in (`popup.rs`).
     popup: crate::popup::Single,
 }
@@ -432,17 +404,6 @@ impl Workspace {
         });
         let theme_color_sub =
             cx.subscribe_in(&theme_color_input, window, Self::on_theme_color_input);
-        let image = SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .background_image
-            .clone();
-        let image_input = cx.new(|cx| {
-            let mut input = TextInput::new(t!("settings.background_path").to_string(), cx);
-            input.set_text(image.map_or_default(|p| p.display().to_string()), cx);
-            input
-        });
-        let image_sub = cx.subscribe_in(&image_input, window, Self::on_image_input);
         let import_input =
             cx.new(|cx| TextInput::new(t!("backup.import_placeholder").to_string(), cx));
         let import_sub = cx.subscribe_in(&import_input, window, Self::on_import_input);
@@ -508,8 +469,6 @@ impl Workspace {
             theme_picker,
             _theme_color_input: theme_color_sub,
             theme_color_error: false,
-            image_input,
-            _image_input: image_sub,
             fonts: std::rc::Rc::default(),
             font_search,
             _font_search: font_search_sub,
@@ -536,87 +495,17 @@ impl Workspace {
             dropdown_panel: Rc::default(),
             dropdown_shown: Rc::default(),
             dropdown_buttons: Rc::default(),
-            backdrop: None,
-            slider_drag: std::rc::Rc::default(),
+            icon_drag: std::rc::Rc::default(),
             transparency_drag: Rc::default(),
             blur_drag: Rc::default(),
             uninstall: None,
         });
-        self.sync_backdrop_thumb(cx);
         cx.notify();
-    }
-
-    /// Decodes the background image card's thumbnail on a background thread whenever the image
-    /// changes (Browse, the path field, the image context menu).
-    fn sync_backdrop_thumb(&mut self, cx: &mut Context<Self>) {
-        let wanted = SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .background_image
-            .clone();
-        let Some(page) = &mut self.settings_panel else {
-            return;
-        };
-        if page.backdrop.as_ref().map(|t| &t.path) == wanted.as_ref() {
-            return;
-        }
-        // Free the old thumbnail's texture, not just the reference.
-        if let Some(old) = page.backdrop.take().and_then(|t| t.image) {
-            cx.drop_image(old, None);
-        }
-        let Some(path) = wanted else {
-            return;
-        };
-        page.backdrop = Some(BackdropThumb {
-            path: path.clone(),
-            image: None,
-            failed: false,
-        });
-        let fs = Arc::clone(&self.services.fs);
-        let (tx, rx) = flume::bounded(1);
-        let source = path.clone();
-        crate::explorer::spawn_thread("backdrop-thumb", move || {
-            let thumb = fs
-                .read(&source, arke_core::filetype::MAX_THUMBNAIL_SOURCE)
-                .ok()
-                .and_then(|bytes| {
-                    arke_core::thumbs::decode_thumbnail(&bytes, BACKDROP_THUMB_PX).ok()
-                });
-            let _ = tx.send(thumb);
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(thumb) = rx.recv_async().await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                let image = thumb.and_then(crate::media::to_render_image);
-                match this
-                    .settings_panel
-                    .as_mut()
-                    .and_then(|p| p.backdrop.as_mut())
-                    .filter(|t| t.path == path)
-                {
-                    Some(thumb) => {
-                        thumb.failed = image.is_none();
-                        thumb.image = image;
-                    }
-                    // Changed again while decoding.
-                    None => {
-                        if let Some(image) = image {
-                            cx.drop_image(image, None);
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// Browse button: the Windows "Open" dialog (in its own process, owned by this window) on a
     /// background thread; the chosen file is applied when it closes.
     pub(super) fn browse(&mut self, what: Browse, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = SettingsStore::global(cx).read(cx).settings.clone();
         let downloads = self
             .active_view()
             .read(cx)
@@ -629,7 +518,7 @@ impl Workspace {
                 )
             })
             .map(|p| p.path.clone());
-        let request = what.request(&settings, downloads);
+        let request = what.request(downloads);
         let shell = Arc::clone(&self.services.shell);
         let owner = crate::explorer::Explorer::owner_from(window);
         let (tx, rx) = flume::bounded(1);
@@ -648,7 +537,6 @@ impl Workspace {
 
     fn picked(what: Browse, path: PathBuf, cx: &mut Context<Self>) {
         match what {
-            Browse::BackgroundImage => set(cx, |s| s.background_image = Some(path)),
             Browse::OpenWithProgram => set(cx, |s| {
                 if !s.open_with_extra.contains(&path) {
                     s.open_with_extra.push(path);
@@ -765,7 +653,7 @@ impl Workspace {
         if let Some(page) = &mut self.settings_panel {
             page.show_advanced = true;
             page.expanded.extend([
-                "more-colors",
+                "more-sidebar",
                 "more-visibility",
                 "more-navigation",
                 "more-transfers",
@@ -828,68 +716,16 @@ impl Workspace {
         Some((dropdown.cursor, dropdown.keyboard))
     }
 
-    /// Presses Browse on the background image card (`image`) or the Open-with card.
     #[cfg(test)]
-    pub(crate) fn browse_for_test(
-        &mut self,
-        image: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let what = if image {
-            Browse::BackgroundImage
-        } else {
-            Browse::OpenWithProgram
-        };
-        self.browse(what, window, cx);
-    }
-
-    /// Background image path input: Enter applies (empty means no image), Esc cancels.
-    fn on_image_input(
-        &mut self,
-        input: &Entity<TextInput>,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if *event == InputEvent::Changed {
-            return;
-        }
-        if *event == InputEvent::Confirm {
-            // Paths pasted from Explorer's "Copy as path" are quoted.
-            let text = input.read(cx).committed_text();
-            let text = text.trim().trim_matches('"').trim();
-            let path = (!text.is_empty()).then(|| PathBuf::from(text));
-            set(cx, |s| s.background_image = path);
-        }
-        if let Some(page) = &self.settings_panel {
-            window.focus(&page.focus, cx);
-        }
-        self.sync_accent_input(window, cx);
+    pub(crate) fn browse_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse(Browse::OpenWithProgram, window, cx);
     }
 
     /// Keeps the hex input in sync when the accent changes elsewhere (swatches, hue strip). Left alone while focused.
     pub(super) fn sync_accent_input(&mut self, window: &Window, cx: &mut Context<Self>) {
-        // Settings changed: the background image may be a new one.
-        self.sync_backdrop_thumb(cx);
         let Some(page) = &self.settings_panel else {
             return;
         };
-        // Same for the background image path, which the clear button and image context menu can change.
-        let image = page.image_input.clone();
-        if !image.focus_handle(cx).is_focused(window) {
-            let text = SettingsStore::global(cx)
-                .read(cx)
-                .settings
-                .background_image
-                .as_ref()
-                .map_or_default(|p| p.display().to_string());
-            image.update(cx, |input, cx| {
-                if input.text() != text {
-                    input.set_text(text, cx);
-                }
-            });
-        }
         let input = page.accent_input.clone();
         if input.focus_handle(cx).is_focused(window) {
             return;
@@ -1011,7 +847,7 @@ impl Workspace {
         else {
             return;
         };
-        let last = dropdown.options.len().saturating_sub(1);
+        let last = dropdown.option_count.saturating_sub(1);
         dropdown.keyboard = true;
         dropdown.cursor = if down {
             (dropdown.cursor + 1).min(last)
@@ -1038,9 +874,7 @@ impl Workspace {
         let Some(dropdown) = self.settings_panel.as_mut().and_then(|p| p.dropdown.take()) else {
             return;
         };
-        if let Some(apply) = dropdown.options.get(dropdown.cursor).cloned() {
-            apply(cx);
-        }
+        (dropdown.apply)(dropdown.cursor, cx);
         cx.notify();
     }
 
@@ -1167,13 +1001,19 @@ impl Workspace {
                     .gap(theme::s_12())
                     .rounded(theme::r_8())
                     .cursor_pointer()
-                    .border_1()
-                    .border_color(if on {
-                        theme::signal_line()
-                    } else {
-                        theme::clear()
+                    .when(on, |d| {
+                        d.bg(theme::signal_wash()).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(theme::s_8())
+                                .bottom(theme::s_8())
+                                .w(theme::s_2())
+                                .rounded(theme::R_FULL)
+                                .bg(theme::signal()),
+                        )
                     })
-                    .when(on, |d| d.bg(theme::wash()))
+                    .when(ix == BASIC_SETTINGS_SECTIONS, |d| d.mt(theme::s_12()))
                     .when(!on, |d| {
                         d.text_color(theme::text_muted()).hover(|s| {
                             let s = s.text_color(theme::text());
@@ -1623,7 +1463,23 @@ impl Workspace {
         ]);
         let appearance = vec![
             group(None, appearance),
-            group(Some(t!("settings.group_frame")), frame),
+            group(Some(t!("settings.group_frame")), {
+                frame.push(expander(
+                    "tint",
+                    Icon::Theme,
+                    t!("settings.tint"),
+                    t!("settings.tint_desc"),
+                    look_summary(theme::tint_preview(tint_color(s)), tint_label(s.tint)),
+                    page.expanded.contains("tint"),
+                    if page.expanded.contains("tint") {
+                        tint_body(s)
+                    } else {
+                        div().into_any_element()
+                    },
+                    cx,
+                ));
+                frame
+            }),
             group(
                 Some(t!("settings.group_layout")),
                 vec![
@@ -1658,63 +1514,50 @@ impl Workspace {
                             ),
                         ))
                         .into_any_element(),
-                    tabs_card(s, ui),
                 ],
             ),
             disclosure(
                 page,
                 cx,
                 searching,
-                "more-colors",
-                "Tint, background and sidebar",
-                |cx| {
-                    vec![
-                        expander(
-                            "tint",
-                            Icon::Theme,
-                            t!("settings.tint"),
-                            t!("settings.tint_desc"),
-                            look_summary(theme::tint_preview(tint_color(s)), tint_label(s.tint)),
-                            page.expanded.contains("tint"),
-                            if page.expanded.contains("tint") {
-                                tint_body(s)
-                            } else {
-                                div().into_any_element()
-                            },
-                            cx,
-                        ),
-                        expander(
-                            "background",
-                            Icon::Image,
-                            t!("settings.background"),
-                            t!("settings.background_desc"),
-                            background_summary(s, page),
-                            page.expanded.contains("background"),
-                            if page.expanded.contains("background") {
-                                background_body(s, page, window, cx)
-                            } else {
-                                div().into_any_element()
-                            },
-                            cx,
-                        ),
-                        card(
-                            Icon::Globe,
-                            t!("settings.show_network_sidebar"),
-                            None,
-                            switch("show-network-sidebar", s.show_network_sidebar, |s| {
-                                s.show_network_sidebar = !s.show_network_sidebar;
-                            }),
-                        ),
-                    ]
-                },
+                "more-sidebar",
+                "Sidebar and tabs",
+                |_| vec![
+                    sidebar_icons(s, page, window),
+                    card(
+                        Icon::Globe,
+                        t!("settings.show_network_sidebar"),
+                        None,
+                        switch("show-network-sidebar", s.show_network_sidebar, |s| {
+                            s.show_network_sidebar = !s.show_network_sidebar;
+                        }),
+                    ),
+                    card(
+                        Icon::TabOpen,
+                        t!("settings.show_workspaces"),
+                        None,
+                        switch("show-workspaces", s.show_workspaces, |s| {
+                            s.show_workspaces = !s.show_workspaces;
+                        }),
+                    ),
+                    tabs_card(s, ui),
+                ],
             ),
         ];
 
         setting_search::category(1);
         let files = vec![
             group(
-                None,
+                Some(t!("settings.essentials")),
                 vec![
+                    card(
+                        Icon::Trash,
+                        t!("settings.confirm_recycle"),
+                        Some(t!("settings.confirm_recycle_desc")),
+                        switch("confirm-recycle", s.confirm_recycle, |st| {
+                            st.confirm_recycle = !st.confirm_recycle;
+                        }),
+                    ),
                     card(
                         Icon::EyeOff,
                         t!("settings.show_hidden"),
@@ -1731,10 +1574,15 @@ impl Workspace {
                             st.show_extensions = !st.show_extensions;
                         }),
                     ),
+                ],
+            ),
+            group(
+                Some(t!("settings.browsing")),
+                vec![
                     card(
                         Icon::Image,
                         t!("settings.show_thumbnails"),
-                        Some(t!("settings.show_thumbnails_desc")),
+                        None,
                         switch("show-thumbnails", s.show_thumbnails, |st| {
                             st.show_thumbnails = !st.show_thumbnails;
                         }),
@@ -1745,14 +1593,6 @@ impl Workspace {
                         Some(t!("settings.preview_desc")),
                         preview_controls(s),
                     ),
-                    card(
-                        Icon::Trash,
-                        t!("settings.confirm_recycle"),
-                        Some(t!("settings.confirm_recycle_desc")),
-                        switch("confirm-recycle", s.confirm_recycle, |st| {
-                            st.confirm_recycle = !st.confirm_recycle;
-                        }),
-                    ),
                 ],
             ),
             disclosure(
@@ -1760,7 +1600,7 @@ impl Workspace {
                 cx,
                 searching,
                 "more-visibility",
-                "Hidden files, network previews and folder sizes",
+                "Visibility and folder sizes",
                 |_| {
                     vec![
                         card(
@@ -1890,7 +1730,32 @@ impl Workspace {
         setting_search::category(2);
         let startup = vec![
             group(
-                None,
+                Some(t!("settings.integration")),
+                vec![
+                    div()
+                        .rounded(theme::r_12())
+                        .bg(theme::signal_wash())
+                        .child(card(
+                            Icon::Folder,
+                            t!("settings.takeover"),
+                            Some(t!("settings.takeover_desc")),
+                            switch("takeover", s.open_folders_in_arke, |st| {
+                                st.open_folders_in_arke = !st.open_folders_in_arke;
+                            }),
+                        ))
+                        .into_any_element(),
+                    card(
+                        Icon::Power,
+                        t!("settings.keep_running"),
+                        Some(t!("settings.keep_running_desc")),
+                        switch("keep-running", s.keep_running, |st| {
+                            st.keep_running = !st.keep_running;
+                        }),
+                    ),
+                ],
+            ),
+            group(
+                Some(t!("settings.launch")),
                 vec![
                     card(
                         Icon::WindowStart,
@@ -1910,14 +1775,6 @@ impl Workspace {
                             ui,
                         ),
                     ),
-                    card(
-                        Icon::TabOpen,
-                        t!("settings.single_window"),
-                        Some(t!("settings.single_window_desc")),
-                        switch("single-window", s.single_window, |st| {
-                            st.single_window = !st.single_window;
-                        }),
-                    ),
                 ],
             ),
             disclosure(
@@ -1925,9 +1782,28 @@ impl Workspace {
                 cx,
                 searching,
                 "more-startup",
-                "Windows integration and background activity",
+                "Sign-in, tray, windows and shortcuts",
                 |_| {
                     let mut rows = vec![
+                        needs(
+                            s.open_folders_in_arke,
+                            card(
+                                Icon::Explorer,
+                                t!("settings.win_e"),
+                                Some(t!("settings.win_e_desc")),
+                                switch("win-e", s.win_e_opens_arke, |st| {
+                                    st.win_e_opens_arke = !st.win_e_opens_arke;
+                                }),
+                            ),
+                        ),
+                        card(
+                            Icon::TabOpen,
+                            t!("settings.single_window"),
+                            Some(t!("settings.single_window_desc")),
+                            switch("single-window", s.single_window, |st| {
+                                st.single_window = !st.single_window;
+                            }),
+                        ),
                         card(
                             Icon::Bolt,
                             t!("settings.autostart"),
@@ -1942,42 +1818,6 @@ impl Workspace {
                             None,
                             switch("tray-icon", s.tray_icon, |st| {
                                 st.tray_icon = !st.tray_icon;
-                            }),
-                        ),
-                        card(
-                            Icon::Power,
-                            t!("settings.keep_running"),
-                            Some(t!("settings.keep_running_desc")),
-                            switch("keep-running", s.keep_running, |st| {
-                                st.keep_running = !st.keep_running;
-                                // Taking over Explorer only works while Gho stays in the background.
-                                if !st.keep_running {
-                                    st.open_folders_in_arke = false;
-                                }
-                            }),
-                        ),
-                        card(
-                            Icon::Folder,
-                            t!("settings.takeover"),
-                            Some(t!("settings.takeover_desc")),
-                            switch("takeover", s.open_folders_in_arke, |st| {
-                                st.open_folders_in_arke = !st.open_folders_in_arke;
-                                if st.open_folders_in_arke {
-                                    st.keep_running = true;
-                                }
-                            }),
-                        ),
-                        card(
-                            Icon::Explorer,
-                            t!("settings.win_e"),
-                            Some(t!("settings.win_e_desc")),
-                            switch("win-e", s.win_e_opens_arke, |st| {
-                                st.win_e_opens_arke = !st.win_e_opens_arke;
-                                // Only means something while Gho opens folders.
-                                if st.win_e_opens_arke {
-                                    st.open_folders_in_arke = true;
-                                    st.keep_running = true;
-                                }
                             }),
                         ),
                     ];
@@ -2027,7 +1867,7 @@ impl Workspace {
                 cx,
                 searching,
                 "more-maintenance",
-                "Settings backup, diagnostics and removal",
+                "Backup and maintenance",
                 |cx| {
                     let report = super::report_page::report_card(
                         page.expanded.contains("report"),
@@ -2176,12 +2016,33 @@ impl Workspace {
                             Some(t!("settings.group_folder_views")),
                             vec![folder_views_card(s, cx)],
                         ),
+                        group(
+                            Some(t!("settings.grouping")),
+                            vec![
+                                card(
+                                    Icon::Folder,
+                                    t!("settings.group_downloads"),
+                                    None,
+                                    switch("group-downloads", s.group_downloads, |st| {
+                                        st.group_downloads = !st.group_downloads;
+                                    }),
+                                ),
+                                card(
+                                    Icon::ViewList,
+                                    t!("settings.group_rows"),
+                                    Some(t!("settings.group_rows_desc")),
+                                    switch("group-rows", s.group_rows, |st| {
+                                        st.group_rows = !st.group_rows;
+                                    }),
+                                ),
+                            ],
+                        ),
                         disclosure(
                             page,
                             cx,
                             searching,
                             "more-details",
-                            "Details columns, grouping and units",
+                            "Columns, dates and units",
                             |_| {
                                 vec![
                                     card(
@@ -2234,14 +2095,6 @@ impl Workspace {
                                             |st, v| st.decimal_sizes = v,
                                             ui,
                                         ),
-                                    ),
-                                    card(
-                                        Icon::ViewList,
-                                        t!("settings.group_rows"),
-                                        Some(t!("settings.group_rows_desc")),
-                                        switch("group-rows", s.group_rows, |st| {
-                                            st.group_rows = !st.group_rows;
-                                        }),
                                     ),
                                     card(
                                         Icon::Subfolders,
@@ -2673,9 +2526,9 @@ pub(super) fn group_with(
     });
     let heading = (title.is_some() || note.is_some()).then(|| {
         div()
-            .pt(theme::s_16())
+            .pt(theme::s_12())
             .pb(theme::s_8())
-            .px(theme::s_4())
+            .px(theme::s_8())
             .flex()
             .flex_col()
             .gap(theme::s_2())
@@ -2701,7 +2554,7 @@ pub(super) fn group_with(
             div()
                 .flex()
                 .flex_col()
-                .rounded(theme::r_8())
+                .rounded(theme::r_12())
                 .bg(theme::card())
                 .overflow_hidden()
                 .children(rows),
@@ -2744,7 +2597,7 @@ fn row_body(
     div()
         .min_h(card_min_h())
         .px(theme::s_16())
-        .py(theme::s_12())
+        .py(theme::s_8())
         .flex()
         .items_center()
         .gap(theme::s_16())
@@ -2779,7 +2632,9 @@ pub(super) fn row_text(title: SharedString, desc: Option<AnyElement>) -> gpui::D
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(theme::s_2())
+        .gap(theme::s_4())
+        .text_size(theme::fs_14())
+        .font_weight(theme::FW_STRONG)
         .child(title)
         .children(desc)
 }
@@ -2787,6 +2642,7 @@ pub(super) fn row_text(title: SharedString, desc: Option<AnyElement>) -> gpui::D
 /// Second line of a row: a short description or status.
 pub(super) fn row_desc(text: Cow<'static, str>) -> AnyElement {
     div()
+        .font_weight(gpui::FontWeight::NORMAL)
         .text_size(theme::fs_12())
         .text_color(theme::text_subtle())
         .child(SharedString::from(text.into_owned()))
@@ -2833,14 +2689,9 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
         Some((open, cursor)) if open == id => (true, cursor),
         _ => (false, None),
     };
-    let at = options
-        .iter()
-        .position(|(value, _)| *value == current)
-        .unwrap_or(0);
-    let label = options
-        .iter()
-        .find(|(value, _)| *value == current)
-        .map_or_default(|(_, label)| label.to_string());
+    let selected = options.iter().position(|(value, _)| *value == current);
+    let at = selected.unwrap_or(0);
+    let label = selected.map_or_default(|i| options[i].1.to_string());
     let label_font = fonts.as_ref().and_then(|font| font(at));
     let workspace = ui.workspace.clone();
     let long = options.len() > LONG_LIST;
@@ -2886,16 +2737,13 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
         .on_click({
             let workspace = workspace.clone();
             let scroll = ui.list_scroll.clone();
-            // Hand the per-option actions and the selected index to the keyboard handling.
-            let appliers: Vec<Applier> = options
-                .iter()
-                .map(|(value, _)| {
-                    let value = *value;
-                    let pick = pick.clone();
-                    std::rc::Rc::new(move |cx: &mut App| pick(value, cx)) as _
-                })
-                .collect();
+            // Keep one compact list of values per button. Only allocate the keyboard
+            // handler when the dropdown opens, never one closure per option per frame.
+            let values: Vec<T> = options.iter().map(|(value, _)| *value).collect();
+            let pick = pick.clone();
             move |_, _, cx| {
+                let values = values.clone();
+                let pick = pick.clone();
                 // A long list opens scrolled to the current choice.
                 if long {
                     scroll.scroll_to_item(at, gpui::ScrollStrategy::Center);
@@ -2906,7 +2754,12 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
                         id,
                         cursor: at,
                         keyboard: false,
-                        options: appliers.clone(),
+                        option_count: values.len(),
+                        apply: std::rc::Rc::new(move |i, cx| {
+                            if let Some(&value) = values.get(i) {
+                                pick(value, cx);
+                            }
+                        }),
                         popup: crate::popup::Single::new(),
                     }),
                     cx,
@@ -3987,306 +3840,56 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
         .into_any_element()
 }
 
-/// Right side of the background image header: a small thumbnail and the file name.
-fn background_summary(s: &Settings, page: &SettingsPage) -> AnyElement {
-    let name = s
-        .background_image
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .map_or_else(
-            || t!("settings.background_none").into_owned(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-    let image = page.backdrop.as_ref().and_then(|t| t.image.clone());
-    div()
-        .flex()
-        .items_center()
-        .gap(theme::s_8())
-        .children(image.map(|image| {
-            div()
-                .w(crate::theme::scaled_px(32.))
-                .h(crate::theme::scaled_px(20.))
-                .flex_none()
-                .rounded(theme::r_4())
-                .overflow_hidden()
-                .border_1()
-                .border_color(theme::line())
-                .child(
-                    gpui::img(image)
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-        }))
-        .child(
-            div()
-                .max_w(crate::theme::scaled_px(220.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(theme::fs_12())
-                .text_color(theme::text_muted())
-                .child(name),
-        )
-        .into_any_element()
-}
-
-/// Background image: thumbnail of the chosen file with Browse and Clear (or paste a path and
-/// press Enter), then opacity with a live preview of the file list paper. Can also be set from an
-/// image's context menu.
-#[allow(
-    clippy::too_many_lines,
-    reason = "The card's two parts (choosing the image, then how strongly it shows) are kept together"
-)]
-fn background_body(
-    s: &Settings,
-    page: &SettingsPage,
-    window: &Window,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let (thumb_w, thumb_h) = BACKDROP_THUMB;
-    let input = &page.image_input;
-    let focused = input.focus_handle(cx).is_focused(window);
-    let field = div()
-        .w_full()
-        .h(theme::h_ctl())
-        .px(theme::s_8())
-        .flex()
-        .items_center()
-        .rounded(theme::r_8())
-        .border_1()
-        .when(focused, |d| {
-            d.bg(theme::surface()).border_color(theme::signal_line())
-        })
-        .when(!focused, |d| {
-            d.bg(theme::wash()).border_color(theme::line())
-        })
-        .child(input.clone());
-    let thumb = page.backdrop.as_ref();
-    let image = thumb.and_then(|t| t.image.clone());
-    // Thumbnail, or what stands in for it: nothing chosen, still decoding, or unreadable.
-    let placeholder = |icon: Icon, text: Option<String>| {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(theme::s_4())
-            .bg(theme::wash())
-            .text_size(theme::fs_12())
-            .text_color(theme::text_subtle())
-            .child(
-                svg()
-                    .path(icon.path())
-                    .size(theme::s_20())
-                    .text_color(theme::text_disabled()),
-            )
-            .children(text)
-            .into_any_element()
-    };
-    let thumbnail = match (s.background_image.is_some(), &image, thumb) {
-        (false, _, _) => placeholder(
-            Icon::Image,
-            Some(t!("settings.background_none").into_owned()),
-        ),
-        (true, Some(image), _) => gpui::img(Arc::clone(image))
-            .size_full()
-            .object_fit(gpui::ObjectFit::Cover)
-            .into_any_element(),
-        (true, None, Some(t)) if t.failed => placeholder(
-            Icon::Close,
-            Some(t!("settings.background_unreadable").into_owned()),
-        ),
-        (true, None, _) => placeholder(Icon::Image, None),
-    };
-    let frame = |child: AnyElement| {
-        div()
-            .w(px(thumb_w))
-            .h(px(thumb_h))
-            .flex_none()
-            .rounded(theme::r_8())
-            .overflow_hidden()
-            .border_1()
-            .border_color(theme::line_strong())
-            .child(child)
-    };
-    let browse = text_button(
-        "background-browse",
-        t!("settings.browse"),
-        cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.browse(Browse::BackgroundImage, window, cx);
-        }),
-    );
-    let chooser = div()
-        .flex()
-        .items_center()
-        .gap(theme::s_16())
-        .child(frame(thumbnail))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(theme::s_8())
-                .child(field)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme::s_8())
-                        .child(browse)
-                        .when(s.background_image.is_some(), |d| {
-                            d.child(text_button(
-                                "background-clear",
-                                t!("settings.background_clear"),
-                                |_, _, cx| set(cx, |st| st.background_image = None),
-                            ))
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(t!("settings.background_hint").into_owned()),
-                ),
-        );
-    let opacity = s.background_opacity.min(100);
-    // Live preview: the file list paper with the image at this opacity under a few rows.
-    let preview = {
-        let line = |width: f32, color: gpui::Rgba| {
-            div()
-                .h(crate::theme::scaled_px(4.))
-                .w(px(width))
-                .rounded(theme::R_FULL)
-                .bg(color)
-        };
-        let row = |selected: bool, width: f32| {
-            div()
-                .h(crate::theme::scaled_px(16.))
-                .px(theme::s_6())
-                .flex()
-                .items_center()
-                .gap(theme::s_6())
-                .rounded(theme::r_4())
-                .when(selected, |d| d.bg(theme::selection()))
-                .child(
-                    div()
-                        .size(crate::theme::scaled_px(8.))
-                        .rounded(theme::r_4())
-                        .bg(theme::text_disabled()),
-                )
-                .child(line(
-                    width,
-                    if selected {
-                        theme::text_muted()
-                    } else {
-                        theme::text_disabled()
-                    },
-                ))
-        };
-        div()
-            .size_full()
-            .relative()
-            .bg(theme::surface())
-            .children(image.map(|image| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .opacity(f32::from(opacity) / 100.)
-                    .child(
-                        gpui::img(image)
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Cover),
-                    )
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .p(theme::s_8())
-                    .flex()
-                    .flex_col()
-                    .gap(theme::s_4())
-                    .child(row(false, 70.))
-                    .child(row(true, 52.))
-                    .child(row(false, 84.))
-                    .child(row(false, 60.))
-                    .child(row(false, 76.)),
-            )
-            .into_any_element()
-    };
-    let strength = div()
-        .flex()
-        .items_center()
-        .gap(theme::s_16())
-        .child(frame(preview))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(theme::s_8())
-                .child(t!("settings.background_opacity").into_owned())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme::s_12())
-                        .child(opacity_slider(opacity, Rc::clone(&page.slider_drag)))
-                        .child(
-                            div()
-                                .w(crate::theme::scaled_px(40.))
-                                .text_color(theme::text_muted())
-                                .child(format!("{opacity}%")),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(t!("settings.background_preview").into_owned()),
-                ),
-        );
-    div()
-        .flex()
-        .flex_col()
-        .gap(theme::s_16())
-        .child(chooser)
-        .child(div().h(px(1.)).bg(theme::line()))
-        .child(strength)
-        .into_any_element()
-}
-
-/// Opacity slider, 0 to 100 %. Press anywhere on it to jump there, drag to adjust; the setting
-/// (and the list behind) follows while dragging.
-fn opacity_slider(value: u8, dragging: std::rc::Rc<std::cell::Cell<bool>>) -> AnyElement {
-    crate::slider::slider(
-        f32::from(value.min(100)) / 100.,
-        dragging,
-        // 0 to 1 in, 0 to 100 out: the cast can't truncate.
-        std::rc::Rc::new(|fraction: f32, _: &mut Window, cx: &mut App| {
-            set_backdrop_opacity((fraction * 100.).round() as u8, cx);
+fn sidebar_icons(s: &Settings, page: &SettingsPage, window: &Window) -> AnyElement {
+    let value = s.sidebar_icon_size.clamp(16, 36);
+    let slider = crate::slider::slider_with_mark(
+        f32::from(value - 16) / 20.,
+        Some(f32::from(crate::settings::SIDEBAR_DEFAULT - 16) / 20.),
+        Rc::clone(&page.icon_drag),
+        Rc::new(|fraction, _, cx| {
+            let size = 16 + (fraction.clamp(0., 1.) * 20.).round() as u8;
+            SettingsStore::global(cx).update(cx, |store, cx| store.set_sidebar_icon_size(size, cx));
         }),
     )
-    .w(slider_w())
-    .into_any_element()
-}
-
-fn set_backdrop_opacity(value: u8, cx: &mut App) {
-    if SettingsStore::global(cx)
-        .read(cx)
-        .settings
-        .background_opacity
-        != value
-    {
-        set(cx, |st| st.background_opacity = value);
-    }
+    .w((window.viewport_size().width * 0.20).clamp(theme::scaled_px(96.), slider_w()));
+    card(
+        Icon::Folder,
+        t!("settings.sidebar_icons"),
+        None,
+        div()
+            .id("sidebar-icon-size")
+            .debug_selector(|| "sidebar-icon-size".to_owned())
+            .a11y(
+                gpui::Role::Slider,
+                format!("{} {value} px", t!("settings.sidebar_icons")),
+            )
+            .flex()
+            .items_center()
+            .gap(theme::s_12())
+            .child(slider)
+            .child(
+                div()
+                    .id("reset-sidebar-icons")
+                    .debug_selector(|| "reset-sidebar-icons".to_owned())
+                    .a11y_button(t!("settings.sidebar_reset"))
+                    .tooltip(super::tooltip(t!("settings.sidebar_reset").into_owned()))
+                    .w(theme::scaled_px(50.))
+                    .py(theme::s_4())
+                    .rounded(theme::r_4())
+                    .text_center()
+                    .text_size(theme::fs_13())
+                    .text_color(theme::text())
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::wash()))
+                    .on_click(|_, _, cx| {
+                        SettingsStore::global(cx).update(cx, |store, cx| {
+                            store.set_sidebar_icon_size(crate::settings::SIDEBAR_DEFAULT, cx);
+                        });
+                    })
+                    .child(format!("{value} px")),
+            )
+            .into_any_element(),
+    )
 }
 
 fn set_frame(cx: &mut App, change: crate::settings::FrameControl) {

@@ -81,7 +81,8 @@ impl Explorer {
         let show_hidden = self.show_hidden;
         // Sort like the middle column (folders first, case-insensitive natural order, current sort
         // column).
-        let sort = self.sort;
+        let mut sort = self.sort;
+        sort.downloads = None;
         spawn_thread("parent-column", move || {
             let mut entries: Vec<Entry> =
                 super::path_bar::list_blocking(&*fs, probe.as_deref(), &parent)

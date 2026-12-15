@@ -142,13 +142,6 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         note: None,
     },
     MenuPref {
-        key: "set_background",
-        switch_id: "menu-pref-set_background",
-        icon: Icon::Image,
-        label: "menu.set_background",
-        note: Some("menupref.images"),
-    },
-    MenuPref {
         key: "import_settings",
         switch_id: "menu-pref-import_settings",
         icon: Icon::Settings,

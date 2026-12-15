@@ -355,6 +355,7 @@ impl Workspace {
     pub(super) fn workspaces_button(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .id("open-workspaces")
+            .debug_selector(|| "open-workspaces".to_owned())
             .a11y_button(t!("workspaces.title"))
             .size(theme::s_24())
             .flex()

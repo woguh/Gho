@@ -25,6 +25,16 @@ pub(crate) fn slider(
     dragging: Rc<Cell<bool>>,
     on_slide: OnSlide,
 ) -> impl IntoElement + Styled {
+    slider_with_mark(fraction, None, dragging, on_slide)
+}
+
+/// Optional reference mark uses the same inset and travel as the thumb.
+pub(crate) fn slider_with_mark(
+    fraction: f32,
+    mark: Option<f32>,
+    dragging: Rc<Cell<bool>>,
+    on_slide: OnSlide,
+) -> impl IntoElement + Styled {
     let fraction = if fraction.is_finite() {
         fraction.clamp(0., 1.)
     } else {
@@ -44,6 +54,13 @@ pub(crate) fn slider(
                 .paint_quad(gpui::fill(track, theme::wash_strong()).corner_radii(px(TRACK_H / 2.)));
             let filled = Bounds::new(track.origin, size(width * fraction, px(TRACK_H)));
             window.paint_quad(gpui::fill(filled, theme::signal()).corner_radii(px(TRACK_H / 2.)));
+            if let Some(mark) = mark {
+                let tick = Bounds::new(
+                    point(left + width * mark - px(1.), mid - px(6.)),
+                    size(px(2.), px(12.)),
+                );
+                window.paint_quad(gpui::fill(tick, theme::text_muted()).corner_radii(px(1.)));
+            }
             let x = left + width * fraction;
             let knob = Bounds::new(
                 point(x - px(KNOB / 2.), mid - px(KNOB / 2.)),

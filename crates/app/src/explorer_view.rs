@@ -7,6 +7,7 @@
 //!
 //! Only `theme` tokens are allowed (enforced by `tests::ui_code_uses_theme_tokens`).
 
+use gpui::Focusable as _;
 use rust_i18n::t;
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -103,6 +104,7 @@ impl Explorer {
         // Not in use but holding text: it shows from its start and ends in "…"; the tooltip has
         // all of it.
         let summary = !focused && !collapsed && !self.query.is_empty();
+        let radius = if collapsed { theme::h_ctl() / 2. } else { theme::r_12() };
         let filter_box = div()
             .id("filter-box")
             .debug_selector(|| "filter-box".to_owned())
@@ -122,26 +124,32 @@ impl Explorer {
             .h(theme::h_ctl())
             .flex()
             .items_center()
-            .gap(theme::s_6())
+            .gap(theme::s_8())
+            .text_size(theme::fs_13())
             .when(collapsed, gpui::Styled::justify_center)
             .when(!collapsed, |d| d.pl(theme::s_12()).pr(theme::s_4()))
-            .rounded(theme::R_FULL)
+            .rounded(radius)
             .border_1()
             .when(focused, |d| {
-                d.bg(theme::surface()).border_color(theme::signal_line())
+                d.bg(theme::surface()).border_color(theme::signal())
             })
             .when(!focused, |d| {
                 d.bg(theme::wash())
                     .border_color(if active { theme::line_strong() } else { theme::line() })
             })
             .relative()
-            .when(!focused, |d| d.children(crate::liquid_glass::search_hover(theme::h_ctl() / 2.)))
+            .when(!focused, |d| {
+                d.hover(|s| s.border_color(theme::line_strong()))
+                    .children(crate::liquid_glass::search_hover(radius))
+            })
             .child(
                 svg()
                     .path(Icon::Search.path())
-                    .size(theme::icon())
+                    .size(theme::scaled_px(16.))
                     .flex_none()
-                    .text_color(if active {
+                    .text_color(if focused {
+                        theme::signal()
+                    } else if active {
                         theme::text_muted()
                     } else {
                         theme::text_subtle()
@@ -169,12 +177,13 @@ impl Explorer {
                     div()
                         .flex_none()
                         .mr(theme::s_2())
-                        .px(theme::s_8())
-                        .rounded(theme::R_FULL)
-                        .bg(theme::wash_strong())
+                        .px(theme::s_6())
+                        .rounded(theme::r_4())
+                        .border_1()
+                        .border_color(theme::line_strong())
                         .text_size(theme::fs_11())
                         .text_color(theme::text_muted())
-                        .child("Ctrl + F"),
+                        .child("Ctrl+F"),
                 )
             })
             .when(!self.query.is_empty() && !collapsed, |d| {
@@ -204,14 +213,16 @@ impl Explorer {
             .id("filter-clear")
             .a11y_button(t!("a11y.clear_filter"))
             .tooltip_below(t!("a11y.clear_filter"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .size(theme::s_24())
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(theme::r_4())
+            .rounded(theme::R_FULL)
             .cursor_pointer()
             .hover(|s| s.bg(theme::wash_strong()))
+            .active(|s| s.bg(theme::signal_wash()))
             .child(
                 svg()
                     .path(Icon::Close.path())
@@ -220,8 +231,17 @@ impl Explorer {
             )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
+                let editing = this
+                    .filter_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
                 this.reset_filter(cx);
-                window.focus(&this.list_focus, cx);
+                if editing {
+                    this.focus_filter_input(window, cx);
+                } else {
+                    window.focus(&this.list_focus, cx);
+                }
                 cx.notify();
             }))
     }
@@ -2196,12 +2216,15 @@ impl Explorer {
             Progress::None,
             actions,
         );
-        crate::motion::appear(
-            div().child(body),
-            "toast-notice-appear",
-            0.,
-            notice_slide(self.recycled_notice.as_deref() == Some(notice)),
-        )
+        let card = div().child(body);
+        if self.recycled_notice.as_deref() == Some(notice) && crate::motion::enabled() {
+            return card
+                .with_animation("toast-notice-appear", crate::motion::fast(), |el, t| {
+                    crate::motion::slide_in(el, t, 0., notice_slide(true))
+                })
+                .into_any_element();
+        }
+        crate::motion::appear(card, "toast-notice-appear", 0., notice_slide(false))
     }
 
     fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2372,12 +2395,16 @@ impl Explorer {
             Progress::None,
             actions,
         );
-        let leaving = crate::motion::leave(
-            div().child(toast),
-            ghost.id("toast-leave"),
-            0.,
-            notice_slide(*centered),
-        );
+        let card = div().child(toast);
+        let leaving = if *centered {
+            crate::motion::inert(card.with_animation(
+                ghost.id("toast-leave"),
+                gpui::Animation::new(crate::motion::MENU),
+                |el, t| crate::motion::slide_out(el, t, 0., notice_slide(true)),
+            ))
+        } else {
+            crate::motion::leave(card, ghost.id("toast-leave"), 0., notice_slide(false))
+        };
         Some(if *centered {
             center_recycle_toast(window, leaving)
         } else {
@@ -2386,10 +2413,10 @@ impl Explorer {
     }
 }
 
-/// Recycle confirmations travel past the bottom of the window; other notices only nudge.
+/// Keep the confirmation close to its final position so Undo is easy to target.
 fn notice_slide(centered: bool) -> f32 {
     if centered {
-        f32::from(theme::scaled_px(144.))
+        f32::from(theme::scaled_px(16.))
     } else {
         crate::motion::bottom_notice_rise()
     }
@@ -3523,6 +3550,7 @@ impl Explorer {
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reveal_folder(cx);
+        self.refresh_download_day(cx);
         self.advance_zoom(window);
         crate::a11y::sync(window);
         self.before_render(window, cx);
@@ -3557,7 +3585,6 @@ impl Render for Explorer {
                     .rounded(theme::r_12())
                     .bg(theme::paper())
                     .when(!bottom_summary, |d| d.shadow(theme::elev_2()))
-                    .children(backdrop_layer())
                     .child(self.render_pane_row(window, cx))
                     .child(
                         div()
@@ -3859,27 +3886,6 @@ impl Explorer {
         )
         .into_any_element()
     }
-}
-
-/// Background image covering the list paper, drawn underneath (gpui reads and decodes it in the
-/// background). None if unset.
-fn backdrop_layer() -> Option<impl IntoElement> {
-    let (path, opacity) = theme::backdrop()?;
-    Some(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .rounded(theme::r_12())
-            .overflow_hidden()
-            .opacity(opacity)
-            .child(
-                gpui::img(path)
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover),
-            ),
-    )
 }
 
 /// Date column (modified, created); short or full format per settings.

@@ -536,6 +536,7 @@ pub(crate) struct Workspace {
     look_seen: u32,
     backdrop: crate::win_blur::WindowBackdrop,
     _frame_changes: Subscription,
+    _sidebar_changes: Subscription,
     /// How this window's start is timed; handed to the pane its first frame shows.
     start_clock: StartClock,
 }
@@ -761,12 +762,6 @@ pub(crate) fn apply_theme(
     theme::set_font(&look.font);
     theme::set_scale(look.ui_scale);
     theme::set_sidebar_base(look.sidebar_width);
-    theme::set_backdrop(look.background_image.clone().map(|path| {
-        (
-            path,
-            f32::from(look.background_opacity.clamp(5, 100)) / 100.,
-        )
-    }));
     backdrop.sync(window, &look);
     let chosen = match SettingsStore::global(cx).read(cx).settings.theme {
         crate::settings::ThemeMode::Light => Some(false),
@@ -870,6 +865,10 @@ impl Workspace {
         });
         // Repaint when settings change (pins, favorites, tab behavior, ...).
         let store = SettingsStore::global(cx);
+        let sidebar_changes = cx.subscribe(
+            &store,
+            |_: &mut Self, _, _: &crate::settings::SidebarChanged, cx| cx.notify(),
+        );
         let frame_changes = cx.subscribe_in(
             &store,
             window,
@@ -959,6 +958,7 @@ impl Workspace {
             look_seen: theme::look(),
             backdrop,
             _frame_changes: frame_changes,
+            _sidebar_changes: sidebar_changes,
             start_clock: StartClock::for_window(started_at),
         };
         let pane = this.make_pane(start_path, bench, started_at, window, cx);
@@ -3513,7 +3513,9 @@ impl Workspace {
                     .min_w_0()
                     .h_full(),
             )
-            .child(Self::workspaces_button(cx))
+            .when(SettingsStore::global(cx).read(cx).settings.show_workspaces, |d| {
+                d.child(Self::workspaces_button(cx))
+            })
             .into_any_element()
     }
 }

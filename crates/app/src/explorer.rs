@@ -668,6 +668,7 @@ pub(crate) struct Explorer {
     pub(crate) right_press: Option<dnd::RightPress>,
     /// Group details view by sort column (settings), plus the computed sections.
     pub(crate) group_rows: bool,
+    group_downloads: bool,
     group_cache: groups::GroupCache,
     pub(crate) show_thumbnails: bool,
     /// Read images and exe icons on network locations too (settings, off by default).
@@ -1071,6 +1072,7 @@ impl Explorer {
             pending_drop: None,
             right_press: None,
             group_rows: settings.read(cx).settings.group_rows,
+            group_downloads: settings.read(cx).settings.group_downloads,
             group_cache: groups::GroupCache::default(),
             show_thumbnails: settings.read(cx).settings.show_thumbnails,
             network_thumbnails: settings.read(cx).settings.network_thumbnails,
@@ -1517,10 +1519,12 @@ impl Explorer {
         crate::global_search::GlobalSearch::wake(&path, cx);
         // Before the request: the listing is sorted the way the target folder is shown.
         let folder_view = self.folder_view_on_navigate(&path, kind, cx);
+        let mut listing_sort = self.sort;
+        listing_sort.downloads = self.download_dates(&path);
         let generation = self.dir_service.navigate(
             path.clone(),
             ListOptions {
-                sort: self.sort,
+                sort: listing_sort,
                 show_hidden: self.show_hidden,
                 watch: true,
             },
@@ -1930,6 +1934,7 @@ impl Explorer {
         match event {
             AppEvent::Places(places) => {
                 self.places = places;
+                self.sync_download_dates(cx);
                 cx.notify();
             }
             AppEvent::DiskSpace(spaces) => {
@@ -2343,6 +2348,14 @@ impl Explorer {
             self.tree_clear();
         }
         // Refresh keeps the selection.
+        // The listing already computed the local calendar boundaries. Only resolve
+        // them again if the known folder arrived while this request was in flight.
+        self.sort.downloads = if self.group_downloads && self.is_downloads(path) {
+            sorted_by.downloads.or_else(|| self.download_dates(path))
+        } else {
+            None
+        };
+        self.group_cache = groups::GroupCache::default();
         self.model = Some(DirModel::new(
             path.to_path_buf(),
             pending.generation,
@@ -2387,7 +2400,9 @@ impl Explorer {
 
     /// Shows the list in `sort` without recording it anywhere (defaults, remembered views).
     fn apply_sort(&mut self, sort: SortSpec, cx: &mut Context<Self>) {
+        let downloads = self.sort.downloads;
         self.sort = sort;
+        self.sort.downloads = downloads;
         self.tree_resort();
         self.ensure_sorted(cx);
         cx.notify();
@@ -2496,17 +2511,20 @@ impl Explorer {
 
     // ───────────────────────── Filter and search ─────────────────────────
 
+    // Keep using the previous filtered list and its sort together until the next
+    // background filter finishes, so headers never describe a different listing.
+    fn displayed_filter(&self) -> Option<&Filtered> {
+        if !self.is_filtering() {
+            return None;
+        }
+        let model = self.model.as_ref()?;
+        self.filtered.as_ref().filter(|f| f.key.0 == model.generation)
+    }
+
     /// The displayed list: filter results when there's a query, otherwise the whole folder.
     pub(crate) fn view(&self) -> Option<Arc<Vec<Entry>>> {
         let model = self.model.as_ref()?;
-        if self.is_filtering()
-            && let Some(f) = self
-                .filtered
-                .as_ref()
-                .filter(|f| f.key.0 == model.generation)
-        {
-            // Keep the previous result while the filter recomputes so the full list doesn't flash
-            // back.
+        if let Some(f) = self.displayed_filter() {
             return Some(Arc::clone(&f.entries));
         }
         if let Some(tree) = self.tree_view() {
@@ -3157,6 +3175,10 @@ impl Explorer {
         self.show_extensions = settings.show_extensions;
         self.show_checkboxes = settings.show_checkboxes;
         self.group_rows = settings.group_rows;
+        if self.group_downloads != settings.group_downloads {
+            self.group_downloads = settings.group_downloads;
+            self.sync_download_dates(cx);
+        }
         self.show_thumbnails = settings.show_thumbnails;
         self.network_thumbnails = settings.network_thumbnails;
         self.place_names = settings.place_names.clone();
