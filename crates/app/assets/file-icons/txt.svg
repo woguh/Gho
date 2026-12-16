@@ -1,1 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><path fill="#E5E9EF" d="M12 4h15l13 13v23a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z"/><path fill="#AEB9CA" d="M27 4v9a4 4 0 0 0 4 4h9Z"/><rect x="14" y="22" width="20" height="3" rx="1.5" fill="#69798E"/><rect x="14" y="28" width="20" height="3" rx="1.5" fill="#69798E"/><rect x="14" y="34" width="13" height="3" rx="1.5" fill="#69798E"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" shape-rendering="geometricPrecision">
+  <defs>
+    <clipPath id="txt-clip">
+      <path d="M 17,4 L 33.4,4 C 34.7,4 35.9,4.5 36.8,5.4 L 52.6,21.2 C 53.5,22.1 54,23.3 54,24.6 L 54,53 A 7,7 0 0 1 47,60 L 17,60 A 7,7 0 0 1 10,53 L 10,11 A 7,7 0 0 1 17,4 Z"/>
+    </clipPath>
+    <linearGradient id="txt-bg" x1="10" y1="4" x2="54" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="50%" stop-color="#F1F5FB"/>
+      <stop offset="100%" stop-color="#D7E1EE"/>
+    </linearGradient>
+    <radialGradient id="txt-bloom" cx="24" cy="54" r="30" fx="23" fy="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="txt-fold" x1="34" y1="23" x2="51" y2="7" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D0DAE8"/>
+      <stop offset="100%" stop-color="#B0C0D4"/>
+    </linearGradient>
+    <linearGradient id="txt-bars" x1="18" y1="30" x2="46" y2="51" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5E697A"/>
+      <stop offset="100%" stop-color="#404A59"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#txt-clip)">
+    <path d="M 17,4 L 33.4,4 C 34.7,4 35.9,4.5 36.8,5.4 L 52.6,21.2 C 53.5,22.1 54,23.3 54,24.6 L 54,53 A 7,7 0 0 1 47,60 L 17,60 A 7,7 0 0 1 10,53 L 10,11 A 7,7 0 0 1 17,4 Z" fill="url(#txt-bg)"/>
+    <rect x="10" y="20" width="44" height="40" fill="url(#txt-bloom)"/>
+    <path d="M 34,2 L 34,18.2 A 5.8,5.8 0 0 0 39.8,24 L 56,24 L 56,2 Z" fill="url(#txt-fold)"/>
+  </g>
+
+  <g fill="url(#txt-bars)">
+    <rect x="18.5" y="30.8" width="27.0" height="4.2" rx="2.1"/>
+    <rect x="18.5" y="38.6" width="27.0" height="4.2" rx="2.1"/>
+    <rect x="18.5" y="46.4" width="18.0" height="4.2" rx="2.1"/>
+  </g>
+</svg>

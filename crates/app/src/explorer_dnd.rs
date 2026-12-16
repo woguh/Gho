@@ -32,7 +32,7 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use super::{Explorer, kind_icon, spawn_thread};
+use super::{Explorer, kind_icon, kind_icon_for_extension, spawn_thread};
 
 #[path = "explorer_dnd_hold.rs"]
 mod hold;
@@ -167,7 +167,6 @@ pub(crate) struct DragPreview {
     label: SharedString,
     /// Dragged paths, used to tell whether a target is the same folder or volume.
     paths: Vec<PathBuf>,
-    count: usize,
     kind: FileKind,
     /// Dragged from the shelf (copies unless Shift is held).
     shelf: bool,
@@ -297,7 +296,6 @@ impl DragPreview {
         };
         Self {
             label: label.into(),
-            count: paths.len(),
             paths,
             kind,
             shelf: dragged.shelf.is_some(),
@@ -453,14 +451,16 @@ impl Render for DragPreview {
                     .flex()
                     .items_center()
                     .gap(theme::s_8())
-                    .child(kind_icon(
-                        if self.count > 1 {
-                            FileKind::Other
-                        } else {
-                            self.kind
-                        },
-                        theme::icon(),
-                    ))
+                    .child(match self.paths.as_slice() {
+                        [path] => kind_icon_for_extension(
+                            self.kind,
+                            path.extension()
+                                .and_then(|ext| ext.to_str())
+                                .unwrap_or_default(),
+                            theme::icon(),
+                        ),
+                        _ => kind_icon(FileKind::Other, theme::icon()),
+                    })
                     .child(self.label.clone()),
             )
             .child(self.action_line(window, cx))

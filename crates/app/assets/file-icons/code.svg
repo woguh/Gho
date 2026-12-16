@@ -1,1 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><path fill="#D8F0F4" d="M12 4h15l13 13v23a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z"/><path fill="#91CDD6" d="M27 4v9a4 4 0 0 0 4 4h9Z"/><path fill="#16899A" d="M19 23a1.6 1.6 0 0 1 2 2.5L16 30l5 4.5a1.6 1.6 0 0 1-2 2.5l-6.5-5.8a1.6 1.6 0 0 1 0-2.4ZM29 23a1.6 1.6 0 0 0-2 2.5l5 4.5-5 4.5a1.6 1.6 0 0 0 2 2.5l6.5-5.8a1.6 1.6 0 0 0 0-2.4Z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <clipPath id="code-clip">
+      <path d="M 17,4 L 33.4,4 C 34.7,4 35.9,4.5 36.8,5.4 L 52.6,21.2 C 53.5,22.1 54,23.3 54,24.6 L 54,53 A 7,7 0 0 1 47,60 L 17,60 A 7,7 0 0 1 10,53 L 10,11 A 7,7 0 0 1 17,4 Z"/>
+    </clipPath>
+    <linearGradient id="code-bg" x1="10" y1="4" x2="54" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8590FF"/>
+      <stop offset="48%" stop-color="#535BEB"/>
+      <stop offset="100%" stop-color="#373AC9"/>
+    </linearGradient>
+    <radialGradient id="code-bloom" cx="25" cy="54" r="30" fx="24" fy="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CED3FF" stop-opacity="0.36"/>
+      <stop offset="55%" stop-color="#CED3FF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#CED3FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="code-fold" x1="34" y1="23" x2="51" y2="7" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C8CEFF"/>
+      <stop offset="100%" stop-color="#9CA5FF"/>
+    </linearGradient>
+    <linearGradient id="code-sym" x1="22" y1="30" x2="42" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#D8DCFF"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#code-clip)">
+    <path d="M 17,4 L 33.4,4 C 34.7,4 35.9,4.5 36.8,5.4 L 52.6,21.2 C 53.5,22.1 54,23.3 54,24.6 L 54,53 A 7,7 0 0 1 47,60 L 17,60 A 7,7 0 0 1 10,53 L 10,11 A 7,7 0 0 1 17,4 Z" fill="url(#code-bg)"/>
+    <rect x="10" y="20" width="44" height="40" fill="url(#code-bloom)"/>
+    <path d="M 34,2 L 34,18.2 A 5.8,5.8 0 0 0 39.8,24 L 56,24 L 56,2 Z" fill="url(#code-fold)"/>
+  </g>
+  <g fill="none" stroke="url(#code-sym)" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="27.5,33.5 19.5,40.5 27.5,47.5"/>
+    <polyline points="36.5,33.5 44.5,40.5 36.5,47.5"/>
+  </g>
+</svg>

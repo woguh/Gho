@@ -1852,8 +1852,9 @@ impl Explorer {
                 .px(theme::s_12())
                 .text_size(theme::fs_12())
                 .text_color(theme::text_subtle())
-                .child(kind_icon(
+                .child(kind_icon_for_extension(
                     file_kind(&preview.entry),
+                    preview.entry.extension(),
                     crate::theme::scaled_px(64.),
                 ))
                 .child(div().text_center().child(gzip_summary(inner)))
@@ -1904,8 +1905,9 @@ impl Explorer {
                 .px(theme::s_12())
                 .text_size(theme::fs_12())
                 .text_color(theme::text_subtle())
-                .child(kind_icon(
+                .child(kind_icon_for_extension(
                     file_kind(&preview.entry),
+                    preview.entry.extension(),
                     crate::theme::scaled_px(32.),
                 ))
                 .child(div().text_center().child(reason.clone()))
@@ -1915,8 +1917,9 @@ impl Explorer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(kind_icon(
+                .child(kind_icon_for_extension(
                     file_kind(&preview.entry),
+                    preview.entry.extension(),
                     crate::theme::scaled_px(64.),
                 ))
                 .into_any_element(),
@@ -2054,16 +2057,19 @@ impl Explorer {
                     Some((dir, name)) => (Some(format!("{dir}/")), name.to_owned()),
                     None => (None, item.path.clone()),
                 };
-                let kind = if item.is_dir {
-                    FileKind::Folder
+                let icon = if item.is_dir {
+                    kind_icon(FileKind::Folder, theme::icon() * scale)
                 } else {
-                    file_kind(&Entry::new(
-                        name.as_str(),
-                        arke_core::EntryKind::File,
-                        item.size,
-                        None,
-                        0,
-                    ))
+                    let ext = Path::new(&name)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    kind_icon_for_extension(
+                        arke_core::filetype::kind_for_extension(&ext),
+                        &ext,
+                        theme::icon() * scale,
+                    )
                 };
                 div()
                     .id(("archive-row", ix))
@@ -2073,7 +2079,7 @@ impl Explorer {
                     .flex_none()
                     .items_center()
                     .gap(theme::s_8())
-                    .child(kind_icon(kind, theme::icon() * scale))
+                    .child(icon)
                     .child(
                         div()
                             .flex_1()
@@ -2504,8 +2510,9 @@ impl Explorer {
                         .flex()
                         .items_start()
                         .gap(theme::s_8())
-                        .child(div().flex_none().child(kind_icon(
+                        .child(div().flex_none().child(kind_icon_for_extension(
                             file_kind(&preview.entry),
+                            preview.entry.extension(),
                             crate::theme::scaled_px(20.),
                         )))
                         .child(
@@ -2848,7 +2855,7 @@ impl Explorer {
                     // Keep the entire frame visible for portraits and panoramas.
                     Some(image) => img(image).size_full().rounded(theme::r_4())
                         .object_fit(ObjectFit::Contain).into_any_element(),
-                    None => kind_icon(FileKind::Image, theme::icon()),
+                    None => kind_icon_for_extension(FileKind::Image, entry.extension(), theme::icon()),
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
@@ -5306,7 +5313,11 @@ fn media_placeholder(since: std::time::Instant, entry: &Entry) -> AnyElement {
                 .id("media-placeholder-icon")
                 .debug_selector(|| "media-placeholder-icon".into())
                 .opacity(0.45)
-                .child(kind_icon(kind, crate::theme::scaled_px(40.))),
+                .child(kind_icon_for_extension(
+                    kind,
+                    entry.extension(),
+                    crate::theme::scaled_px(40.),
+                )),
         );
     pulsing(frame, "media-placeholder-pulse")
 }

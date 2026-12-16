@@ -20,7 +20,7 @@ use super::Workspace;
 use super::sidebar::{SidebarAction, tooltip_text};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::{DragPreview, DraggedFiles, ShelfDrag, kind_icon};
+use crate::explorer::{DragPreview, DraggedFiles, ShelfDrag, kind_icon_for_extension};
 use crate::shelf::{ShelfItem, ShelfStore};
 use crate::theme;
 
@@ -361,7 +361,14 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(theme::wash()))
             .when(missing, |d| d.opacity(0.5))
-            .child(kind_icon(item_kind(item), theme::icon()))
+            .child(kind_icon_for_extension(
+                item_kind(item),
+                item.path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default(),
+                theme::icon(),
+            ))
             .child(
                 div()
                     .flex_1()

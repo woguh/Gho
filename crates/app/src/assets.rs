@@ -254,6 +254,7 @@ pub(crate) fn file_art(kind: FileKind, extension: &str) -> Arc<Image> {
         FileKind::Archive => file_svg!("folder_zip.svg"),
         FileKind::Code => file_svg!("code.svg"),
         FileKind::Executable | FileKind::Shortcut => file_svg!("app.svg"),
+        FileKind::Image if extension.eq_ignore_ascii_case("svg") => file_svg!("svg.svg"),
         FileKind::Image => file_svg!("image.svg"),
         FileKind::Audio => file_svg!("audio.svg"),
         FileKind::Pdf => file_svg!("pdf.svg"),
@@ -468,9 +469,16 @@ mod tests {
             &file_art(FileKind::Archive, "7z"),
         ));
         assert!(Arc::ptr_eq(
-            &file_art(FileKind::Image, "svg"),
+            &file_art(FileKind::Image, "jpg"),
             &file_art(FileKind::Image, "png"),
         ));
+    }
+
+    #[test]
+    fn svg_uses_its_own_artwork() {
+        let svg = file_art(FileKind::Image, "svg");
+        assert!(Arc::ptr_eq(&svg, &file_art(FileKind::Image, "SVG")));
+        assert_ne!(svg.bytes(), file_art(FileKind::Image, "png").bytes());
     }
 
     /// The progress ring's layers load for every length it can be drawn with, and nothing else.

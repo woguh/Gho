@@ -1,1 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><path fill="#D5F1E1" d="M12 4h15l13 13v23a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z"/><path fill="#91D1AD" d="M27 4v9a4 4 0 0 0 4 4h9Z"/><rect x="13" y="21" width="22" height="17" rx="2.5" fill="#259B62"/><rect x="15" y="24" width="5" height="3" rx="0.5" fill="#D5F1E1"/><rect x="15" y="29" width="5" height="3" rx="0.5" fill="#D5F1E1"/><rect x="15" y="34" width="5" height="3" rx="0.5" fill="#D5F1E1"/><rect x="22" y="24" width="5" height="3" rx="0.5" fill="#D5F1E1"/><rect x="22" y="29" width="5" height="3" rx="0.5" fill="#D5F1E1"/><rect x="22" y="34" width="5" height="3" rx="0.5" fill="#D5F1E1"/><rect x="29" y="24" width="5" height="3" rx="0.5" fill="#D5F1E1"/><rect x="29" y="29" width="5" height="3" rx="0.5" fill="#D5F1E1"/><rect x="29" y="34" width="5" height="3" rx="0.5" fill="#D5F1E1"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <clipPath id="xlsx-clip">
+      <path d="M 17,4 L 33.4,4 C 34.7,4 35.9,4.5 36.8,5.4 L 52.6,21.2 C 53.5,22.1 54,23.3 54,24.6 L 54,53 A 7,7 0 0 1 47,60 L 17,60 A 7,7 0 0 1 10,53 L 10,11 A 7,7 0 0 1 17,4 Z"/>
+    </clipPath>
+    <linearGradient id="xlsx-bg" x1="10" y1="4" x2="54" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4AE388"/>
+      <stop offset="48%" stop-color="#1FB95E"/>
+      <stop offset="100%" stop-color="#0F8D49"/>
+    </linearGradient>
+    <radialGradient id="xlsx-bloom" cx="25" cy="54" r="30" fx="24" fy="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B5FAD0" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#B5FAD0" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#B5FAD0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="xlsx-fold" x1="34" y1="23" x2="51" y2="7" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A2F5C2"/>
+      <stop offset="100%" stop-color="#6FE09C"/>
+    </linearGradient>
+    <linearGradient id="xlsx-sym" x1="22" y1="30" x2="42" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#D2FAE2"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#xlsx-clip)">
+    <path d="M 17,4 L 33.4,4 C 34.7,4 35.9,4.5 36.8,5.4 L 52.6,21.2 C 53.5,22.1 54,23.3 54,24.6 L 54,53 A 7,7 0 0 1 47,60 L 17,60 A 7,7 0 0 1 10,53 L 10,11 A 7,7 0 0 1 17,4 Z" fill="url(#xlsx-bg)"/>
+    <rect x="10" y="20" width="44" height="40" fill="url(#xlsx-bloom)"/>
+    <path d="M 34,2 L 34,18.2 A 5.8,5.8 0 0 0 39.8,24 L 56,24 L 56,2 Z" fill="url(#xlsx-fold)"/>
+  </g>
+  <g>
+    <rect x="19.5" y="30" width="25" height="20" rx="3.4" fill="none" stroke="url(#xlsx-sym)" stroke-width="2.6"/>
+    <path d="M 19.5,33.4 A 3.4,3.4 0 0 1 22.9,30 H 41.1 A 3.4,3.4 0 0 1 44.5,33.4 V 36.2 H 19.5 Z" fill="url(#xlsx-sym)"/>
+    <line x1="19.5" y1="43.1" x2="44.5" y2="43.1" stroke="url(#xlsx-sym)" stroke-width="2.4"/>
+    <line x1="29.0" y1="36.0" x2="29.0" y2="50.0" stroke="url(#xlsx-sym)" stroke-width="2.4"/>
+  </g>
+</svg>
