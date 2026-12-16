@@ -3017,14 +3017,12 @@ pub(super) fn caption_group(window: &Window) -> gpui::Div {
         ))
         .child(button(
             "win-close",
-            Icon::WinClose,
+            Icon::Close,
             WindowControlArea::Close,
             true,
         ))
 }
 
-/// Display name: with extensions hidden, files show only the stem (folders and dot-names
-/// unchanged).
 /// Name as displayed: the file name only (nested tree rows are named by their relative path),
 /// without the extension unless `show_ext`.
 pub(crate) fn shown_name(entry: &Entry, show_ext: bool) -> SharedString {
@@ -3345,64 +3343,8 @@ fn file_art_image(art: Arc<gpui::Image>, size: Pixels) -> AnyElement {
 }
 
 pub(crate) fn kind_icon_for_extension(kind: FileKind, extension: &str, size: Pixels) -> AnyElement {
-    if let Some(art) = crate::assets::sculpted_file_art(kind, extension) {
-        return file_art_image(art, size);
-    }
-    let layer = |icon: Icon, color: gpui::Rgba| {
-        svg()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size(size)
-            .path(icon.path())
-            .text_color(color)
-    };
-    let base = div().relative().size(size).flex_none();
-    let small = size <= small_icon();
-    let glyph = theme::file_glyph(kind);
-    if let Some((icon, color)) = glyph
-        && let Some((detail, detail_color)) = theme::file_badge_detail(kind)
-    {
-        let (fill, line) = theme::page_colors();
-        return base
-            .child(layer(Icon::PageFill, fill))
-            .child(layer(Icon::PageLine, line))
-            .child(layer(icon, color))
-            .child(layer(detail, detail_color))
-            .into_any_element();
-    }
-    // Small icons: tint the paper with the kind color and enlarge the glyph around its center,
-    // staying within the paper.
-    let (fill, line) = match glyph {
-        Some((_, color)) if small => theme::small_page_colors(color),
-        _ => theme::page_colors(),
-    };
-    base.child(layer(Icon::PageFill, fill))
-        .child(layer(Icon::PageLine, line))
-        .children(glyph.map(|(icon, color)| {
-            if !small {
-                return layer(icon, color);
-            }
-            // The glyph is centered at roughly (8, 9.8) on the 16-unit canvas; scale by GLYPH_ZOOM
-            // around that center.
-            let big = size * GLYPH_ZOOM;
-            svg()
-                .absolute()
-                .left(size * (-(GLYPH_ZOOM - 1.) * 0.5))
-                .top(size * (-(GLYPH_ZOOM - 1.) * (9.8 / 16.)))
-                .size(big)
-                .path(icon.path())
-                .text_color(color)
-        }))
-        .into_any_element()
+    file_art_image(crate::assets::file_art(kind, extension), size)
 }
-
-/// Icons at or below this size count as small (list, Ctrl+T, menus)
-fn small_icon() -> gpui::Pixels {
-    crate::theme::scaled_px(20.)
-}
-/// Glyph scale for small icons
-const GLYPH_ZOOM: f32 = 1.25;
 
 /// Size column: files show their own size; folders use the background result (a dim "…" or the last
 /// value while computing).

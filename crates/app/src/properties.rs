@@ -2052,20 +2052,6 @@ fn check_box(state: Tri) -> gpui::Div {
         })
 }
 
-/// The color of a category in the space bar: the color its kind of file has in the list.
-fn category_color(category: Category) -> gpui::Rgba {
-    let kind = match category {
-        Category::Code => FileKind::Code,
-        Category::Video => FileKind::Video,
-        Category::Images => FileKind::Image,
-        Category::Documents => FileKind::Document,
-        Category::Audio => FileKind::Audio,
-        Category::Archives => FileKind::Archive,
-        Category::Other => return theme::text_subtle(),
-    };
-    theme::file_glyph(kind).map_or_else(theme::text_subtle, |(_, color)| color)
-}
-
 fn category_name(category: Category) -> String {
     match category {
         Category::Code => t!("props.cat_code"),
@@ -2622,7 +2608,7 @@ impl Properties {
                 div()
                     .h_full()
                     .w(relative(*bytes as f32 / total))
-                    .bg(category_color(*category)),
+                    .bg(theme::category_color(*category)),
             );
         }
         let mut legend = div()
@@ -2642,7 +2628,7 @@ impl Properties {
                             .size(px(8.))
                             .flex_none()
                             .rounded(theme::R_FULL)
-                            .bg(category_color(*category)),
+                            .bg(theme::category_color(*category)),
                     )
                     .child(
                         div()

@@ -261,7 +261,7 @@ fn release_version(channel: &str, args: &[String]) -> Result<String> {
 /// nightly.
 fn release_notes(channel: &str, version: &str) -> String {
     if channel == "stable" {
-        let changelog = std::fs::read_to_string(root().join("CHANGELOG.md")).unwrap_or_default();
+        let changelog = std::fs::read_to_string(root().join(notes::CHANGELOG_FILE)).unwrap_or_default();
         let head = format!("## {version}");
         if let Some(at) = changelog.find(&head) {
             let rest = &changelog[at + head.len()..];
@@ -274,13 +274,11 @@ fn release_notes(channel: &str, version: &str) -> String {
     if changes.is_empty() {
         return "(No changes recorded for this build.)".into();
     }
-    section(&changes, "en")
+    section(&changes)
 }
 
-/// Lists changes grouped by major, minor and patch, in `lang`.
-fn section(changes: &[Change], lang: &str) -> String {
-    let texts: Vec<&ChangeText> = changes.iter().map(|c| &c.text).collect();
-    notes::section(&texts, lang)
+fn section(changes: &[Change]) -> String {
+    notes::section(changes.iter().map(|c| &c.text))
 }
 
 fn cmd_change(args: &[String]) -> Result<()> {
@@ -305,7 +303,7 @@ fn cmd_change(args: &[String]) -> Result<()> {
         format!("{stamp}-{slug}.md")
     };
     let path = dir.join(name);
-    std::fs::write(&path, ChangeText::to_file(bump, &[("en", summary.trim())]))
+    std::fs::write(&path, ChangeText::to_file(bump, &summary))
         .with_context(|| format!("writing {}", path.display()))?;
     println!("recorded: {}", path.display());
     Ok(())
@@ -321,7 +319,7 @@ fn cmd_status() -> Result<()> {
         changes.len()
     );
     if !changes.is_empty() {
-        println!("\n{}", section(&changes, "en"));
+        println!("\n{}", section(&changes));
     }
     Ok(())
 }
@@ -347,24 +345,23 @@ fn cmd_version() -> Result<()> {
     .with_context(|| format!("writing {}", path.display()))?;
     // The English changelog: newest version on top.
     let date = today();
-    let lang = "en";
     let entry = format!(
         "## {next} ({}-{}-{})\n\n{}\n\n",
         &date[..4],
         &date[4..6],
         &date[6..],
-        section(&changes, lang)
+        section(&changes)
     );
-    let changelog_path = root().join(notes::changelog_file(lang));
+    let changelog_path = root().join(notes::CHANGELOG_FILE);
     let changelog = std::fs::read_to_string(&changelog_path)
-        .unwrap_or_else(|_| notes::changelog_header(lang).into());
-    std::fs::write(&changelog_path, with_entry(&changelog, &entry, lang))
+        .unwrap_or_else(|_| notes::CHANGELOG_HEADER.into());
+    std::fs::write(&changelog_path, with_entry(&changelog, &entry))
         .with_context(|| format!("writing {}", changelog_path.display()))?;
     for c in &changes {
         std::fs::remove_file(&c.path).with_context(|| format!("removing {}", c.path.display()))?;
     }
     println!(
-        "{current} -> {next}: updated Cargo.toml and the changelogs, used {} changesets",
+        "{current} -> {next}: updated Cargo.toml and the changelog, used {} changesets",
         changes.len()
     );
     println!("next: git commit, git tag v{next}, cargo xtask publish stable");
@@ -372,12 +369,12 @@ fn cmd_version() -> Result<()> {
 }
 
 /// `changelog` with `entry` above its newest version.
-fn with_entry(changelog: &str, entry: &str, lang: &str) -> String {
+fn with_entry(changelog: &str, entry: &str) -> String {
     let (head, rest) = changelog
         .find("\n## ")
         .map_or((changelog, ""), |at| changelog.split_at(at + 1));
     let head = if head.trim().is_empty() {
-        notes::changelog_header(lang)
+        notes::CHANGELOG_HEADER
     } else {
         head
     };
@@ -753,10 +750,10 @@ mod tests {
         let entry = "## 0.4.0 (2026-11-20)\n\n### Features\n\n- New\n\n";
         let old = "# Changelog\n\nDescription.\n\n## 0.3.0 (2026-11-13)\n\n- Old\n";
         assert_eq!(
-            with_entry(old, entry, "en"),
+            with_entry(old, entry),
             "# Changelog\n\nDescription.\n\n## 0.4.0 (2026-11-20)\n\n### Features\n\n- New\n\n## 0.3.0 (2026-11-13)\n\n- Old\n"
         );
-        assert!(with_entry("", entry, "en").starts_with("# Changelog"));
+        assert!(with_entry("", entry).starts_with("# Changelog"));
     }
 
     #[test]

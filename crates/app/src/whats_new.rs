@@ -3,7 +3,7 @@
 //! The notes come from the English changelog built into the exe (`CHANGELOG.md`), so the
 //! page works offline and matches this build exactly. An
 //! RC or nightly build also carries its pending changesets (`build.rs`), since its changes aren't in
-//! the changelogs yet.
+//! the changelog yet.
 //!
 //! The first time a stable or RC build runs after an update, the page opens once
 //! (`Settings::whats_new_seen` remembers the version). Not on a first install, not for nightly
@@ -17,7 +17,7 @@
 #[path = "../../../tools/xtask/src/notes.rs"]
 mod notes;
 
-pub(crate) use notes::{Block, Release};
+pub(crate) use notes::{Block, CHANGELOG_FILE, Release};
 
 use crate::build_info::{self, Channel};
 
@@ -27,20 +27,16 @@ const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 const PENDING: &str = include_str!(concat!(env!("OUT_DIR"), "/pending_changesets.txt"));
 
 /// English release notes, newest first.
-pub(crate) fn notes_lang() -> &'static str {
-    "en"
-}
-
-pub(crate) fn releases(_lang: &str) -> Vec<Release> {
+pub(crate) fn releases() -> Vec<Release> {
     notes::parse_changelog(CHANGELOG)
 }
 
 /// This build's own changes when it is an RC or nightly (`None` for stable and dev builds).
-pub(crate) fn this_build(lang: &str) -> Option<Release> {
-    pending_release(PENDING, build_info::VERSION, lang)
+pub(crate) fn this_build() -> Option<Release> {
+    pending_release(PENDING, build_info::VERSION)
 }
 
-fn pending_release(pending: &str, version: &str, lang: &str) -> Option<Release> {
+fn pending_release(pending: &str, version: &str) -> Option<Release> {
     let changes: Vec<notes::ChangeText> = pending
         .split("\n\u{1e}\n")
         .filter_map(notes::ChangeText::parse)
@@ -48,11 +44,10 @@ fn pending_release(pending: &str, version: &str, lang: &str) -> Option<Release> 
     if changes.is_empty() {
         return None;
     }
-    let refs: Vec<&notes::ChangeText> = changes.iter().collect();
     Some(Release {
         version: version.to_string(),
         date: None,
-        blocks: notes::parse_blocks(&notes::section(&refs, lang)),
+        blocks: notes::parse_blocks(&notes::section(changes.iter())),
     })
 }
 
@@ -68,11 +63,6 @@ pub(crate) fn available(version: &str, notes_md: &str) -> Release {
         date: None,
         blocks,
     }
-}
-
-/// English changelog path for the release notes link.
-pub(crate) fn changelog_file(_lang: &str) -> &'static str {
-    "CHANGELOG.md"
 }
 
 /// Text of a block without Markdown markup.
@@ -247,7 +237,7 @@ mod tests {
     #[test]
     fn an_rc_carries_its_english_changesets() {
         let pending = "---\ndefault: minor\n---\n\nA feature\n\n\u{1e}\n---\ndefault: patch\n---\n\nA fix\n";
-        let r = pending_release(pending, "0.4.0-rc.1", "en").unwrap();
+        let r = pending_release(pending, "0.4.0-rc.1").unwrap();
         assert_eq!(r.version, "0.4.0-rc.1");
         assert_eq!(
             r.blocks,
@@ -258,7 +248,7 @@ mod tests {
                 Block::Item("A fix".into()),
             ]
         );
-        assert_eq!(pending_release("", "0.4.0", "en"), None);
+        assert_eq!(pending_release("", "0.4.0"), None);
     }
 
     #[test]
@@ -278,7 +268,7 @@ mod tests {
 
     #[test]
     fn the_built_in_english_changelog_has_release_notes() {
-        let all = releases(notes_lang());
+        let all = releases();
         assert!(all.iter().any(|release| !release.blocks.is_empty()));
     }
 }

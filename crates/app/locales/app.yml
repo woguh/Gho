@@ -22,8 +22,6 @@ sidebar.expand:
   en: Expand sidebar
 sidebar.tabs:
   en: Tabs
-sidebar.new_tab:
-  en: New tab
 sidebar.tile_tooltip:
   en: "%{label}\n%{path}\nMiddle-click to open in a new tab"
 
@@ -302,22 +300,12 @@ settings.theme_light:
   en: Light
 settings.theme_dark:
   en: Dark
-settings.group_colors:
-  en: "Theme and color"
 settings.group_layout:
   en: "Layout"
-settings.group_show:
-  en: "Show"
-settings.group_behavior:
-  en: "Clicking and selecting"
-settings.group_confirm:
-  en: "Confirmations"
 settings.group_new_tabs:
   en: "New tabs"
 settings.group_folder_views:
   en: "Folder views"
-settings.group_details:
-  en: "Details view"
 settings.accent:
   en: Accent color
 settings.accent_desc:
@@ -344,10 +332,6 @@ settings.theme_pine:
   en: Pine
 settings.theme_plum:
   en: Plum
-settings.liquid_glass:
-  en: Liquid Glass
-settings.liquid_glass_desc:
-  en: Use refracting glass and softer motion on controls. Turn off for the standard appearance.
 settings.blur_enabled:
   en: Background blur effect
 settings.blur_enabled_desc:
@@ -986,8 +970,6 @@ list.empty:
   en: This folder is empty
 list.no_shares:
   en: No shared folders
-list.empty_hint:
-  en: Drag files here, or press Ctrl+Shift+N for a new folder
 list.failed_title:
   en: "Couldn't open “%{name}”"
 list.failed_edit:
@@ -1414,8 +1396,6 @@ error.command_failed:
   en: "Couldn't run “%{name}”: %{error}"
 notice.address_copied:
   en: Copied the address
-notice.history_cleared:
-  en: "History cleared"
 menu.copy_address:
   en: Copy address
 menu.copy_as_path:
@@ -1692,8 +1672,6 @@ split.drop_here:
   en: Drop to open “%{name}” side by side
 
 # ─── Sidebar: pinned folders, favorites, and context menus
-sidebar.favorites:
-  en: Favorites
 sidebar.open_in_new_tab:
   en: Open in new tab
 sidebar.move_to_list:
@@ -2093,8 +2071,6 @@ verify.reason_unreadable:
   en: "%{name} (can't read: %{error})"
 teracopy.handed_off:
   en: "Sent to TeraCopy"
-settings.group_file_ops:
-  en: "Copy and move"
 settings.queue_same_drive:
   en: "One job at a time per drive"
 settings.queue_same_drive_desc:
@@ -2127,10 +2103,6 @@ preview.pages:
   en: Pages
 preview.page_of:
   en: "Page %{page} of %{pages}"
-preview.prev_page:
-  en: Previous page
-preview.next_page:
-  en: Next page
 
 # ─── Office preview (.docx, .xlsx, .pptx)
 preview.office_unreadable:

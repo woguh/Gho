@@ -85,27 +85,11 @@ icons![
     LinkBadgeFill => "link-badge-fill",
     LinkBadgeFrame => "link-badge-frame",
     LinkBadgeArrow => "link-badge-arrow",
-    // File icon layers
-    PageFill => "page-fill",
+    // Metadata symbols in Quick Look
     PageLine => "page-line",
-    // Type glyphs on the file page
-    FtImage => "ft-image",
-    FtVideo => "ft-video",
-    FtAudio => "ft-audio",
-    FtAudioPlay => "ft-audio-play",
     FtArchive => "ft-archive",
-    FtArchivePull => "ft-archive-pull",
-    FtCode => "ft-code",
-    FtText => "ft-text",
-    FtPdf => "ft-pdf",
-    FtPdfLabel => "ft-pdf-label",
-    FtDoc => "ft-doc",
     FtSheet => "ft-sheet",
     FtSlides => "ft-slides",
-    FtApp => "ft-app",
-    FtShortcut => "ft-shortcut",
-    FtFont => "ft-font",
-    FtDisk => "ft-disk",
     // Known folders (favorites tiles)
     KfHome => "kf-home" [0, 1],
     KfUser => "kf-user",
@@ -133,7 +117,6 @@ icons![
     WinMin => "win-min",
     WinMax => "win-max",
     WinRestore => "win-restore",
-    WinClose => "win-close",
     // Menu check mark
     Check => "check",
     Settings => "settings",
@@ -149,8 +132,7 @@ icons![
     Pin => "pin",
     External => "external",
     Open => "open",
-    // "Open with" / "Open with <editor>" when the app's own icon can't be read. Not `FtApp`: that
-    // is a glyph drawn small inside a file page and shrinks to a dot on its own.
+    // Used when the editor has no readable icon.
     OpenWith => "open-with",
     Zip => "zip",
     Eye => "eye" [0, 1],
@@ -209,11 +191,11 @@ impl Icon {
     }
 }
 
-macro_rules! file_art {
-    ($format:ident, $name:literal) => {{
+macro_rules! file_svg {
+    ($name:literal) => {{
         static IMAGE: LazyLock<Arc<Image>> = LazyLock::new(|| {
             let bytes = include_bytes!(concat!("../assets/file-icons/", $name));
-            Arc::new(Image::from_bytes(ImageFormat::$format, bytes.to_vec()))
+            Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()))
         });
         Arc::clone(&IMAGE)
     }};
@@ -256,30 +238,33 @@ pub(crate) fn file_art_device_size(size: Pixels, scale: f32) -> gpui::DevicePixe
 }
 
 pub(crate) fn folder_front_art() -> Arc<Image> {
-    file_art!(Svg, "folder-front.svg")
+    file_svg!("folder-front.svg")
 }
 
-pub(crate) fn sculpted_file_art(kind: FileKind, extension: &str) -> Option<Arc<Image>> {
-    let source = match kind {
-        FileKind::Folder => file_art!(Svg, "folder.svg"),
-        FileKind::Archive => file_art!(Svg, "folder_zip.svg"),
-        FileKind::Code if matches!(extension, "ini" | "cfg" | "conf") => file_art!(Svg, "txt.svg"),
-        FileKind::Code => file_art!(Svg, "code.svg"),
-        FileKind::Executable | FileKind::Shortcut => file_art!(Svg, "app.svg"),
-        FileKind::Image => file_art!(Svg, "image.svg"),
-        FileKind::Audio => file_art!(Svg, "audio.svg"),
-        FileKind::Pdf => file_art!(Svg, "pdf.svg"),
-        FileKind::Spreadsheet => file_art!(Svg, "xlsx.svg"),
-        FileKind::Text if extension == "csv" => file_art!(Svg, "xlsx.svg"),
-        FileKind::Text if extension == "rtf" => file_art!(Svg, "docx.svg"),
-        FileKind::Text => file_art!(Svg, "txt.svg"),
-        FileKind::Video => file_art!(Svg, "video.svg"),
-        FileKind::Document => file_art!(Svg, "docx.svg"),
-        FileKind::Other | FileKind::Presentation | FileKind::Font | FileKind::DiskImage => {
-            file_art!(Svg, "file.svg")
-        }
+pub(crate) fn file_art(kind: FileKind, extension: &str) -> Arc<Image> {
+    // Resolve overrides first so each SVG has one shared image and cache key.
+    let kind = match (kind, extension) {
+        (FileKind::Code, "ini" | "cfg" | "conf") => FileKind::Text,
+        (FileKind::Text, "csv") => FileKind::Spreadsheet,
+        (FileKind::Text, "rtf") => FileKind::Document,
+        _ => kind,
     };
-    Some(source)
+    match kind {
+        FileKind::Folder => file_svg!("folder.svg"),
+        FileKind::Archive => file_svg!("folder_zip.svg"),
+        FileKind::Code => file_svg!("code.svg"),
+        FileKind::Executable | FileKind::Shortcut => file_svg!("app.svg"),
+        FileKind::Image => file_svg!("image.svg"),
+        FileKind::Audio => file_svg!("audio.svg"),
+        FileKind::Pdf => file_svg!("pdf.svg"),
+        FileKind::Spreadsheet => file_svg!("xlsx.svg"),
+        FileKind::Text => file_svg!("txt.svg"),
+        FileKind::Video => file_svg!("video.svg"),
+        FileKind::Document => file_svg!("docx.svg"),
+        FileKind::Other | FileKind::Presentation | FileKind::Font | FileKind::DiskImage => {
+            file_svg!("file.svg")
+        }
+    }
 }
 
 /// A place icon in its own color, like the known folders in File Explorer and Files: a soft
@@ -413,7 +398,7 @@ mod tests {
     #[test]
     fn folder_art_has_antialiased_edges_at_display_sizes() {
         let renderer = gpui::SvgRenderer::new(Arc::new(Assets));
-        let source = sculpted_file_art(FileKind::Folder, "").unwrap();
+        let source = file_art(FileKind::Folder, "");
         let svg = renderer.parse_svg(source.bytes()).unwrap();
         for (scale, expected) in [(1.0, 128), (1.25, 160), (2.0, 256)] {
             let width = file_art_device_size(gpui::px(120.), scale);
@@ -445,9 +430,12 @@ mod tests {
             (FileKind::Text, "txt"),
             (FileKind::Video, "mp4"),
             (FileKind::Document, "docx"),
+            (FileKind::Shortcut, "lnk"),
+            (FileKind::Font, "ttf"),
+            (FileKind::DiskImage, "iso"),
             (FileKind::Other, ""),
         ] {
-            let asset = sculpted_file_art(kind, extension).expect("supplied icon");
+            let asset = file_art(kind, extension);
             let image = asset.to_image_data(renderer.clone()).expect(extension);
             let pixels = image.as_bytes(0).unwrap();
             assert!(
@@ -459,13 +447,29 @@ mod tests {
                 "{kind:?} visible pixels"
             );
         }
+    }
+
+    #[test]
+    fn extensions_sharing_artwork_use_the_same_cached_image() {
+        for (kind, ext, target) in [
+            (FileKind::Code, "ini", FileKind::Text),
+            (FileKind::Code, "cfg", FileKind::Text),
+            (FileKind::Code, "conf", FileKind::Text),
+            (FileKind::Text, "csv", FileKind::Spreadsheet),
+            (FileKind::Text, "rtf", FileKind::Document),
+        ] {
+            assert!(
+                Arc::ptr_eq(&file_art(kind, ext), &file_art(target, "")),
+                "{ext}"
+            );
+        }
         assert!(Arc::ptr_eq(
-            &sculpted_file_art(FileKind::Archive, "zip").unwrap(),
-            &sculpted_file_art(FileKind::Archive, "7z").unwrap(),
+            &file_art(FileKind::Archive, "zip"),
+            &file_art(FileKind::Archive, "7z"),
         ));
         assert!(Arc::ptr_eq(
-            &sculpted_file_art(FileKind::Image, "svg").unwrap(),
-            &sculpted_file_art(FileKind::Image, "png").unwrap(),
+            &file_art(FileKind::Image, "svg"),
+            &file_art(FileKind::Image, "png"),
         ));
     }
 

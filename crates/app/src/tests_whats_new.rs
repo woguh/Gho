@@ -181,7 +181,7 @@ fn settings_about_shows_it_and_turns_it_off(cx: &mut TestAppContext) {
     let names: Vec<&str> = versions.iter().map(|(v, _)| v.as_str()).collect();
     // Every released version, newest first: what the changelog has, down to the first release
     // (not a fixed list, so a release doesn't break this test).
-    let released: Vec<String> = crate::whats_new::releases("en")
+    let released: Vec<String> = crate::whats_new::releases()
         .into_iter()
         .map(|r| r.version)
         .collect();

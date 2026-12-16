@@ -816,6 +816,10 @@ fn folder_menu_new_folder_in_the_plain_list_opens_the_folder(cx: &mut TestAppCon
     apply_to_fake_fs(&fs, &shell);
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\t");
     wait_until(cx, &view, "load", loaded(r"C:\t"));
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.details_tree = false, cx));
+    });
+    cx.run_until_parked();
     right_click(&view, cx, Some(1));
     run_command(&view, cx, MenuCommand::NewFolderIn);
     let new_folder = tr("ops.new_folder_name");

@@ -369,6 +369,8 @@ fn dragging_the_preview_edge_resizes_and_saves_it(cx: &mut TestAppContext) {
     let shell = Arc::new(FakeShell::default());
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
     wait_until(cx, &view, "load", loaded(r"C:\p"));
+    // Other preview tests set a fixed width in the process-wide preferences.
+    crate::prefs::set_preview_width(None);
     cx.simulate_resize(gpui::size(px(1500.), px(800.)));
     // Through settings, like the toolbar button: saving the width writes settings too, which
     // would turn a preview switched on only in the view back off.

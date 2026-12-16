@@ -63,8 +63,7 @@ impl Focusable for WhatsNewPage {
 
 impl WhatsNewPage {
     fn new(mode: Mode, version: String, cx: &mut Context<Self>) -> Self {
-        let lang = whats_new::notes_lang();
-        let all = whats_new::releases(lang);
+        let all = whats_new::releases();
         let released = |releases: Vec<Release>| {
             releases.into_iter().map(|release| Section {
                 release,
@@ -81,14 +80,14 @@ impl WhatsNewPage {
                 sections.extend(released(whats_new::since(&all, None, &version)));
             }
             Mode::Updated { seen } => {
-                sections.extend(whats_new::this_build(lang).map(|release| Section {
+                sections.extend(whats_new::this_build().map(|release| Section {
                     release,
                     testing: true,
                 }));
                 sections.extend(released(whats_new::since(&all, seen.as_deref(), &version)));
             }
             Mode::Browse => {
-                sections.extend(whats_new::this_build(lang).map(|release| Section {
+                sections.extend(whats_new::this_build().map(|release| Section {
                     release,
                     testing: true,
                 }));
@@ -289,12 +288,8 @@ impl Render for WhatsNewPage {
             .enumerate()
             .map(|(ix, s)| self.section(ix, s, cx))
             .collect();
-        let changelog = build_info::source_url().map(|source| {
-            format!(
-                "{source}/blob/main/{}",
-                whats_new::changelog_file(whats_new::notes_lang())
-            )
-        });
+        let changelog = build_info::source_url()
+            .map(|source| format!("{source}/blob/main/{}", whats_new::CHANGELOG_FILE));
         let list = div()
             .id("whats-new-scroll")
             .key_context("WhatsNewPage")
