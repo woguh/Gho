@@ -1531,17 +1531,11 @@ impl TextInput {
                                 },
                             ))
                     })
-                    .child(
-                        div()
-                            .size(theme::icon())
-                            .flex_none()
-                            .children(glyph.map(|glyph| {
-                                svg()
-                                    .path(glyph.path())
-                                    .size(theme::icon())
-                                    .text_color(color)
-                            })),
-                    )
+                    .map(|d| match glyph {
+                        Some(icon) if enabled => crate::icon_motion::attach(d, icon, theme::icon(), color, None),
+                        Some(icon) => d.child(svg().path(icon.path()).size(theme::icon()).flex_none().text_color(color)),
+                        None => d.child(div().size(theme::icon()).flex_none()),
+                    })
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .child(
                         div()

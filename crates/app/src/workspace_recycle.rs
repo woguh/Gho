@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, MouseButton, MouseDownEvent, Subscription,
-    Window, div, prelude::*, svg,
+    Window, div, prelude::*,
 };
 use rust_i18n::t;
 
@@ -164,13 +164,7 @@ impl Workspace {
             .when(open, |d| d.child(self.sidebar_highlight(std::path::Path::new(":recycle"))))
             .when(!open && !crate::liquid_glass::enabled(), |d| d.hover(|s| s.bg(theme::wash())))
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::shortcut_hover(theme::r_8())))
-            .child(
-                svg()
-                    .path(Icon::Trash.path())
-                    .size(size)
-                    .flex_none()
-                    .text_color(theme::text_muted()),
-            )
+            .map(|d| crate::icon_motion::attach(d, Icon::Trash, size, theme::text_muted(), None))
             .child(
                 div()
                     .when(!tile, |d| d.flex_1())

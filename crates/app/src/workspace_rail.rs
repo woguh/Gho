@@ -43,11 +43,10 @@ pub(super) struct SidebarUi {
 }
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::{DraggedFiles, kind_icon};
+use crate::explorer::DraggedFiles;
 use crate::settings::SettingsStore;
 use crate::shell::PlaceKind;
 use crate::theme;
-use arke_core::filetype::FileKind;
 
 /// Side of a rail button.
 const BUTTON: f32 = 36.;
@@ -63,7 +62,7 @@ const PEEK_CLOSE: Duration = Duration::from_millis(200);
 /// One square button of the rail: an icon, its name on hover.
 fn rail_button(
     id: impl Into<ElementId>,
-    icon: AnyElement,
+    icon: impl Into<Option<AnyElement>>,
     label: &str,
     selected: bool,
     quick: bool,
@@ -106,7 +105,7 @@ fn rail_button(
                     .bg(theme::signal()),
             )
         })
-        .child(icon)
+        .children(icon.into())
         .tooltip(super::sidebar::tooltip_text(label.to_owned()))
 }
 
@@ -198,7 +197,7 @@ impl Workspace {
             .rounded(theme::r_8())
             .cursor_pointer()
             .hover(|s| s.bg(theme::wash_strong()))
-            .child(icon(Icon::Sidebar, false))
+            .map(|d| crate::icon_motion::attach(d, Icon::Sidebar, theme::icon(), theme::text_muted(), None))
             // Below the button like Back and Forward beside it, not at the mouse (#246).
             .tooltip_below(format!("{label} (Ctrl+B)"))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -242,11 +241,13 @@ impl Workspace {
             .child(
                 rail_button(
                     "rail-home",
-                    icon(Icon::KfHome, home_open),
+                    None,
                     &t!("home.title"),
                     home_open,
                     false,
                 )
+                .map(|d| crate::icon_motion::attach(d, Icon::KfHome, theme::icon(),
+                    if home_open { theme::text() } else { theme::text_muted() }, None))
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     if home_open {
                         this.close_home(window, cx);
@@ -275,11 +276,15 @@ impl Workspace {
     fn rail_settings(settings_open: bool, cx: &mut Context<Self>) -> AnyElement {
         rail_button(
             "rail-settings",
-            icon(Icon::Settings, settings_open),
+            None,
             &t!("settings.title"),
             settings_open,
             true,
         )
+        .map(|d| crate::icon_motion::attach(
+            d, Icon::Settings, theme::icon(),
+            if settings_open { theme::text() } else { theme::text_muted() }, None,
+        ))
         .children(update_dot(cx))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if settings_open {
@@ -304,18 +309,9 @@ impl Workspace {
             .enumerate()
             .map(|(ix, (path, label, kf_icon))| {
                 let here = current.as_deref() == Some(path.as_path());
-                let tint = crate::assets::tinted(
-                    kf_icon,
-                    size,
-                    if here {
-                        theme::signal()
-                    } else {
-                        theme::text_muted()
-                    },
-                );
                 Self::rail_folder(
                     ("rail-tile", ix),
-                    tint.into_any_element(),
+                    |d| crate::icon_motion::place(d, kf_icon, size, if here { theme::signal() } else { theme::text_muted() }),
                     &label,
                     path,
                     here,
@@ -339,14 +335,15 @@ impl Workspace {
     /// A button that opens a folder here (middle click: in a new tab).
     fn rail_folder(
         id: impl Into<ElementId>,
-        icon_el: AnyElement,
+        with_icon: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>,
         label: &str,
         path: PathBuf,
         here: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (open, background) = (path.clone(), path);
-        rail_button(id, icon_el, label, here, false)
+        rail_button(id, None, label, here, false)
+            .map(with_icon)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.navigate_active(open.clone(), window, cx);
             }))
@@ -371,7 +368,7 @@ impl Workspace {
             let label = display_name(&path);
             out.push(Self::rail_folder(
                 ("rail-pin", ix),
-                kind_icon(FileKind::Folder, size),
+                |d| crate::icon_motion::place(d, Icon::Folder, size, theme::text_muted()),
                 &label,
                 path,
                 here,
@@ -383,20 +380,15 @@ impl Workspace {
             out.push(
                 rail_button(
                     "rail-recycle",
-                    svg()
-                        .path(Icon::Trash.path())
-                        .size(size)
-                        .flex_none()
-                        .text_color(if open {
-                            theme::text()
-                        } else {
-                            theme::text_muted()
-                        })
-                        .into_any_element(),
+                    None,
                     &t!("recycle.title"),
                     open,
                     true,
                 )
+                .map(|d| crate::icon_motion::attach(
+                    d, Icon::Trash, size,
+                    if open { theme::text() } else { theme::text_muted() }, None,
+                ))
                 .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                     this.open_recycle(e.modifiers().control, window, cx);
                 }))
@@ -506,7 +498,7 @@ impl Workspace {
                     .into_any_element();
                 Self::rail_folder(
                     ("rail-drive", ix),
-                    letter,
+                    |d| d.child(letter),
                     &crate::place_names::place_label(&names, &place),
                     place.path,
                     here,
@@ -533,15 +525,9 @@ impl Workspace {
                 .when(enabled, |d| {
                     d.cursor_pointer().hover(|s| s.bg(theme::wash()))
                 })
-                .child(
-                    svg()
-                        .path(glyph.path())
-                        .size(theme::icon())
-                        .text_color(if enabled {
-                            theme::text_muted()
-                        } else {
-                            theme::text_disabled()
-                        }),
+                .when_else(enabled,
+                    |d| crate::icon_motion::attach(d, glyph, theme::icon(), theme::text_muted(), None),
+                    |d| d.child(svg().path(glyph.path()).size(theme::icon()).text_color(theme::text_disabled())),
                 )
                 .tooltip(super::sidebar::tooltip_text(label))
         };

@@ -329,13 +329,9 @@ pub(super) fn bar(
                     d.relative()
                         .children(crate::liquid_glass::button(theme::r_8()))
                 })
-                .child(
-                    svg()
-                        .path(Icon::Search.path())
-                        .size(theme::icon_sm())
-                        .flex_none()
-                        .text_color(theme::text_muted()),
-                )
+                .map(|d| crate::icon_motion::attach(
+                    d, Icon::Search, theme::icon_sm(), theme::text_muted(), None,
+                ))
                 .child(div().flex_1().min_w_0().child(page.search.clone()))
                 .when(searching, |d| {
                     d.child(

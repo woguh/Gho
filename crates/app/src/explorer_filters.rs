@@ -538,6 +538,9 @@ impl Explorer {
                 &self.panel_geometry,
                 Measured::Button(facet_slot(facet)),
             ))
+            .when(matches!(facet, Facet::Type), |d| crate::icon_motion::attach(
+                d, Icon::Filter, theme::icon_sm(), theme::text_muted(), None,
+            ))
             .child(div().child(if set { format!("{name}:") } else { name }))
             .when_some(value, |d, v| {
                 d.child(

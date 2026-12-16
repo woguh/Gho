@@ -21,7 +21,7 @@ use std::sync::Arc;
 use arke_core::filter::rank_paths;
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    KeyBinding, SharedString, StyledText, Subscription, Window, actions, div, prelude::*, svg,
+    KeyBinding, SharedString, StyledText, Subscription, Window, actions, div, prelude::*,
 };
 
 use crate::a11y::A11yExt as _;
@@ -534,6 +534,7 @@ impl Render for LocationPalette {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .id("palette-search-field")
                     .h(crate::theme::scaled_px(52.))
                     .px(theme::s_16())
                     .flex()
@@ -542,13 +543,7 @@ impl Render for LocationPalette {
                     .text_size(theme::fs_15())
                     .border_b_1()
                     .border_color(theme::line())
-                    .child(
-                        svg()
-                            .path(Icon::Search.path())
-                            .size(theme::icon())
-                            .flex_none()
-                            .text_color(theme::text_subtle()),
-                    )
+                    .map(|d| crate::icon_motion::attach(d, Icon::Search, theme::icon(), theme::text_subtle(), None))
                     .child(div().flex_1().min_w_0().child(self.input.clone())),
             )
             .child(

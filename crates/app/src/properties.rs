@@ -1991,13 +1991,7 @@ fn action(
         .text_size(theme::fs_12())
         .text_color(theme::text())
         .hover(|s| s.bg(theme::wash()))
-        .child(
-            svg()
-                .path(icon.path())
-                .size(px(14.))
-                .flex_none()
-                .text_color(theme::text_muted()),
-        )
+        .map(|d| crate::icon_motion::attach(d, icon, px(14.), theme::text_muted(), None))
         .child(label)
         .on_click(on_click)
         .into_any_element()

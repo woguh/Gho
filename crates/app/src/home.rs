@@ -505,8 +505,8 @@ impl HomePage {
             .border_color(theme::line())
             .cursor_pointer()
             .hover(|s| s.bg(theme::wash()))
-            .child(crate::assets::tinted(
-                crate::workspace::place_icon(place.kind),
+            .map(|d| crate::icon_motion::place(
+                d, crate::workspace::place_icon(place.kind),
                 card_icon(),
                 theme::text_muted(),
             ))
@@ -584,11 +584,11 @@ impl HomePage {
             .border_color(theme::line())
             .cursor_pointer()
             .hover(|s| s.bg(theme::wash()))
-            .child(crate::assets::tinted(
-                icon,
-                card_icon(),
-                theme::text_muted(),
-            ))
+            .when_else(
+                icon == Icon::Trash,
+                |d| crate::icon_motion::attach(d, icon, card_icon(), theme::text_muted(), None),
+                |d| crate::icon_motion::place(d, icon, card_icon(), theme::text_muted()),
+            )
             .child(
                 div()
                     .flex_1()

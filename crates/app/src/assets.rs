@@ -1,4 +1,4 @@
-//! Embedded UI icons (simple SVGs drawn for this project).
+//! Embedded UI icons. See THIRD_PARTY_NOTICES.md for artwork credits.
 //!
 //! Each SVG is a single-color shape; GPUI draws it as a mask and `theme` picks the color.
 //! File artwork uses full-color images. Colored place icons use a tinted fill under the line.
@@ -17,7 +17,7 @@ use crate::theme;
 pub(crate) struct Assets;
 
 macro_rules! icons {
-    ($($variant:ident => $name:literal),* $(,)?) => {
+    ($($variant:ident => $name:literal $([$($part:literal),+])?),* $(,)?) => {
         const ICONS: &[(&str, &[u8])] =
             &[$(($name, include_bytes!(concat!("../assets/icons/", $name, ".svg")))),*];
 
@@ -27,6 +27,14 @@ macro_rules! icons {
         }
 
         impl Icon {
+            /// Stable, distinct atlas keys for independently moving SVG groups.
+            pub(crate) const fn parts(self) -> &'static [&'static str] {
+                match self {
+                    $($(Icon::$variant => &[$(concat!("icons/", $name, ".svg#p", $part)),+],)?)*
+                    _ => &[],
+                }
+            }
+
             pub(crate) const fn path(self) -> &'static str {
                 match self {
                     $(Icon::$variant => concat!("icons/", $name, ".svg")),*
@@ -43,27 +51,30 @@ icons![
     Refresh => "refresh",
     Bolt => "bolt",
     ChevronRight => "chevron-right",
-    Drive => "drive",
+    Drive => "drive" [0, 1, 2],
     NetDrive => "net-drive",
     Close => "close",
     Plus => "plus",
     GitHub => "github",
     Search => "search",
     Subfolders => "subfolders",
-    FolderPlus => "folder-plus",
-    Cut => "cut",
-    Copy => "copy",
-    Paste => "paste",
+    FolderPlus => "folder-plus" [0, 1],
+    Cut => "cut" [0, 1],
+    Copy => "copy" [0, 1],
+    Paste => "paste" [0, 1, 2],
     Rename => "rename",
     Trash => "trash",
-    More => "more",
+    TrashBars => "trash-bars",
+    TrashBody => "trash-body",
+    TrashLid => "trash-lid",
+    More => "more" [0, 1, 2],
     Restore => "restore",
-    ViewList => "view-list",
-    ViewGrid => "view-grid",
-    ViewColumns => "view-columns",
-    Split => "split",
+    ViewList => "view-list" [0, 1, 2],
+    ViewGrid => "view-grid" [0, 1, 2, 3],
+    ViewColumns => "view-columns" [0, 1, 2],
+    Split => "split" [0, 1],
     Density => "density",
-    Preview => "preview",
+    Preview => "preview" [0, 1],
     Cloud => "cloud",
     CloudLocal => "cloud-local",
     CloudPinned => "cloud-pinned",
@@ -96,14 +107,14 @@ icons![
     FtFont => "ft-font",
     FtDisk => "ft-disk",
     // Known folders (favorites tiles)
-    KfHome => "kf-home",
+    KfHome => "kf-home" [0, 1],
     KfUser => "kf-user",
-    KfDesktop => "kf-desktop",
-    KfDownload => "kf-download",
-    KfDocuments => "kf-documents",
-    KfPictures => "kf-pictures",
-    KfMusic => "kf-music",
-    KfVideos => "kf-videos",
+    KfDesktop => "kf-desktop" [0, 1],
+    KfDownload => "kf-download" [0, 1],
+    KfDocuments => "kf-documents" [0, 1, 2, 3],
+    KfPictures => "kf-pictures" [0, 1, 2],
+    KfMusic => "kf-music" [0, 1, 2],
+    KfVideos => "kf-videos" [0, 1],
     Folder => "folder",
     // Tint layers under colored place icons (`theme::place_tint`), see `tinted`
     KfHomeFill => "kf-home-fill",
@@ -126,8 +137,10 @@ icons![
     // Menu check mark
     Check => "check",
     Settings => "settings",
+    SettingsRing => "settings-ring",
+    SettingsHub => "settings-hub",
     Menu => "menu",
-    Sidebar => "sidebar",
+    Sidebar => "sidebar" [0, 1, 2],
     // Settings card icons
     Theme => "theme",
     Accent => "accent",
@@ -140,10 +153,12 @@ icons![
     // is a glyph drawn small inside a file page and shrinks to a dot on its own.
     OpenWith => "open-with",
     Zip => "zip",
-    EyeOff => "eye-off",
+    Eye => "eye" [0, 1],
+    Filter => "filter" [0, 1, 2],
+    EyeOff => "eye-off" [0, 1],
     FileExt => "file-ext",
     Image => "image",
-    Sort => "sort",
+    Sort => "sort" [0, 1],
     Globe => "globe",
     Power => "power",
     Info => "info",
@@ -158,7 +173,7 @@ icons![
     // One metaphor per command, so no two neighbors in a menu or settings page look alike
     Undo => "undo",
     Redo => "redo",
-    CopyPath => "copy-path",
+    CopyPath => "copy-path" [0, 1],
     Font => "font",
     Update => "update",
     Feedback => "feedback",
@@ -175,7 +190,7 @@ icons![
 
 impl Icon {
     /// The fill drawn under a colored place icon, if it has one.
-    const fn tint_layer(self) -> Option<Self> {
+    pub(crate) const fn tint_layer(self) -> Option<Self> {
         Some(match self {
             Self::KfHome => Self::KfHomeFill,
             Self::KfUser => Self::KfUserFill,
@@ -347,15 +362,39 @@ impl AssetSource for Assets {
         if path.starts_with("ring/") {
             return Ok(ring_svg(path).map(|svg| Cow::Owned(svg.into_bytes())));
         }
-        let name = path
+        let (path, part) = path
+            .split_once('#')
+            .map_or((path, None), |(p, id)| (p, Some(id)));
+        let Some(name) = path
             .strip_prefix("icons/")
-            .and_then(|p| p.strip_suffix(".svg"));
-        Ok(name.and_then(|name| {
-            ICONS
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, bytes)| Cow::Borrowed(*bytes))
-        }))
+            .and_then(|p| p.strip_suffix(".svg"))
+        else {
+            return Ok(None);
+        };
+        let Some(&(_, bytes)) = ICONS.iter().find(|(n, _)| *n == name) else {
+            return Ok(None);
+        };
+        let Some(part) = part else {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        };
+        // Only on a sprite atlas miss. Animated artwork has a shared view-box transform
+        // and flat, named groups. Reuse the original paths without duplicating assets.
+        let svg = std::str::from_utf8(bytes)?;
+        let Some((header, groups)) = svg.split_once("<g id=\"") else {
+            return Ok(None);
+        };
+        for group in groups.split("<g id=\"") {
+            if let Some(body) = group
+                .strip_prefix(part)
+                .and_then(|s| s.strip_prefix("\">"))
+                .and_then(|s| s.split_once("</g>"))
+            {
+                return Ok(Some(Cow::Owned(
+                    format!("{header}{}</g></svg>", body.0).into_bytes(),
+                )));
+            }
+        }
+        Ok(None)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {

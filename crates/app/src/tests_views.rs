@@ -127,6 +127,13 @@ fn icon_sizes_by_keys_and_ctrl_wheel(cx: &mut TestAppContext) {
 fn view_options_flyout(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_many(r"C:\many", 50);
+    // Exercise per-folder sizing and start with the tree disabled so the click enables it.
+    cx.update(|cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| {
+            st.details_tree = false;
+            st.icon_grid_size = None;
+        }, cx));
+    });
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\many");
     wait_until(cx, &view, "load", loaded(r"C:\many"));
     let click = |cx: &mut VisualTestContext, id: &'static str| {
@@ -153,7 +160,7 @@ fn view_options_flyout(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| v.slide_icon_size_for_test(0.5, cx));
     let half = IconSize::from_fraction(0.5);
     assert_eq!(icons_of(&view, cx), (ViewMode::Icons, half));
-    assert_eq!(half, IconSize::from_px(120.));
+    assert_eq!(half, IconSize::from_px(152.));
     let remembered = cx.update(|_, cx| {
         FolderViewStore::global(cx)
             .read(cx)

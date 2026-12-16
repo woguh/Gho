@@ -343,6 +343,9 @@ fn settings_field_edit_menu_from_the_keyboard(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
+    // The hex editor is mounted only while the accent section is expanded.
+    ws.update(cx, |ws, cx| ws.expand_settings_card_for_test("accent", cx));
+    cx.run_until_parked();
     let input = ws
         .update(cx, |ws, _| ws.accent_input_for_test())
         .expect("hex field");

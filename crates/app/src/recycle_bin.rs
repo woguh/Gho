@@ -1356,11 +1356,15 @@ fn command(
         .when(enabled, |d| {
             d.cursor_pointer().hover(|s| s.bg(theme::wash_strong()))
         })
-        .child(
-            svg()
-                .path(icon.path())
-                .size(theme::icon())
-                .text_color(color),
+        .when_else(
+            enabled && matches!(icon, Icon::Trash | Icon::ViewList | Icon::ViewGrid),
+            |d| crate::icon_motion::attach(d, icon, theme::icon(), color, None),
+            |d| d.child(
+                svg()
+                    .path(icon.path())
+                    .size(theme::icon())
+                    .text_color(color),
+            ),
         )
         .child(label.to_string())
 }

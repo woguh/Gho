@@ -93,12 +93,9 @@ impl Explorer {
                 d.h(theme::h_ctl_sm())
                     .px(theme::s_6())
                     .rounded(theme::r_8())
-                    .child(
-                        svg()
-                            .path(view_icon(self.view_mode).path())
-                            .size(theme::icon())
-                            .text_color(theme::text_subtle()),
-                    )
+                    .map(|d| crate::icon_motion::attach(
+                        d, view_icon(self.view_mode), theme::icon(), theme::text_subtle(), None,
+                    ))
             })
             .when(open, |d| d.bg(theme::wash_strong()))
             .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
@@ -388,16 +385,9 @@ fn layout_tile(
                 .hover(|s| s.bg(theme::wash()))
         })
         .on_click(on_click)
-        .child(
-            svg()
-                .path(view_icon(mode).path())
-                .size(theme::icon())
-                .text_color(if active {
-                    theme::text()
-                } else {
-                    theme::text_subtle()
-                }),
-        )
+        .map(|d| crate::icon_motion::attach(
+            d, view_icon(mode), theme::icon(), if active { theme::text() } else { theme::text_subtle() }, None,
+        ))
         .child(div().max_w_full().truncate().child(label))
 }
 
@@ -466,12 +456,16 @@ fn toggle_row(
     toggle: impl Fn(&mut Settings) + 'static,
 ) -> AnyElement {
     div()
+        .id(id)
         .flex()
         .items_center()
         .gap(theme::s_8())
         .min_h(theme::h_ctl())
         .px(theme::s_8())
         .py(theme::s_4())
+        .when(id == "vo-show-hidden", |d| crate::icon_motion::attach(
+            d, if on { Icon::Eye } else { Icon::EyeOff }, theme::icon(), theme::text_muted(), None,
+        ))
         .child(
             div()
                 .flex_1()

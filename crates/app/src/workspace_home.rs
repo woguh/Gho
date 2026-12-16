@@ -2,7 +2,7 @@
 //! The page itself is in `home.rs`; this handles open/close, the top bar, and yielding on navigation.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Subscription, Window, div, prelude::*, svg,
+    AnyElement, App, ClickEvent, Context, Entity, Subscription, Window, div, prelude::*,
 };
 use rust_i18n::t;
 use std::sync::Arc;
@@ -372,10 +372,9 @@ impl Workspace {
                     })
             })
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::button(theme::r_8())))
-            .child(
-                svg().path(Icon::KfHome.path()).size(theme::icon()).flex_none()
-                    .text_color(if open { theme::text() } else { theme::text_muted() }),
-            )
+            .map(|d| crate::icon_motion::attach(
+                d, Icon::KfHome, theme::icon(), if open { theme::text() } else { theme::text_muted() }, None,
+            ))
             .child(t!("home.title").into_owned())
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if open {

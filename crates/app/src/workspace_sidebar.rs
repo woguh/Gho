@@ -1243,15 +1243,7 @@ impl Workspace {
                     })
             })
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8())))
-            .child(crate::assets::tinted(
-                icon,
-                size,
-                if here {
-                    theme::signal()
-                } else {
-                    theme::text_muted()
-                },
-            ))
+            .map(|d| crate::icon_motion::place(d, icon, size, if here { theme::signal() } else { theme::text_muted() }))
             .child(div().max_w_full().px(theme::s_2()).truncate().child(label.clone()))
             .with_file_drop(path.to_path_buf(), cx)
             // Drag to reorder (live, see `tile_drag_shell`) or onto the list below.
@@ -1494,13 +1486,10 @@ impl Workspace {
                 .when(!here && (depth != 0 || !crate::liquid_glass::enabled()), |d| d.hover(|s| s.bg(theme::wash())))
                 .when(depth == 0, |d| d.when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8()))))
                 .child(Self::tree_chevron(path, depth, expanded, leaf, cue, cx))
-                .child(match icon {
-                    Some(icon) => crate::assets::tinted(
-                        icon,
-                        icon_size,
-                        if here { theme::signal() } else { theme::text_muted() },
-                    ),
-                    None => kind_icon(FileKind::Folder, icon_size),
+                .map(|d| match icon {
+                    Some(icon) => crate::icon_motion::place(d, icon, icon_size,
+                        if here { theme::signal() } else { theme::text_muted() }),
+                    None => d.child(kind_icon(FileKind::Folder, icon_size)),
                 })
                 .child(match renaming {
                     Some(input) => crate::place_names::rename_box(input),
@@ -2348,12 +2337,9 @@ impl Workspace {
             .cursor_pointer()
             .relative()
             .children(crate::liquid_glass::soft_hover(theme::r_4()))
-            .child(
-                svg()
-                    .path(Icon::Pin.path())
-                    .size(theme::icon_sm())
-                    .text_color(theme::text_muted()),
-            )
+            .map(|d| crate::icon_motion::attach(
+                d, Icon::Pin, theme::icon_sm(), theme::text_muted(), None,
+            ))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.toggle_pin(ix, cx);

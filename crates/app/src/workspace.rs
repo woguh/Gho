@@ -3497,12 +3497,9 @@ impl Workspace {
                     .relative()
                     .children(crate::liquid_glass::soft_hover(theme::r_8()))
                     .active(|s| s.bg(theme::signal_wash()))
-                    .child(
-                        gpui::svg()
-                            .path(crate::assets::Icon::Plus.path())
-                            .size(theme::icon())
-                            .text_color(theme::text_muted()),
-                    )
+                    .map(|d| crate::icon_motion::attach(
+                        d, crate::assets::Icon::Plus, theme::icon(), theme::text_muted(), None,
+                    ))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.open_home_tab(window, cx);
                     })),

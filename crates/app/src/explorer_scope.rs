@@ -1426,11 +1426,15 @@ fn icon_button(
         .when(!busy, |d| {
             d.cursor_pointer().hover(|s| s.bg(theme::wash_strong()))
         })
-        .child(
-            svg()
-                .path(icon.path())
-                .size(theme::icon_sm())
-                .text_color(color),
+        .when_else(
+            !busy && icon == Icon::Refresh,
+            |d| crate::icon_motion::attach(d, icon, theme::icon_sm(), color, None),
+            |d| d.child(
+                svg()
+                    .path(icon.path())
+                    .size(theme::icon_sm())
+                    .text_color(color),
+            ),
         )
         .tooltip(crate::workspace::tooltip(tip))
 }

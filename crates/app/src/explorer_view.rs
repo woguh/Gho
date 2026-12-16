@@ -142,19 +142,9 @@ impl Explorer {
                 d.hover(|s| s.border_color(theme::line_strong()))
                     .children(crate::liquid_glass::search_hover(radius))
             })
-            .child(
-                svg()
-                    .path(Icon::Search.path())
-                    .size(theme::scaled_px(16.))
-                    .flex_none()
-                    .text_color(if focused {
-                        theme::signal()
-                    } else if active {
-                        theme::text_muted()
-                    } else {
-                        theme::text_subtle()
-                    }),
-            )
+            .map(|d| crate::icon_motion::attach(
+                d, Icon::Search, theme::scaled_px(16.), if focused { theme::signal() } else if active { theme::text_muted() } else { theme::text_subtle() }, None,
+            ))
             // Clip overflowing text so it doesn't draw under the scope chip.
             .when(!collapsed, |d| {
                 d.child(
@@ -590,12 +580,9 @@ impl Explorer {
                     .rounded(theme::r_8())
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::wash()))
-                    .child(
-                        svg()
-                            .path(Icon::More.path())
-                            .size(theme::icon())
-                            .text_color(theme::text_muted()),
-                    )
+                    .map(|d| crate::icon_motion::attach(
+                        d, Icon::More, theme::icon(), theme::text_muted(), None,
+                    ))
                     .tooltip_below(t!("sel.more").to_string())
                     // Opens on press, like the other menus.
                     .on_mouse_down(
@@ -2686,15 +2673,19 @@ pub(crate) fn ghost_button(
                 })
                 .on_click(on_click)
         })
-        .child(
-            svg()
-                .path(icon.path())
-                .size(theme::icon())
-                .text_color(if enabled {
-                    theme::text_muted()
-                } else {
-                    theme::text_disabled()
-                }),
+        .when_else(
+            enabled && matches!(icon, Icon::Refresh | Icon::ArrowLeft | Icon::ArrowRight | Icon::ArrowUp | Icon::Pin),
+            |d| crate::icon_motion::attach(d, icon, theme::icon(), theme::text_muted(), None),
+            |d| d.child(
+                svg()
+                    .path(icon.path())
+                    .size(theme::icon())
+                    .text_color(if enabled {
+                        theme::text_muted()
+                    } else {
+                        theme::text_disabled()
+                    }),
+            ),
         )
         .tooltip_below(tip)
 }
@@ -2735,18 +2726,22 @@ fn action_button(
                 s.text_color(theme::text())
             }
         })
-        .child(
-            svg()
-                .path(icon.path())
-                .size(theme::icon())
-                .text_color(theme::text_muted())
-                .group_hover(id, move |s| {
-                    s.text_color(if danger {
-                        theme::danger()
-                    } else {
-                        theme::text()
-                    })
-                }),
+        .when_else(
+            crate::motion::enabled(),
+            |d| crate::icon_motion::attach(d, icon, theme::icon(), theme::text_muted(), Some(if danger { theme::danger() } else { theme::text() })),
+            |d| d.child(
+                svg()
+                    .path(icon.path())
+                    .size(theme::icon())
+                    .text_color(theme::text_muted())
+                    .group_hover(id, move |s| {
+                        s.text_color(if danger {
+                            theme::danger()
+                        } else {
+                            theme::text()
+                        })
+                    }),
+            ),
         )
         // At half width keep only the icon and move the label to the tooltip.
         .when(compact, |d| d.px(theme::s_6()).tooltip_below(label.clone()))
@@ -2845,16 +2840,9 @@ fn preview_button(on: bool, cx: &mut Context<Explorer>) -> impl IntoElement + us
         .cursor_pointer()
         .when(on, |d| d.bg(theme::wash_strong()))
         .when(!on, |d| d.hover(|s| s.bg(theme::wash())))
-        .child(
-            svg()
-                .path(Icon::Preview.path())
-                .size(theme::icon())
-                .text_color(if on {
-                    theme::text()
-                } else {
-                    theme::text_subtle()
-                }),
-        )
+        .map(|d| crate::icon_motion::attach(
+            d, Icon::Preview, theme::icon(), if on { theme::text() } else { theme::text_subtle() }, None,
+        ))
         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
             SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.preview_pane = !on, cx));
         }))
@@ -2888,16 +2876,9 @@ fn split_button(
         .when(split, |d| d.bg(theme::wash_strong()))
         .when(!split, |d| d.hover(|s| s.bg(theme::wash())))
         .on_click(on_click)
-        .child(
-            svg()
-                .path(Icon::Split.path())
-                .size(theme::icon())
-                .text_color(if split {
-                    theme::text()
-                } else {
-                    theme::text_subtle()
-                }),
-        )
+        .map(|d| crate::icon_motion::attach(
+            d, Icon::Split, theme::icon(), if split { theme::text() } else { theme::text_subtle() }, None,
+        ))
         .tooltip_below(if split {
             t!("ctx.split_off")
         } else {
@@ -2931,13 +2912,7 @@ fn peer_button(
         .text_size(theme::fs_12())
         .text_color(theme::text())
         .hover(|s| s.bg(theme::signal_wash()))
-        .child(
-            svg()
-                .path(icon.path())
-                .size(theme::icon())
-                .flex_none()
-                .text_color(theme::signal()),
-        )
+        .map(|d| crate::icon_motion::attach(d, icon, theme::icon(), theme::signal(), None))
         .when(show_label, |d| {
             d.child(div().min_w_0().truncate().child(label.to_string()))
         })
@@ -2971,16 +2946,9 @@ fn segment(
         })
         .when(!active, |d| d.hover(|s| s.bg(theme::wash())))
         .on_click(on_click)
-        .child(
-            svg()
-                .path(icon.path())
-                .size(theme::icon())
-                .text_color(if active {
-                    theme::text()
-                } else {
-                    theme::text_subtle()
-                }),
-        )
+        .map(|d| crate::icon_motion::attach(
+            d, icon, theme::icon(), if active { theme::text() } else { theme::text_subtle() }, None,
+        ))
         .a11y_lazy(gpui::Role::RadioButton, || tip.to_string())
         .aria_toggled(crate::a11y::toggled(active))
         .tooltip_below(tip.to_string())

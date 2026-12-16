@@ -78,3 +78,7 @@ No code was copied. They were only read to understand list virtualization and fi
 Arke's implementation is independent.
 
 Gho also adapts the squircle bevel and refraction math from [Liquid Rust](https://github.com/al1h3n/liquid-rust/blob/e5558cea5c52d5c73ab4a3e01056868ab4a0d1f4/src/shaders/glass.wgsl) under the MIT license. Its notice is included in the same license file.
+
+## Animated controls
+
+Gho adapts SVG artwork and motion from [AnimateIcons](https://github.com/Avijit07x/animateicons) in native Rust. The [license notices](crates/app/assets/AnimateIcons-LICENSE.txt) cover AnimateIcons, Lucide, Feather and Hugeicons.

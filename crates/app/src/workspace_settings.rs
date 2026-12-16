@@ -925,16 +925,10 @@ impl Workspace {
                 if crate::liquid_glass::enabled() { s } else { s.bg(theme::wash()) }
             })
             .children(crate::liquid_glass::shortcut_hover(theme::r_8()))
-            .child(
-                svg()
-                    .path(Icon::Settings.path())
-                    .size(theme::icon())
-                    .text_color(if open {
-                        theme::text()
-                    } else {
-                        theme::text_subtle()
-                    }),
-            )
+            .map(|d| crate::icon_motion::attach(
+                d, Icon::Settings, theme::icon(),
+                if open { theme::text() } else { theme::text_subtle() }, None,
+            ))
             .child(t!("settings.title").into_owned())
             // Update badge when a new version is available.
             .children(super::update_page::sidebar_badge(cx))
@@ -1029,17 +1023,9 @@ impl Workspace {
                             .children(crate::liquid_glass::button(theme::r_8()))
                     })
                     .when(compact, |d| d.tooltip(super::tooltip(title.to_string())))
-                    .child(
-                        svg()
-                            .path(icon.path())
-                            .flex_none()
-                            .size(theme::icon())
-                            .text_color(if on {
-                                theme::text()
-                            } else {
-                                theme::text_subtle()
-                            }),
-                    )
+                    .map(|d| crate::icon_motion::attach(
+                        d, *icon, theme::icon(), if on { theme::text() } else { theme::text_subtle() }, None,
+                    ))
                     .when(!compact, |d| {
                         d.child(
                             div()
@@ -3806,17 +3792,12 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
                                 .flex()
                                 .items_center()
                                 .gap(theme::s_8())
+                                .id("font-query-icon")
                                 .px(theme::s_8())
                                 .h(theme::h_ctl())
                                 .border_b_1()
                                 .border_color(theme::line())
-                                .child(
-                                    svg()
-                                        .path(Icon::Search.path())
-                                        .size(theme::icon_sm())
-                                        .flex_none()
-                                        .text_color(theme::text_muted()),
-                                )
+                                .map(|d| crate::icon_motion::attach(d, Icon::Search, theme::icon_sm(), theme::text_muted(), None))
                                 .child(div().flex_1().min_w_0().child(page.font_search.clone())),
                         )
                         .when(count != 0, |d| {

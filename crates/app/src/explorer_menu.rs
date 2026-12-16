@@ -3131,16 +3131,13 @@ impl Explorer {
                             ))
                     })
                     .when(!enabled, |d| d.text_color(theme::text_disabled()))
-                    .children(item.glyph.map(|glyph| {
-                        svg()
-                            .path(glyph.path())
-                            .size(theme::icon())
-                            .text_color(if enabled {
-                                theme::text()
-                            } else {
-                                theme::text_disabled()
-                            })
-                    }))
+                    .when_some(item.glyph, |d, glyph| {
+                        if enabled {
+                            crate::icon_motion::attach(d, glyph, theme::icon(), theme::text(), None)
+                        } else {
+                            d.child(svg().path(glyph.path()).size(theme::icon()).text_color(theme::text_disabled()))
+                        }
+                    })
                     .child(item.label.clone())
             }))
             .into_any_element()
@@ -3177,11 +3174,9 @@ impl Explorer {
             } else {
                 t!("menu.pin_command")
             }))
-            .child(svg().path(Icon::Pin.path()).size(theme::icon_sm()).text_color(if on {
-                theme::signal()
-            } else {
-                theme::text_muted()
-            }))
+            .map(|d| crate::icon_motion::attach(
+                d, Icon::Pin, theme::icon_sm(), if on { theme::signal() } else { theme::text_muted() }, None,
+            ))
             // Handled here so the row doesn't run its command or close the menu.
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -3236,7 +3231,8 @@ impl Explorer {
         let key = level * LEVEL_STRIDE + ix;
         let geometry = Rc::clone(&menu.geometry);
         let popups = menu.group.clone();
-        let mark = marks.then(|| row_mark(icon, glyph, checked));
+        let animated = glyph.filter(|_| marks && enabled && !checked && icon.is_none());
+        let mark = (marks && animated.is_none()).then(|| row_mark(icon, glyph, checked));
         // Chevrons point left when this level's submenu opens to the left, and in a level that
         // itself opened to the left.
         let chevron_left = menu
@@ -3296,11 +3292,17 @@ impl Explorer {
                         },
                     ))
             })
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.hover_row(level, ix, submenu && enabled, cx);
+            .map(|d| {
+                let hover = cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hover_row(level, ix, submenu && enabled, cx);
+                    }
+                });
+                match animated {
+                    Some(glyph) => crate::icon_motion::menu(d, glyph, theme::text_muted(), hover),
+                    None => d.on_hover(hover),
                 }
-            }))
+            })
             .children(mark)
             .child(
                 div()

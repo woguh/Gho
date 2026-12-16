@@ -667,12 +667,9 @@ fn row_button(
         .justify_center()
         .rounded(theme::r_4())
         .hover(|s| s.bg(theme::wash_strong()))
-        .child(
-            svg()
-                .path(icon.path())
-                .size(theme::icon())
-                .text_color(theme::text_subtle()),
-        )
+        .map(|d| crate::icon_motion::attach(
+            d, icon, theme::icon(), theme::text_subtle(), None,
+        ))
         .tooltip(crate::workspace::tooltip(tip))
 }
 

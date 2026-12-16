@@ -518,13 +518,9 @@ impl Explorer {
                 .text_size(theme::fs_12())
                 .cursor_pointer()
                 .tooltip_below(query.clone())
-                .child(
-                    svg()
-                        .path(Icon::Search.path())
-                        .size(theme::icon_sm())
-                        .flex_none()
-                        .text_color(theme::on_signal()),
-                )
+                .map(|d| crate::icon_motion::attach(
+                    d, Icon::Filter, theme::icon_sm(), theme::on_signal(), None,
+                ))
                 .child(div().min_w_0().truncate().child(query))
                 .child(
                     div()

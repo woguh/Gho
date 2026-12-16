@@ -20,6 +20,8 @@ pub(crate) const THIRD_PARTY_LICENSES: &str = concat!(
     include_str!("../assets/fonts/Inter-OFL.txt"),
     "\n\n## Liquid Glass UI and Glisse\n\n",
     include_str!("../assets/Liquid-Glass-MIT.txt"),
+    "\n\n",
+    include_str!("../assets/AnimateIcons-LICENSE.txt"),
 );
 
 /// Release channel, ordered from most stable to newest.

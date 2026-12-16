@@ -58,6 +58,7 @@ mod instance;
 mod liquid_glass;
 mod media;
 mod menu_pin_looks;
+mod icon_motion;
 mod motion;
 mod net_dialog;
 mod op_center;

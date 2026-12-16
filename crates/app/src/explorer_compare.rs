@@ -164,11 +164,9 @@ fn toggle(
         .when(on, |d| d.bg(theme::wash_strong()))
         .when(!on, |d| d.hover(|s| s.bg(theme::wash())))
         .on_click(on_click)
-        .child(svg().path(icon.path()).size(theme::icon()).text_color(if on {
-            theme::text()
-        } else {
-            theme::text_subtle()
-        }))
+        .map(|d| crate::icon_motion::attach(
+            d, icon, theme::icon(), if on { theme::text() } else { theme::text_subtle() }, None,
+        ))
         .tooltip_below(tip)
 }
 
