@@ -63,6 +63,7 @@ mod motion;
 mod net_dialog;
 mod op_center;
 mod op_queue;
+mod transfer;
 mod palette;
 mod place_names;
 mod popup;

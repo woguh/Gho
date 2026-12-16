@@ -415,6 +415,9 @@ impl JobEnv {
         } else {
             None
         };
+        if matches!(op, FileOp::Copy { .. } | FileOp::Move { .. }) {
+            progress.transfer.start();
+        }
         let (mut result, undo) = self.shell.file_op_tracked(op, self.owner, progress);
         if self.verify
             && !remote
@@ -476,6 +479,7 @@ fn move_virtual_drop(
 ) -> Result<OpOutcome, ShellError> {
     use std::sync::atomic::Ordering;
     let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        progress.transfer.start();
         drop.extract(stage, progress)
     }))
     .map_err(|_panic| job_crashed())?;
@@ -655,6 +659,7 @@ fn verify_copies(
         };
         let found = arke_core::verify::compare(&source, &copy, &progress.cancel, &mut |n| {
             progress.work_done.fetch_add(n, Ordering::Relaxed);
+            progress.checkpoint();
         });
         for mismatch in found {
             let name = mismatch.path.display().to_string();
@@ -1760,6 +1765,9 @@ impl Explorer {
         } else {
             (None, Arc::new(crate::shell::OpProgress::default()))
         };
+        if listed {
+            let _ = progress.transfer.events.set(self.events_tx.clone());
+        }
         self.op_progress = Some((Arc::clone(&progress), verb));
         (job, progress)
     }

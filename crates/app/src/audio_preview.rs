@@ -258,7 +258,7 @@ impl AudioPreview {
         let _ = self.state.wake.send(Command::Toggle);
     }
 
-    pub(crate) fn render(&self, width: Pixels) -> AnyElement {
+    pub(crate) fn render(&self, width: Pixels, cover: Option<Arc<gpui::RenderImage>>) -> AnyElement {
         let status = self.state.status.lock().clone();
         let compact = width < theme::scaled_px(510.);
         let narrow = width < theme::scaled_px(370.);
@@ -382,8 +382,11 @@ impl AudioPreview {
                             .gap(theme::s_8())
                             .text_size(theme::fs_12())
                             .text_color(theme::text_muted())
+                            .when_some(cover, |d, image| d.child(gpui::img(image)
+                                .size(theme::scaled_px(if narrow { 32. } else { 52. }))
+                                .flex_none().rounded(theme::r_8()).object_fit(gpui::ObjectFit::Cover)))
                             .child(
-                                div().min_w_0().truncate().child(
+                                div().flex_1().min_w_0().truncate().child(
                                     status.message.map(gpui::SharedString::from).unwrap_or_else(
                                         || {
                                             if status.waveform.is_none() {

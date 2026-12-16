@@ -534,7 +534,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// An SVG rendered to `IMAGE_SIDE` on its long side by GPUI's renderer (resvg). It is parsed once
 /// and rendered twice: a small render shows whether it is portrait or landscape, since the
 /// renderer fits a width. Fonts come from the system; the file is never run or fetched from.
-fn load_svg(fs: &dyn Fs, renderer: &gpui::SvgRenderer, path: &Path, size: u64) -> PreviewData {
+fn load_svg(fs: &dyn Fs, renderer: &gpui::SvgRenderer, path: &Path, size: u64, side: u32) -> PreviewData {
     use gpui::{DevicePixels, SvgSize};
     if size == 0 || size > SVG_MAX_SOURCE {
         return PreviewData::Nothing;
@@ -563,13 +563,13 @@ fn load_svg(fs: &dyn Fs, renderer: &gpui::SvgRenderer, path: &Path, size: u64) -
         // Landscape or square: the width is the long side, and the height follows.
         renderer.render_parsed(
             &parsed,
-            SvgSize::Size(gpui::size(device(IMAGE_SIDE), device(IMAGE_SIDE))),
+            SvgSize::Size(gpui::size(device(side), device(side))),
         )
     } else {
-        let width = (IMAGE_SIDE as f32 * aspect).round().max(1.) as u32;
+        let width = (side as f32 * aspect).round().max(1.) as u32;
         renderer.render_parsed(
             &parsed,
-            SvgSize::ExactSize(gpui::size(device(width), device(IMAGE_SIDE))),
+            SvgSize::ExactSize(gpui::size(device(width), device(side))),
         )
     };
     let Ok(image) = picture else {
@@ -581,6 +581,16 @@ fn load_svg(fs: &dyn Fs, renderer: &gpui::SvgRenderer, path: &Path, size: u64) -
         height: u32::try_from(rendered_size.height.0).unwrap_or(1),
         image,
         info: None,
+    }
+}
+
+pub(crate) fn svg_thumbnail(
+    fs: &dyn Fs, renderer: &gpui::SvgRenderer, path: &Path, size: u64, side: u32,
+) -> Option<Arc<gpui::RenderImage>> {
+    if size > arke_core::filetype::MAX_SVG_THUMBNAIL_SOURCE { return None; }
+    match load_svg(fs, renderer, path, size, side) {
+        PreviewData::Image { image, .. } => Some(image),
+        _ => None,
     }
 }
 
@@ -687,7 +697,23 @@ fn load(
         return load_gzip(fs, shell, path, entry);
     }
     match kind {
-        FileKind::Image if entry.extension() == "svg" => load_svg(fs, svg, path, size),
+        FileKind::Image if entry.extension() == "svg" => load_svg(fs, svg, path, size, IMAGE_SIDE),
+        // A frame, as in the icons view (made by Windows in the thumbnail host). The frame's size
+        // is not the video's, so no dimensions are shown for it.
+        _ if arke_core::filetype::can_host_thumbnail(entry) => shell
+            .video_thumbnail(path, IMAGE_SIDE)
+            .ok()
+            .flatten()
+            .and_then(|frame| {
+                let (width, height) = (frame.width, frame.height);
+                crate::media::to_render_image(frame).map(|image| PreviewData::Image {
+                    image,
+                    width,
+                    height,
+                    info: None,
+                })
+            })
+            .unwrap_or(PreviewData::Nothing),
         FileKind::Image if size <= arke_core::filetype::MAX_THUMBNAIL_SOURCE => {
             let Ok(bytes) = fs.read(path, arke_core::filetype::MAX_THUMBNAIL_SOURCE) else {
                 return PreviewData::Nothing;
@@ -706,22 +732,6 @@ fn load(
             }
         }
         FileKind::Pdf => load_pdf(shell, path, 0, pdf_target),
-        // A frame, as in the icons view (made by Windows in the thumbnail host). The frame's size
-        // is not the video's, so no dimensions are shown for it.
-        FileKind::Video if arke_core::filetype::can_video_thumbnail(entry) => shell
-            .video_thumbnail(path, IMAGE_SIDE)
-            .ok()
-            .flatten()
-            .and_then(|frame| {
-                let (width, height) = (frame.width, frame.height);
-                crate::media::to_render_image(frame).map(|image| PreviewData::Image {
-                    image,
-                    width,
-                    height,
-                    info: None,
-                })
-            })
-            .unwrap_or(PreviewData::Nothing),
         FileKind::Text | FileKind::Code => {
             let Ok(bytes) = fs.read_head(path, TEXT_HEAD) else {
                 return PreviewData::Nothing;
@@ -2890,10 +2900,17 @@ impl Explorer {
         let size = look_card(viewport);
         let strip = self.photo_strip(size, cx);
         self.zoom.strip_height.set(if strip.is_some() { photo_strip_height() } else { px(0.) });
-        if strip.is_none() && self.quick_look {
+        let cover = if strip.is_none() && self.quick_look {
             let owner = cx.entity_id();
-            self.media.update(cx, |store, _| store.want_filmstrip(owner, Vec::new()));
-        }
+            let key = self.audio_look.as_ref().and_then(|_| {
+                crate::media::MediaKey::at(preview.path.clone(), &preview.entry, Some(128))
+            });
+            self.media.update(cx, |store, _| {
+                let image = key.as_ref().and_then(|k| store.get_or_nearby(k));
+                store.want_filmstrip(owner, key.into_iter().collect());
+                image
+            })
+        } else { None };
         let card = div()
             .id("quick-look")
             .a11y_lazy(gpui::Role::Dialog, || preview.entry.name.to_string())
@@ -2918,7 +2935,7 @@ impl Explorer {
                     .flex()
                     .flex_col()
                     .child(if let Some(audio) = &self.audio_look {
-                        audio.render(size.width)
+                        audio.render(size.width, cover)
                     } else if crate::video_preview::supports(&preview.path, &preview.entry) {
                         self.quick_look_video(preview, size.width, window, cx)
                     } else {

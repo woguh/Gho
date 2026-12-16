@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use arke_core::dirsize::{self, Category, Space, Usage};
 use arke_core::exif::PhotoInfo;
 use arke_core::filetype::{
-    FileKind, can_thumbnail, can_video_thumbnail, file_kind, wants_system_icon, wants_type_icon,
+    FileKind, can_thumbnail, can_host_thumbnail, file_kind, wants_system_icon, wants_type_icon,
 };
 use arke_core::format::{format_count, format_size, type_label};
 use arke_core::takeover::Target;
@@ -1510,7 +1510,7 @@ fn hero_of(services: &Services, row: &Row) -> (Option<Arc<RenderImage>>, bool, O
             }),
         );
     }
-    if can_video_thumbnail(entry)
+    if can_host_thumbnail(entry)
         && let Ok(Some(frame)) = services.shell.video_thumbnail(&row.path, HERO_DECODE)
     {
         let image = crate::media::to_render_image(frame);

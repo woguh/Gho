@@ -180,7 +180,13 @@ impl Explorer {
             .rev()
             .filter(|job| job.running())
             .find_map(crate::op_center::Job::speed_text);
-        let ring = busy.then(|| self.ring_frame(overall, cx));
+        let ring = busy.then(|| {
+            if running.iter().all(|row| row.progress.transfer.paused()) {
+                (0., overall.unwrap_or(SPINNER_SWEEP))
+            } else {
+                self.ring_frame(overall, cx)
+            }
+        });
         let button = button(ring, unseen, open, tip, speed, cx);
         if !open {
             return Some(button.into_any_element());
@@ -377,6 +383,25 @@ fn panel(
 fn job_row(row: Row, cx: &mut Context<Explorer>) -> AnyElement {
     let running = row.state == JobState::Running;
     let failed = matches!(row.state, JobState::Failed(_));
+    let pause = (running && row.progress.can_pause()).then(|| {
+        let progress = Arc::clone(&row.progress);
+        let label = progress.pause_label();
+        div()
+            .id(("op-center-pause-job", usize::try_from(row.id).unwrap_or(0)))
+            .a11y_button(label)
+            .flex_none()
+            .px(theme::s_6())
+            .rounded(theme::r_4())
+            .cursor_pointer()
+            .text_size(theme::fs_12())
+            .text_color(theme::text())
+            .hover(|s| s.bg(theme::wash_strong()))
+            .child(label)
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                progress.toggle_pause();
+                cx.notify();
+            }))
+    });
     let trailing = match &row.state {
         JobState::Running if !row.stopping => Some(cancel_button(&row, cx)),
         // Failed on some items: Retry those (what was done, if anything, stays undoable via
@@ -425,6 +450,7 @@ fn job_row(row: Row, cx: &mut Context<Explorer>) -> AnyElement {
                         }),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(row.title))
+                .children(pause)
                 .children(trailing),
         )
         .child(
@@ -484,9 +510,7 @@ fn cancel_button(row: &Row, cx: &mut Context<Explorer>) -> AnyElement {
         .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
         .child(t!("toast.cancel").into_owned())
         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-            progress.cancel.store(true, Ordering::Relaxed);
-            // A queued job leaves the line right away.
-            crate::op_queue::wake();
+            progress.request_cancel();
             cx.notify();
         }))
         .into_any_element()

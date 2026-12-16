@@ -2115,20 +2115,32 @@ impl Explorer {
             .find(|job| Arc::ptr_eq(&job.progress, progress))
             .map(|job| (job.detail(), job.fraction()));
         if let Some((detail, fraction)) = job.filter(|_| !cancelling) {
+            let mut actions: Vec<(std::borrow::Cow<'static, str>, Listener)> = Vec::new();
+            if progress.can_pause() {
+                let pause = Arc::clone(progress);
+                actions.push((
+                    progress.pause_label().into(),
+                    Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        pause.toggle_pause();
+                        cx.notify();
+                    })),
+                ));
+            }
             let cancel = Arc::clone(progress);
+            actions.push((
+                t!("toast.cancel"),
+                Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cancel.request_cancel();
+                    cx.notify();
+                })),
+            ));
             return toast(
                 "toast-ops",
                 Icon::Copy,
                 t!("toast.op_detail", op = op, detail = detail).into_owned(),
                 Tone::Normal,
                 fraction.map_or(Progress::Indeterminate, Progress::Fraction),
-                vec![(
-                    t!("toast.cancel"),
-                    Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cancel.cancel.store(true, Ordering::Relaxed);
-                        cx.notify();
-                    })) as Listener,
-                )],
+                actions,
             );
         }
         let text = if cancelling {
@@ -2161,7 +2173,7 @@ impl Explorer {
                     (
                         t!("toast.cancel"),
                         Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cancel.cancel.store(true, Ordering::Relaxed);
+                            cancel.request_cancel();
                             cx.notify();
                         })) as Listener,
                     )
@@ -3448,6 +3460,7 @@ impl Explorer {
         }
         self.poll_pending_create(cx);
         self.poll_pending_rename(window, cx);
+        self.poll_copy_conflict(window, cx);
         self.schedule_notice_dismiss(cx);
         self.sync_preview(cx);
         self.sync_parent_column();

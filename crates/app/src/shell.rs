@@ -671,6 +671,7 @@ pub(crate) struct RecycledItem {
 /// Written by the background thread, read by the UI thread.
 #[derive(Default)]
 pub(crate) struct OpProgress {
+    pub(crate) transfer: crate::transfer::Control,
     /// Cancel requested; stops before the next item starts.
     pub(crate) cancel: std::sync::atomic::AtomicBool,
     /// Items completed.

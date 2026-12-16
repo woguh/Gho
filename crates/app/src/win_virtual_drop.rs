@@ -80,11 +80,90 @@ pub(crate) fn clipboard_has_virtual_files() -> bool {
 /// be a proxy to the program that copied them (Remote Desktop's clipboard).
 pub(crate) fn clipboard_virtual_files() -> Result<Option<VirtualDrop>, ShellError> {
     if !clipboard_has_virtual_files() {
-        return Ok(None);
+        return clipboard_screenshot();
     }
     // SAFETY: plain call; OLE is initialized on this thread by the caller.
     let data = unsafe { OleGetClipboard() }.map_err(ShellError::from)?;
     VirtualDrop::take(&data).map(Some)
+}
+
+fn png_format() -> u32 {
+    static PNG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PNG.get_or_init(|| u32::from(registered(w!("PNG"))))
+}
+
+pub(crate) fn has_screenshot() -> bool {
+    // SAFETY: format queries do not read or open the clipboard.
+    unsafe {
+        IsClipboardFormatAvailable(u32::from(windows::Win32::System::Ole::CF_DIB.0)).is_ok()
+            || IsClipboardFormatAvailable(png_format()).is_ok()
+    }
+}
+
+/// Invoked on the paste worker only after real files and attachments were ruled out.
+/// Keep the clipboard open only for the bounded copy, never while encoding.
+fn clipboard_screenshot() -> Result<Option<VirtualDrop>, ShellError> {
+    use windows::Win32::System::{DataExchange::GetClipboardData, Ole::CF_DIB};
+    if !has_screenshot() {
+        return Ok(None);
+    }
+    let (png, bytes) = {
+        let _open = crate::win_fileops::OpenedClipboard::open(None)?;
+        let mut found = None;
+        for format in [png_format(), u32::from(CF_DIB.0)] {
+            // SAFETY: GetClipboardData owns the HGLOBAL while opened. Copy only
+            // PNG or DIB storage, never a bitmap handle or arbitrary format.
+            unsafe {
+                if let Ok(handle) = GetClipboardData(format) {
+                    let mem = HGLOBAL(handle.0);
+                    if GlobalSize(mem) <= 128 * 1024 * 1024
+                        && let Some(bytes) = global_bytes(mem, None)
+                        && !bytes.is_empty()
+                    {
+                        found = Some((format == png_format(), bytes));
+                        break;
+                    }
+                }
+            }
+        }
+        found.ok_or_else(|| std::io::Error::other("Clipboard image is unavailable or too large"))?
+    };
+    let data = screenshot_png(&bytes, png).map_err(std::io::Error::other)?;
+    // SAFETY: local clock query with no arguments.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let name = format!("Screenshot {:04}-{:02}-{:02} {:02}{:02}{:02}-{:03}.png",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
+    // Reuse the attachment path so conflicts, cancellation, selection and Undo
+    // behave like regular pastes, including on a remote connection.
+    Ok(Some(VirtualDrop {
+        items: vec![Item {
+            index: 0, parts: vec![name], is_dir: false, size: Some(data.len() as u64),
+            created: None, accessed: None, written: None,
+        }],
+        format: 0,
+        source: Source::Fetched(vec![Some(Fetched::Bytes(data))]),
+    }))
+}
+
+fn screenshot_png(bytes: &[u8], png: bool) -> image::ImageResult<Vec<u8>> {
+    use image::{DynamicImage, ImageDecoder, ImageEncoder};
+    use std::io::Cursor;
+    fn bounded(decoder: impl ImageDecoder) -> image::ImageResult<DynamicImage> {
+        if decoder.total_bytes() > 128 * 1024 * 1024 {
+            return Err(std::io::Error::other("Clipboard image is too large").into());
+        }
+        DynamicImage::from_decoder(decoder)
+    }
+    let image = if png {
+        bounded(image::codecs::png::PngDecoder::new(Cursor::new(bytes))?)?
+    } else {
+        bounded(image::codecs::bmp::BmpDecoder::new_without_file_header(Cursor::new(bytes))?)?
+    };
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out).write_image(
+        image.as_bytes(), image.width(), image.height(), image.color().into(),
+    )?;
+    Ok(out)
 }
 
 /// Whether dropped paths stand for virtual files (see the module docs).
@@ -571,7 +650,7 @@ impl<'a> Writer<'a> {
 
     /// Writes one item; `false` once cancelled. A failure is noted and the next item tried.
     fn write(&mut self, item: &Item, contents: Option<windows::core::Result<Contents>>) -> bool {
-        if self.progress.cancel.load(Ordering::Relaxed) {
+        if self.progress.checkpoint() {
             self.out.cancelled = true;
             return false;
         }
@@ -696,7 +775,7 @@ impl<'a> Writer<'a> {
     }
 
     fn check_cancel(&self) -> Result<(), Stop> {
-        if self.progress.cancel.load(Ordering::Relaxed) {
+        if self.progress.checkpoint() {
             Err(Stop::Cancelled)
         } else {
             Ok(())

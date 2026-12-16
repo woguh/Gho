@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use arke_core::Entry;
 use arke_core::filetype::{
-    MAX_THUMBNAIL_SOURCE, can_pdf_thumbnail, can_thumbnail, can_video_thumbnail, wants_system_icon,
+    MAX_THUMBNAIL_SOURCE, can_host_thumbnail, can_pdf_thumbnail, can_svg_thumbnail, can_thumbnail, wants_system_icon,
     wants_type_icon,
 };
 use arke_core::loader::Loader;
@@ -63,7 +63,7 @@ pub(crate) enum MediaKind {
     Thumbnail,
     FolderPreview,
     SystemIcon,
-    /// A video's thumbnail: a frame, from Windows, made in a separate process (`thumb_host.rs`).
+    /// Windows shell artwork: video frames, album covers and codec-backed photos.
     Video,
     /// A PDF's first page, rendered by Windows in process (the same renderer as the preview).
     Pdf,
@@ -181,14 +181,14 @@ impl MediaKey {
         }
         let (kind, px) = if wants_system_icon(entry) {
             (MediaKind::SystemIcon, 0)
-        } else if can_video_thumbnail(entry) {
+        } else if can_host_thumbnail(entry) {
             (MediaKind::Video, thumbnail_px?)
         } else if can_pdf_thumbnail(entry) {
             (MediaKind::Pdf, thumbnail_px?)
         } else {
             (
                 MediaKind::Thumbnail,
-                thumbnail_px.filter(|_| can_thumbnail(entry))?,
+                thumbnail_px.filter(|_| can_thumbnail(entry) || can_svg_thumbnail(entry))?,
             )
         };
         Some(Self {
@@ -338,6 +338,7 @@ impl MediaStore {
     fn new(services: Services, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = flume::unbounded::<MediaEvent>();
         let thumbs = {
+            let svg = cx.svg_renderer();
             let fs = Arc::clone(&services.fs);
             let tx = tx.clone();
             // Leave headroom for navigation and file transfers. Big decodes
@@ -347,6 +348,12 @@ impl MediaStore {
             Loader::with_worker_state("thumbnail", workers, move |decoder: &ThumbnailDecoder, key: &MediaKey| {
                 #[cfg(test)]
                 THUMBNAIL_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if key.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+                    let art = crate::explorer::svg_thumbnail(&*fs, &svg, &key.path, key.size, key.px)
+                        .map(|image| PreparedImage { bytes: image_bytes(&image), image });
+                    let _ = tx.send(MediaEvent::Loaded(key.clone(), art));
+                    return;
+                }
                 let thumb = thumb_cache().load(&key.thumb_key(), || {
                     fs.read(&key.path, MAX_THUMBNAIL_SOURCE)
                         .ok()

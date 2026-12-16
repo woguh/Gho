@@ -41,7 +41,7 @@ struct Sink<'a>(&'a OpProgress);
 
 impl TransferSink for Sink<'_> {
     fn cancelled(&self) -> bool {
-        self.0.cancel.load(Ordering::Relaxed)
+        self.0.checkpoint()
     }
     fn add_bytes(&self, n: u64) {
         self.0.bytes.fetch_add(n, Ordering::Relaxed);

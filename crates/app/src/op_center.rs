@@ -51,6 +51,7 @@ pub(crate) struct Job {
     pub(crate) retry: Option<crate::shell::FileOp>,
     /// Was waiting in the queue at the last poll; the clock restarts when it starts for real.
     was_queued: bool,
+    paused_at: Option<Instant>,
     /// Recent (time, items done, bytes done) samples for speed
     samples: VecDeque<(Instant, u64, u64)>,
 }
@@ -104,6 +105,7 @@ impl Job {
     /// Speed: "MB/s" when bytes are known (copy, move), like Explorer, else items per second.
     pub(crate) fn speed_text(&self) -> Option<String> {
         if !self.running()
+            || self.progress.transfer.paused()
             || self.progress.cancel.load(Ordering::Relaxed)
             || self.progress.queued.load(Ordering::Relaxed)
             || self.progress.verifying.load(Ordering::Relaxed)
@@ -167,6 +169,10 @@ impl Job {
                 t!("ops.state_queued")
             }
             .into_owned(),
+            JobState::Running if self.progress.transfer.paused() => self.fraction().map_or_else(
+                || "Paused".to_owned(),
+                |f| format!("Paused · {}%", (f * 100.) as u32),
+            ),
             JobState::Running if self.progress.verifying.load(Ordering::Relaxed) => {
                 self.fraction().map_or_else(
                     || t!("ops.state_verifying").into_owned(),
@@ -263,6 +269,7 @@ pub(crate) fn duration_text(d: Duration) -> String {
 pub(crate) struct OpCenter {
     /// Newest last
     jobs: Vec<Job>,
+    taskbar: crate::transfer::Taskbar,
     next_id: u64,
     /// The periodic progress task is running
     ticking: bool,
@@ -294,6 +301,7 @@ impl OpCenter {
             redo: None,
             retry: None,
             was_queued: false,
+            paused_at: None,
             samples: VecDeque::new(),
         });
         let start_ticking = !std::mem::replace(&mut center.ticking, true);
@@ -304,7 +312,11 @@ impl OpCenter {
                 loop {
                     cx.background_executor().timer(TICK).await;
                     let more =
-                        cx.update(|cx| cx.update_global::<Self, _>(|center, _| center.tick()));
+                        cx.update(|cx| cx.update_global::<Self, _>(|center, cx| {
+                            let more = center.tick();
+                            center.taskbar.sync(&center.jobs, cx);
+                            more
+                        }));
                     if !more {
                         break;
                     }
@@ -434,6 +446,14 @@ impl OpCenter {
                 job.samples.clear();
                 continue;
             }
+            if job.progress.transfer.paused() {
+                job.paused_at.get_or_insert(now);
+                job.samples.clear();
+                continue;
+            }
+            if let Some(since) = job.paused_at.take() {
+                job.started += now.duration_since(since);
+            }
             job.samples
                 .push_back((now, job.done_items(), job.bytes_so_far()));
             while job
@@ -509,6 +529,7 @@ mod tests {
             redo: None,
             retry: None,
             was_queued: false,
+            paused_at: None,
             samples: VecDeque::new(),
         };
         assert_eq!(job.detail(), t!("ops.state_preparing"));
@@ -579,6 +600,7 @@ mod tests {
             redo: None,
             retry: None,
             was_queued: false,
+            paused_at: None,
             samples: VecDeque::new(),
         };
         let mut center = OpCenter::default();
@@ -610,6 +632,7 @@ mod tests {
             redo: None,
             retry: None,
             was_queued: false,
+            paused_at: None,
             samples: VecDeque::new(),
         });
         assert!(center.jobs[0].queued());
@@ -645,6 +668,7 @@ mod tests {
                 redo: None,
                 retry: None,
                 was_queued: false,
+            paused_at: None,
                 samples: VecDeque::new(),
             });
         }

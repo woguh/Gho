@@ -138,7 +138,7 @@ pub(crate) fn copy(sources: &[PathBuf], dest: &Path, progress: &OpProgress) -> C
 fn copy_with(sources: &[PathBuf], dest: &Path, progress: &OpProgress, ssd_only: bool) -> Copied {
     let mut out = Copied::default();
     let everything = || sources.iter().cloned().enumerate().collect::<Vec<_>>();
-    if progress.cancel.load(Ordering::Relaxed) {
+    if progress.checkpoint() {
         out.cancelled = true;
         return out;
     }
@@ -158,7 +158,7 @@ fn copy_with(sources: &[PathBuf], dest: &Path, progress: &OpProgress, ssd_only: 
     let mut plan = Plan::default();
     let mut probes = Vec::new().into_iter();
     for (index, source) in sources.iter().enumerate() {
-        if progress.cancel.load(Ordering::Relaxed) {
+        if progress.checkpoint() {
             out.cancelled = true;
             return out;
         }
@@ -1019,7 +1019,7 @@ impl State<'_> {
     }
 
     fn stopped(&self) -> bool {
-        self.cancelled() || self.full.load(Ordering::Relaxed)
+        self.full.load(Ordering::Relaxed) || self.progress.checkpoint()
     }
 
     /// A file or folder is done, worth `work`.
@@ -1193,7 +1193,7 @@ unsafe extern "system" fn on_chunk(
 ) -> COPYFILE2_MESSAGE_ACTION {
     // SAFETY: as the function's contract says.
     let (message, chunks) = unsafe { (&*message, &*context.cast::<Chunks<'_>>()) };
-    if chunks.progress.cancel.load(Ordering::Relaxed) {
+    if chunks.progress.checkpoint() {
         return COPYFILE2_PROGRESS_CANCEL;
     }
     if message.Type == COPYFILE2_CALLBACK_CHUNK_FINISHED {

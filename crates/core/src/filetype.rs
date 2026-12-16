@@ -59,7 +59,8 @@ pub fn file_kind(entry: &Entry) -> FileKind {
 pub fn kind_for_extension(ext: &str) -> FileKind {
     match ext {
         "png" | "jpg" | "jpeg" | "jfif" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "ico"
-        | "svg" | "heic" | "heif" | "avif" | "raw" | "cr2" | "nef" | "arw" | "dng" | "psd" => {
+        | "svg" | "heic" | "heif" | "avif" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng"
+        | "raf" | "orf" | "rw2" | "psd" | "psb" => {
             FileKind::Image
         }
         "mp4" | "mkv" | "mov" | "avi" | "wmv" | "webm" | "flv" | "m4v" | "mpg" | "mpeg" => {
@@ -124,6 +125,31 @@ pub fn can_video_thumbnail(entry: &Entry) -> bool {
         && !entry.is_cloud_placeholder()
         && entry.size > 0
         && kind_for_extension(entry.extension()) == FileKind::Video
+}
+
+/// Images and music whose artwork is provided by the isolated Windows thumbnail
+/// host. Never ask it for online-only files: Windows would fetch the content.
+pub fn can_host_thumbnail(entry: &Entry) -> bool {
+    entry.kind == EntryKind::File
+        && entry.size > 0
+        && !entry.is_cloud_placeholder()
+        && (matches!(kind_for_extension(entry.extension()), FileKind::Audio | FileKind::Video)
+            || matches!(
+                entry.extension(),
+                "heic" | "heif" | "avif" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng"
+                    | "raf" | "orf" | "rw2" | "psd" | "psb"
+            ))
+}
+
+/// A tighter limit for automatic grid renders than for an explicit SVG preview.
+pub const MAX_SVG_THUMBNAIL_SOURCE: u64 = 1024 * 1024;
+
+/// Only small, local SVG documents qualify for an automatic vector render.
+pub fn can_svg_thumbnail(entry: &Entry) -> bool {
+    entry.kind == EntryKind::File
+        && entry.extension() == "svg"
+        && !entry.is_cloud_placeholder()
+        && (1..=MAX_SVG_THUMBNAIL_SOURCE).contains(&entry.size)
 }
 
 /// Largest PDF whose first page is rendered as a thumbnail. Windows' renderer reads the page tree
@@ -240,6 +266,21 @@ mod tests {
         assert!(!wants_system_icon(&file("a.png", 1)));
         let dir = Entry::new("x.exe", EntryKind::Dir, 0, None, 0);
         assert!(!wants_system_icon(&dir));
+    }
+
+    #[test]
+    fn media_artwork_stays_local_and_bounded() {
+        for name in ["a.HEIC", "a.avif", "b.NEF", "a.dng", "b.cr3", "a.flac", "b.mp3"] {
+            assert!(can_host_thumbnail(&file(name, 128)));
+            assert!(!can_host_thumbnail(&file(name, 0)));
+            assert!(!can_host_thumbnail(&Entry::new(name, EntryKind::File, 42, None, 0x40_0000)));
+            assert!(!wants_type_icon(&file(name, 128)));
+        }
+        assert!(!can_host_thumbnail(&file("a.jpg", 128)));
+        assert!(!can_host_thumbnail(&file("a.svg", 128)));
+        assert!(can_svg_thumbnail(&file("a.svg", 512)));
+        assert!(!can_svg_thumbnail(&file("a.svg", MAX_SVG_THUMBNAIL_SOURCE + 1)));
+        assert!(!can_svg_thumbnail(&Entry::new("a.svg", EntryKind::File, 42, None, 0x40_0000)));
     }
 
     #[test]

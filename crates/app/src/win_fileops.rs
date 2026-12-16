@@ -147,9 +147,8 @@ mod recorder {
         /// Called before each item. Returning an error after cancel makes Windows stop this
         /// item and all remaining ones.
         fn gate(&self) -> windows::core::Result<()> {
-            use std::sync::atomic::Ordering;
             match &self.progress {
-                Some(p) if p.cancel.load(Ordering::Relaxed) => Err(windows::core::Error::from(
+                Some(p) if p.checkpoint() => Err(windows::core::Error::from(
                     windows::Win32::Foundation::ERROR_CANCELLED.to_hresult(),
                 )),
                 _ => Ok(()),
@@ -376,6 +375,9 @@ mod recorder {
                 use std::sync::atomic::Ordering;
                 p.work_total.store(u64::from(total), Ordering::Relaxed);
                 p.work_done.store(u64::from(so_far), Ordering::Relaxed);
+                if p.transfer.is_active() {
+                    return self.gate();
+                }
             }
             Ok(())
         }
@@ -744,12 +746,93 @@ fn put_back(from: &Path, now: &Path) -> Option<PutBack> {
     })
 }
 
+/// Check names on the transfer worker. Includes sync folders, USB drives,
+/// directory collisions and same-volume drag moves. Never follow a link to
+/// decide whether to overwrite it.
+fn choose_copy(
+    op: &FileOp, progress: &crate::shell::OpProgress,
+) -> Result<(Option<FileOp>, FILEOPERATION_FLAGS), OpOutcome> {
+    use crate::transfer::{Choice, Conflict};
+    let normal = FILEOPERATION_FLAGS(0);
+    let (sources, dest, moving) = match op {
+        FileOp::Copy { sources, dest } => (sources, dest, false),
+        FileOp::Move { sources, dest } => (sources, dest, true),
+        _ => return Ok((None, normal)),
+    };
+    let Some(events) = progress.transfer.events.get() else { return Ok((None, normal)) };
+    let mut skip = Vec::new();
+    let mut replace = true;
+    for (index, src) in sources.iter().enumerate() {
+        if progress.checkpoint() { return Err(OpOutcome::Cancelled); }
+        let Some(name) = src.file_name() else { continue };
+        let target = dest.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&target) else { continue };
+        let same = src.as_os_str().eq_ignore_ascii_case(target.as_os_str());
+        if moving && same { continue; }
+        replace &= !same && meta.is_file() && !meta.permissions().readonly()
+            && std::fs::symlink_metadata(src).is_ok_and(|m| m.is_file());
+        skip.push(index);
+    }
+    let Some(&first) = skip.first() else { return Ok((None, normal)) };
+    // Never grant blanket overwrite permission for a mixed batch or a folder.
+    replace &= skip.len() == sources.len();
+    let name = sources[first].file_name().unwrap_or_default().to_string_lossy();
+    let summary = if skip.len() == 1 {
+        format!("“{name}” already exists in {}. Keep both gives the incoming item a new name.", dest.display())
+    } else {
+        format!("{} names already exist in {}. Your choice applies to these conflicts.", skip.len(), dest.display())
+    };
+    let (reply, answer) = flume::unbounded();
+    if events.send(crate::explorer::AppEvent::CopyConflict(Conflict { summary, replace, reply })).is_err() {
+        return Err(OpOutcome::Cancelled);
+    }
+    loop {
+        if progress.cancel.load(std::sync::atomic::Ordering::Acquire) { return Err(OpOutcome::Cancelled); }
+        match answer.recv_timeout(Duration::from_secs(1)) {
+            Ok(Choice::Shown) | Err(flume::RecvTimeoutError::Timeout) => continue,
+            Ok(Choice::Cancel) | Err(_) => return Err(OpOutcome::Cancelled),
+            Ok(Choice::KeepBoth) => return Ok((None, FOF_RENAMEONCOLLISION)),
+            Ok(Choice::Skip) => {
+                let sources = sources.iter().enumerate()
+                    .filter(|(i, _)| skip.binary_search(i).is_err())
+                    .map(|(_, p)| p.clone()).collect::<Vec<_>>();
+                if sources.is_empty() { return Err(OpOutcome::Cancelled); }
+                let dest = dest.clone();
+                let filtered = if moving { FileOp::Move { sources, dest } }
+                    else { FileOp::Copy { sources, dest } };
+                return Ok((Some(filtered), normal));
+            }
+            Ok(Choice::Replace) if replace => {
+                // Recheck both sides after the dialog, before the shell is
+                // allowed to replace any of the named regular files.
+                for src in sources {
+                    let target = dest.join(src.file_name().ok_or(OpOutcome::Cancelled)?);
+                    if !std::fs::symlink_metadata(src).is_ok_and(|m| m.is_file())
+                        || !std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file() && !m.permissions().readonly()) {
+                        return Err(OpOutcome::Cancelled);
+                    }
+                }
+                return Ok((None, FOF_NOCONFIRMATION));
+            }
+            Ok(Choice::Replace | Choice::Windows) => return Ok((None, normal)),
+        }
+    }
+}
+
 fn perform_recorded(
     op: &FileOp,
     owner: Option<isize>,
     silent: bool,
     progress: Option<std::sync::Arc<crate::shell::OpProgress>>,
 ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
+    let (filtered, conflict_flags) = match progress.as_deref().filter(|_| !silent) {
+        Some(progress) => match choose_copy(op, progress) {
+            Ok(choice) => choice,
+            Err(outcome) => return (Ok(outcome), None),
+        },
+        None => (None, FILEOPERATION_FLAGS(0)),
+    };
+    let op = filtered.as_ref().unwrap_or(op);
     let recycled = match op {
         FileOp::Delete {
             paths,
@@ -767,7 +850,7 @@ fn perform_recorded(
     }
     .into();
     let mut failed = Vec::new();
-    let result = run(op, owner, silent, Some(&recorder), &mut failed);
+    let result = run(op, owner, silent, Some(&recorder), &mut failed, conflict_flags);
     // SAFETY: recorder wraps the Recorder created above on this thread; as_impl returns it.
     let sink = unsafe { windows::core::AsImpl::<Recorder>::as_impl(&recorder) };
     let mut done = sink.done.take();
@@ -987,6 +1070,7 @@ fn undo_with(
             silent,
             sink,
             &mut Vec::new(),
+            FILEOPERATION_FLAGS(0),
         ),
         Undo::PutBack(items) => {
             let _com = Com::init()?;
@@ -1113,6 +1197,7 @@ fn run(
     silent: bool,
     sink: Option<&IFileOperationProgressSink>,
     skipped: &mut Vec<ItemFailure>,
+    conflict_flags: FILEOPERATION_FLAGS,
 ) -> Result<OpOutcome, ShellError> {
     let _com = Com::init()?;
     // SAFETY: COM is initialized on this thread.
@@ -1131,6 +1216,7 @@ fn run(
                 let is_copy = matches!(op, FileOp::Copy { .. });
                 // Copying into the same folder auto-renames to "... - Copy" like Explorer
                 // instead of asking to replace.
+                flags |= conflict_flags;
                 if is_copy && sources.iter().any(|s| s.parent() == Some(dest.as_path())) {
                     flags |= FOF_RENAMEONCOLLISION;
                 }
@@ -1275,6 +1361,44 @@ pub(crate) fn hdrop_bytes(paths: &[PathBuf]) -> Vec<u8> {
 
 // ───────────────────────── Drag to other apps ─────────────────────────
 
+/// Explorer can negotiate an asynchronous drop only if the source STA has
+/// a thread reference when the shell data object is created (Arke #1583).
+/// Never displace an existing reference. The counter must outlive outstanding
+/// drops, so keep one per drag thread, independent of the drag's lifetime.
+struct DragThreadRef;
+
+impl DragThreadRef {
+    fn install() -> Option<Self> {
+        use windows::Win32::UI::Shell::{SHCreateThreadRef, SHGetThreadRef, SHSetThreadRef};
+        use windows::core::IUnknown;
+        thread_local! {
+            static REFERENCE: std::cell::OnceCell<Option<IUnknown>> = const { std::cell::OnceCell::new() };
+        }
+        // SAFETY: called on the drag source's OLE thread.
+        if unsafe { SHGetThreadRef() }.is_ok() {
+            return None;
+        }
+        REFERENCE.with(|slot| {
+            let object = slot.get_or_init(|| {
+                let mut object = None;
+                // SAFETY: the shell may retain this counter even after thread teardown.
+                unsafe { SHCreateThreadRef(Box::leak(Box::new(0)), &raw mut object) }.ok()?;
+                object
+            }).as_ref()?;
+            // SAFETY: the thread-local holds this reference for the entire drag.
+            unsafe { SHSetThreadRef(object) }.ok()?;
+            Some(Self)
+        })
+    }
+}
+
+impl Drop for DragThreadRef {
+    fn drop(&mut self) {
+        // SAFETY: only constructed when this thread had no previous reference.
+        let _ = unsafe { windows::Win32::UI::Shell::SHSetThreadRef(None) };
+    }
+}
+
 /// Drags files out to other apps (browser uploads, mail attachments, Explorer, desktop).
 ///
 /// The data object carries CF_HDROP, plus Shell IDList Array for files on local drives (see
@@ -1294,6 +1418,7 @@ pub(crate) fn drag_out(
     if paths.is_empty() {
         return Ok(None);
     }
+    let _thread_ref = DragThreadRef::install();
     // SAFETY: SHDoDragDrop runs on the UI thread, which is OLE-initialized.
     unsafe {
         let data = drag_data_object(paths)?;
@@ -1684,11 +1809,11 @@ pub(crate) fn parse_hdrop(hdrop: HDROP) -> Vec<PathBuf> {
 }
 
 /// Open clipboard, closed on drop.
-struct OpenedClipboard;
+pub(crate) struct OpenedClipboard;
 
 impl OpenedClipboard {
     /// Retries for about 0.5 s while another app holds the clipboard.
-    fn open(owner: Option<HWND>) -> Result<Self, ShellError> {
+    pub(crate) fn open(owner: Option<HWND>) -> Result<Self, ShellError> {
         for _ in 0..25 {
             // SAFETY: owner is None or a window created on this thread.
             if unsafe { OpenClipboard(owner) }.is_ok() {
@@ -1954,6 +2079,7 @@ pub(crate) fn clipboard_has_files() -> bool {
     // SAFETY: only checks format availability; non-blocking.
     unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok()
         || crate::win_virtual_drop::clipboard_has_virtual_files()
+        || crate::win_virtual_drop::has_screenshot()
 }
 
 #[cfg(test)]
@@ -2893,6 +3019,27 @@ mod drag_tests {
             windows::Win32::System::Ole::ReleaseStgMedium(&raw mut medium);
             Some(count)
         }
+    }
+
+    #[test]
+    fn async_drag_restores_thread_reference() {
+        use windows::Win32::UI::Shell::{IDataObjectAsyncCapability, SHGetThreadRef};
+        use windows::core::Interface;
+        let _com = Com::init().unwrap();
+        // SAFETY: COM is initialized and queried on this thread throughout.
+        let prior = unsafe { SHGetThreadRef() }.ok();
+        {
+            let _guard = DragThreadRef::install();
+            assert!(DragThreadRef::install().is_none());
+            let paths = [std::env::current_exe().unwrap()];
+            let data = drag_data_object(&paths).unwrap();
+            add_hdrop(&data, &paths).unwrap();
+            let cap = data.cast::<IDataObjectAsyncCapability>().unwrap();
+            // SAFETY: the data object is alive on its creating thread.
+            assert!(unsafe { cap.GetAsyncMode() }.unwrap().as_bool());
+        }
+        // SAFETY: as above.
+        assert_eq!(unsafe { SHGetThreadRef() }.ok(), prior);
     }
 
     /// #109: dragged local files carry their Shell IDList Array, like Explorer's drags. The empty

@@ -30,6 +30,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 /// Operation to run on confirm.
 pub(crate) enum ConfirmAction {
+    Conflict(flume::Sender<crate::transfer::Choice>, bool),
     /// File operation (delete, rename); `follow` decides the selection afterwards
     Op(FileOp, OpFollowUp),
     /// Recycle `recycle` and permanently delete `purge`, which are where there is no Recycle
@@ -211,12 +212,35 @@ impl Explorer {
         );
     }
 
+    pub(super) fn poll_copy_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::transfer::Choice;
+        let Some(request) = self.pending_conflict.take() else { return };
+        if self.confirm.is_some() || self.quick_look {
+            let _ = request.reply.send(Choice::Windows);
+        } else if request.reply.send(Choice::Shown).is_ok() {
+            self.ask("Name already in use".into(), request.summary, "Keep both".into(),
+                false, ConfirmAction::Conflict(request.reply, request.replace), window, cx);
+        }
+    }
+
+    fn choose_conflict(&mut self, choice: crate::transfer::Choice, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Confirm { action: ConfirmAction::Conflict(reply, _), .. }) = &self.confirm {
+            let _ = reply.send(choice);
+            self.confirm = None;
+            window.focus(&self.list_focus, cx);
+            cx.notify();
+        }
+    }
+
     fn confirm_ok(&mut self, _: &ConfirmOk, window: &mut Window, cx: &mut Context<Self>) {
         let Some(confirm) = self.confirm.take() else {
             return;
         };
         window.focus(&self.list_focus, cx);
         match confirm.action {
+            ConfirmAction::Conflict(reply, _) => {
+                let _ = reply.send(crate::transfer::Choice::KeepBoth);
+            }
             ConfirmAction::Op(op, follow) => self.run_op(op, follow, cx),
             ConfirmAction::NoBin {
                 recycle,
@@ -252,6 +276,9 @@ impl Explorer {
     /// once, since the operation starts right away.
     fn confirm_cancel(&mut self, _: &ConfirmCancel, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(confirm) = self.confirm.take() {
+            if let ConfirmAction::Conflict(reply, _) = &confirm.action {
+                let _ = reply.send(crate::transfer::Choice::Cancel);
+            }
             crate::motion::Leaving::start(self, confirm, |this| &mut this.closing_confirm, cx);
             window.focus(&self.list_focus, cx);
             cx.notify();
@@ -295,6 +322,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let out = leaving.is_some();
+        let replace = matches!(&confirm.action, ConfirmAction::Conflict(_, true));
         deferred(
             div()
                 .id("confirm-veil")
@@ -316,7 +344,9 @@ impl Explorer {
                         .track_focus(&confirm.focus)
                         .on_action(cx.listener(Self::confirm_ok))
                         .on_action(cx.listener(Self::confirm_cancel))
-                        .w(crate::theme::scaled_px(420.))
+                        .w(crate::theme::scaled_px(if matches!(&confirm.action, ConfirmAction::Conflict(..)) {
+                            490.
+                        } else { 420. })).max_w_full()
                         .p(theme::s_20())
                         .flex()
                         .flex_col()
@@ -344,7 +374,17 @@ impl Explorer {
                                 .pt(theme::s_8())
                                 .flex()
                                 .justify_end()
+                                .flex_wrap()
                                 .gap(theme::s_8())
+                                .when(matches!(&confirm.action, ConfirmAction::Conflict(..)), |d| d
+                                    .child(dialog_button("conflict-skip", "Skip".into(), false, false)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                                            this.choose_conflict(crate::transfer::Choice::Skip, w, cx);
+                                        })))
+                                    .child(dialog_button("conflict-replace", if replace { "Replace" } else { "More…" }.into(), false, false)
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                            this.choose_conflict(if replace { crate::transfer::Choice::Replace } else { crate::transfer::Choice::Windows }, w, cx);
+                                        }))))
                                 .child(
                                     dialog_button(
                                         "confirm-cancel",

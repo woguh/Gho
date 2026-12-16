@@ -94,6 +94,7 @@ pub(crate) use layout::{SharedPreview, shared_preview};
 pub(crate) use menu::{app_name, menu_open_with_found, open_with_list, set_open_with};
 #[cfg(test)]
 pub(crate) use preview::PreviewBody;
+pub(crate) use preview::svg_thumbnail;
 pub(crate) use top_bar::TitleLayout;
 
 pub(crate) use ops::commit_problem;
@@ -298,6 +299,7 @@ pub(crate) struct Services {
 }
 
 pub(crate) enum AppEvent {
+    CopyConflict(crate::transfer::Conflict),
     Io(IoEvent),
     Search(SearchResults),
     Places(Vec<Place>),
@@ -859,6 +861,7 @@ pub(crate) struct Explorer {
     pub(crate) closing_quick_look: Option<crate::motion::Leaving<()>>,
     /// Open confirmation dialog (before delete, extension change).
     pub(crate) confirm: Option<confirm::Confirm>,
+    pending_conflict: Option<crate::transfer::Conflict>,
     /// A cancelled confirmation fading out.
     pub(crate) closing_confirm: Option<crate::motion::Leaving<confirm::Confirm>>,
     /// Subfolder sizes, computed in the background.
@@ -1192,6 +1195,7 @@ impl Explorer {
             video_look: None,
             closing_quick_look: None,
             confirm: None,
+            pending_conflict: None,
             closing_confirm: None,
             folder_sizes: sizes::FolderSizes::default(),
             preview: None,
@@ -1932,6 +1936,14 @@ impl Explorer {
 
     fn handle_event(&mut self, event: AppEvent, cx: &mut Context<Self>) {
         match event {
+            AppEvent::CopyConflict(request) => {
+                if self.media_visible.get() && self.confirm.is_none() && self.pending_conflict.is_none() {
+                    self.pending_conflict = Some(request);
+                    cx.notify();
+                } else {
+                    let _ = request.reply.send(crate::transfer::Choice::Windows);
+                }
+            }
             AppEvent::Places(places) => {
                 self.places = places;
                 self.sync_download_dates(cx);
