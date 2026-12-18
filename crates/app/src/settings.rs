@@ -498,6 +498,7 @@ pub(crate) struct Settings {
     pub(crate) added_fonts: Vec<String>,
     /// Favorite tile size in logical pixels, independent of the pin count.
     pub(crate) sidebar_icon_size: u8,
+    pub(crate) labels: std::sync::Arc<crate::explorer::studio::Labels>,
     pub(crate) show_workspaces: bool,
     /// Interface scale in percent (80..=150), on top of the Windows DPI scale.
     pub(crate) ui_scale: u32,
@@ -687,6 +688,7 @@ impl Default for Settings {
             font: String::new(),
             added_fonts: Vec::new(),
             sidebar_icon_size: SIDEBAR_DEFAULT,
+            labels: Default::default(),
             show_workspaces: true,
             ui_scale: 100,
             sidebar_width: 246.,
@@ -1571,6 +1573,7 @@ impl Settings {
         out.session_windows.clear();
         out.window = None;
         out.recent.clear();
+        std::sync::Arc::make_mut(&mut out.labels).files.clear();
         out
     }
 
@@ -1580,6 +1583,7 @@ impl Settings {
         from.session_windows.clone_from(&self.session_windows);
         from.window = self.window;
         from.recent.clone_from(&self.recent);
+        from.labels.clone_from(&self.labels);
         from
     }
 }

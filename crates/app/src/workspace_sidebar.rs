@@ -977,6 +977,55 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let mut items = vec![sidebar_group(pins)];
+        let tags = &SettingsStore::global(cx).read(cx).settings.labels;
+        if tags.sidebar {
+            let mut rows = vec![
+                div()
+                    .id("tag-section")
+                    .cursor_pointer()
+                    .child(section_label(if tags.collapsed {
+                        "Tags  ›"
+                    } else {
+                        "Tags  ⌄"
+                    }))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        crate::explorer::studio::change_labels(cx, |b| b.collapsed = !b.collapsed)
+                    }))
+                    .into_any_element(),
+            ];
+            if !tags.collapsed {
+                for (i, tag) in tags.list.iter().enumerate() {
+                    let title = tag.name.clone();
+                    rows.push(
+                        div()
+                            .id(("tag-link", i))
+                            .flex()
+                            .items_center()
+                            .gap(theme::s_8())
+                            .h(theme::h_ctl_sm())
+                            .px(theme::s_12())
+                            .cursor_pointer()
+                            .rounded(theme::r_8())
+                            .hover(|s| s.bg(theme::wash()))
+                            .child(
+                                div()
+                                    .size(theme::s_8())
+                                    .rounded(theme::R_FULL)
+                                    .bg(gpui::rgb(tag.color)),
+                            )
+                            .child(div().truncate().child(title.clone()))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.active_view()
+                                    .clone()
+                                    .update(cx, |v, cx| v.filter_label(&title, cx));
+                                this.focus_active(w, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+            }
+            items.push(sidebar_group(rows));
+        }
         if crate::shelf::SHOW_IN_UI {
             items.extend(self.render_shelf(cx));
         }

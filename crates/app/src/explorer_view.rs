@@ -39,7 +39,7 @@ use super::sizes::FolderSize;
 use super::{DragPreview, DraggedFiles, drop_external_into, drop_into};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::media::MediaKey;
+use crate::media::{MediaKey, MediaPage};
 use crate::settings::GlobalSettings;
 use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
@@ -264,7 +264,17 @@ impl Explorer {
             .gap(theme::s_4())
             .child(
                 div()
+                    .id("pane-info")
                     .debug_selector(|| "pane-info".to_owned())
+                    .when(
+                        !self.search_mode && !self.show_loading && self.model.is_some() && self.hidden_count > 0,
+                        |d| {
+                            let hidden = self.hidden_count;
+                            d.tooltip(move |window, cx| {
+                                tooltip(t!("info.hidden", count = format_count(hidden)).into_owned())(window, cx)
+                            })
+                        },
+                    )
                     .min_w_0()
                     .truncate()
                     .text_size(theme::fs_12())
@@ -791,14 +801,6 @@ impl Explorer {
             if self.is_filtering() {
                 parts.extend(self.content_info());
             }
-            if self.hidden_count > 0 {
-                let count = format_count(self.hidden_count);
-                parts.push(if self.compact_bar() {
-                    t!("info.hidden_short", count = count).into_owned()
-                } else {
-                    t!("info.hidden", count = count).into_owned()
-                });
-            }
             // Cached contents of a network folder: fresh data still loading or server unreachable.
             if self.showing_cached {
                 parts.push(if self.error.is_some() {
@@ -1053,6 +1055,7 @@ impl Explorer {
         let visible = names_in(&entries, range.clone());
         let cut = self.cut_flags(&visible, cx);
         let images = self.media_for(&entries, range.clone(), false, cx);
+        let tags = self.tag_marks(cx);
         let renaming = self
             .renaming
             .as_ref()
@@ -1098,6 +1101,7 @@ impl Explorer {
                                 listed_visual(shares, entry, image, theme::icon(), theme::icon()),
                                 cx,
                             ))
+                            .children(tags.as_ref().and_then(|t| t.render(entry, false)))
                             .child(self.name_column(
                                 ix,
                                 entry,
@@ -1123,18 +1127,33 @@ impl Explorer {
     /// one page in the direction of travel to the media cache.
     pub(crate) fn media_for(
         &mut self,
-        entries: &[Entry],
+        entries: &Arc<Vec<Entry>>,
         range: Range<usize>,
         thumbnails: bool,
         cx: &mut Context<Self>,
     ) -> Vec<Option<Arc<RenderImage>>> {
         self.folder_sizes_shown(entries, range.clone(), cx);
-        let Some(dir) = self.current_path().map(Path::to_path_buf) else {
+        if self.grid_first != range.start {
+            self.grid_backwards = range.start < self.grid_first;
+            self.grid_first = range.start;
+        }
+        let Some(dir) = self.current_path() else {
             return Vec::new();
         };
-        // Elsewhere (network shares) only type icons: they read no file.
-        let allowed = self.media_ok(&dir, cx);
+        let allowed = self.media_ok(dir, cx);
         let thumb_px = (thumbnails && self.show_thumbnails).then(|| self.thumbnail_px());
+        let media = self.media.read(cx);
+        if let Some(page) = &media.page
+            && page.entries.as_ptr() == Arc::as_ptr(entries)
+            && page.range == range
+            && page.px == thumb_px
+            && page.backwards == self.grid_backwards
+            && page.allowed == allowed
+            && page.dir == dir
+        {
+            return media.page_images(page);
+        }
+        let dir = dir.to_owned();
         let key = |ix: usize| {
             entries.get(ix).and_then(|e| {
                 if allowed {
@@ -1157,11 +1176,6 @@ impl Explorer {
         }).collect();
         // Already visited rows stay in the decoded cache. Only build keys
         // for the next page in the direction of travel, nearest rows first.
-        if self.grid_first != range.start {
-            self.grid_backwards = range.start < self.grid_first;
-            self.grid_first = range.start;
-        }
-
         let visible = wanted.len();
         if range.start > 0 && (self.grid_backwards || range.end >= entries.len()) {
             let start = range.start.saturating_sub(range.len());
@@ -1170,12 +1184,21 @@ impl Explorer {
             let end = (range.end + range.len()).min(entries.len());
             wanted.extend((range.end..end).filter_map(key));
         }
-        self.media.update(cx, |m, cx| m.want_visible(wanted, visible, cx));
-        let media = self.media.read(cx);
-        // A thumbnail decoded for another icon size stands in until this size's arrives.
-        slots.into_iter()
-            .map(|slot| slot.and_then(|i| media.main_image(i)))
-            .collect()
+        let page = MediaPage {
+            entries: Arc::downgrade(entries),
+            dir,
+            range,
+            px: thumb_px,
+            allowed,
+            backwards: self.grid_backwards,
+            slots,
+        };
+        self.media.update(cx, |media, cx| {
+            media.want_visible(wanted, visible, cx);
+            let images = media.page_images(&page);
+            media.page = Some(page);
+            images
+        })
     }
 
     /// Grid view: each uniform_list item is one row of tiles.
@@ -1265,6 +1288,7 @@ impl Explorer {
         let names = names_in(&entries, start..end);
         let cut = self.cut_flags(&names, cx);
         let images = self.media_for(&entries, start..end, true, cx);
+        let tags = self.tag_marks(cx);
         let mut reveal = self.grid_reveal(window);
         let cursor = self.cursor;
         let shares = lists_shares(self.current_path());
@@ -1315,6 +1339,7 @@ impl Explorer {
                             .group(Self::check_group(ix))
                             .children(check)
                             .children(badge)
+                            .children(tags.as_ref().and_then(|t| t.render(entry, true)))
                             .h(tile.h)
                             .flex_1()
                             .min_w_0()
@@ -3398,6 +3423,7 @@ impl Explorer {
             self.render_path_overlays(window, cx),
             self.render_context_menu(cx),
             self.render_quick_look(window, cx),
+            self.render_studio(cx),
             self.render_confirm(cx),
         ]
         .into_iter()

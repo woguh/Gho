@@ -150,6 +150,7 @@ pub(crate) enum MenuCommand {
     OpenInNewWindow,
     /// Windows Properties dialog, opened in the menu process so third-party property sheets stay
     /// out of Gho.
+    Tags,
     Properties,
     /// Open with the nth app found on this PC (VS Code, Zed, ...; see [`set_open_with`]).
     OpenWith(usize),
@@ -294,6 +295,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::RevealInExplorer => Icon::Explorer,
         C::TogglePin => Icon::Pin,
         C::NewTextFile | C::NewFileIn => Icon::Plus,
+        C::Tags => Icon::Shelf,
         C::Properties => Icon::Info,
         C::OpenWith(_) | C::ChooseApp => Icon::OpenWith,
         C::ImportSettings => Icon::Settings,
@@ -1346,6 +1348,7 @@ impl Explorer {
                 item(t!("menu.open_terminal"), None, C::OpenTerminal),
                 MenuEntry::Separator,
                 item(pin_label(pinned), None, C::TogglePin),
+                item("Manage tags…", None, C::Tags),
                 // The folder's own, as Alt+Enter with nothing selected; Windows' would open
                 // Explorer's dialog from "Show more options" otherwise.
                 item(t!("menu.properties"), Some("Alt+Enter"), C::Properties),
@@ -1497,6 +1500,7 @@ impl Explorer {
             ));
         }
         entries.extend([
+            item("Tags…", None, C::Tags),
             item(t!("menu.reveal_in_explorer"), None, C::RevealInExplorer),
             item(t!("menu.properties"), Some("Alt+Enter"), C::Properties),
             MenuEntry::Separator,
@@ -1870,6 +1874,7 @@ impl Explorer {
                     });
                 }
             }
+            C::Tags => self.open_tags(targets.into_iter().map(|(p, _)| p).collect(), window, cx),
             C::Properties => {
                 let mut targets = targets;
                 // The background menu: the folder shown.

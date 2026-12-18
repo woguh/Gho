@@ -231,6 +231,7 @@ impl SizeWorker {
                 {
                     return Some(bytes);
                 }
+                crate::media::yield_background(cancel);
                 let _slot = shared.walk_slot(cancel)?;
                 // Another worker may have completed this folder while we waited for a slot.
                 if queue.reuse

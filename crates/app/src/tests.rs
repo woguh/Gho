@@ -111,6 +111,7 @@ pub(crate) struct FakeShell {
     clipboard: Mutex<Option<(ClipboardFiles, u32)>>,
     /// Virtual files on the clipboard (a Remote Desktop copy), read when there are no files.
     virtual_clipboard: Mutex<Option<FakeClipboardData>>,
+    screenshot: Mutex<Option<Vec<u8>>>,
     seq: AtomicU32,
     /// Simulates an operation's effect on the file system (e.g. a new folder appears in FakeFs).
     on_op: Mutex<Option<OpHook>>,
@@ -563,7 +564,11 @@ impl Shell for FakeShell {
             "clipboard opened on the UI thread"
         );
         let data = self.virtual_clipboard.lock().as_ref().map(|d| d.0.clone());
-        data.map(|d| crate::win_virtual_drop::VirtualDrop::take(&d))
+        if let Some(d) = data {
+            return crate::win_virtual_drop::VirtualDrop::take(&d).map(Some);
+        }
+        let png = self.screenshot.lock().clone();
+        png.map(|bytes| crate::win_virtual_drop::screenshot_from_formats(|_| Ok(Some(bytes.clone()))))
             .transpose()
     }
 
@@ -582,7 +587,9 @@ impl Shell for FakeShell {
     }
 
     fn clipboard_has_files(&self) -> bool {
-        self.clipboard.lock().is_some() || self.virtual_clipboard.lock().is_some()
+        self.clipboard.lock().is_some()
+            || self.virtual_clipboard.lock().is_some()
+            || self.screenshot.lock().is_some()
     }
 
     fn is_local_disk(&self, path: &Path) -> bool {
@@ -4986,7 +4993,7 @@ fn unknown_types_get_the_registered_icon(cx: &mut TestAppContext) {
         let entries: Vec<_> = (0..len)
             .filter_map(|i| v.view().and_then(|e| e.get(i).cloned()))
             .collect();
-        v.media_for(&entries, 0..len, false, cx)
+        v.media_for(&Arc::new(entries), 0..len, false, cx)
     });
     let names: Vec<String> = view.update(cx, |v, _| {
         let len = v.view().map_or(0, |e| e.len());
@@ -5340,12 +5347,29 @@ fn freed_thumbnails_come_back_from_the_compressed_copy_at_once(cx: &mut TestAppC
         file("a.png", 100),
         file("b.png", 100),
     ];
+    let mixed = Arc::new(Vec::from(mixed));
     let images = view.update(cx, |v, cx| v.media_for(&mixed, 0..mixed.len(), true, cx));
     assert_eq!(images.len(), 4);
     assert!(images[1].is_none());
     let a = images[0].as_ref().unwrap();
     assert!(Arc::ptr_eq(a, images[2].as_ref().unwrap()));
     assert!(!Arc::ptr_eq(a, images[3].as_ref().unwrap()));
+    view.update(cx, |v, cx| {
+        // Same listing and viewport reuse slots, but a resized range, a new
+        // listing or switching thumbnails off must invalidate them.
+        let cached = v.media_for(&mixed, 0..mixed.len(), true, cx);
+        assert!(Arc::ptr_eq(a, cached[0].as_ref().unwrap()));
+        assert!(cached[1].is_none());
+        let shifted = v.media_for(&mixed, 1..3, true, cx);
+        assert!(shifted[0].is_none());
+        assert!(Arc::ptr_eq(a, shifted[1].as_ref().unwrap()));
+        let mut other = Arc::clone(&mixed);
+        Arc::make_mut(&mut other).swap(1, 3);
+        let changed = v.media_for(&other, 1..3, true, cx);
+        assert!(Arc::ptr_eq(images[3].as_ref().unwrap(), changed[0].as_ref().unwrap()));
+        let icons = v.media_for(&other, 1..3, false, cx);
+        assert!(icons.iter().all(Option::is_none));
+    });
     drop(images);
 
     fs.hang(r"C:\pics\a.png");
@@ -9414,4 +9438,79 @@ fn space_opens_native_audio_quick_look_and_escape_closes_it(cx: &mut TestAppCont
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(!view.update(cx, |view, _| view.quick_look));
+}
+
+#[gpui::test]
+fn studio_tags_filter_and_clear(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\labels", vec![file("a.txt", 1), file("b.txt", 1)]);
+    fs.set_content(r"C:\labels\a.txt", b"agenda".to_vec());
+    fs.set_content(r"C:\labels\b.txt", b"invoice".to_vec());
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\labels");
+    wait_until(cx, &view, "load", loaded(r"C:\labels"));
+    right_click(&view, cx, Some(0));
+    assert!(
+        menu_labels(&view, cx)
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("Tags"))
+    );
+    run_command(&view, cx, MenuCommand::Tags);
+    cx.simulate_input("Studio");
+    cx.simulate_keystrokes("enter escape");
+    view.update(cx, |v, cx| v.filter_label("Studio", cx));
+    wait_until(cx, &view, "filter", |v| {
+        v.view()
+            .is_some_and(|e| e.len() == 1 && &*e[0].name == "a.txt")
+    });
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(r#" content:"invoice""#);
+    wait_until_ticking(cx, &view, "content outside tag excluded", |v| {
+        view_names(v).is_empty() && !v.content_searching()
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view.update(cx, |v, _| v.view().unwrap().len()), 2);
+}
+
+#[gpui::test]
+fn studio_zip_extract_only_selected(cx: &mut TestAppContext) {
+    use std::io::Write as _;
+    let sandbox = std::env::temp_dir().join(format!("gho-quick-zip-{}", std::process::id()));
+    std::fs::create_dir(&sandbox).unwrap();
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in ["one.txt", "two.txt"] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(name.as_bytes()).unwrap();
+    }
+    let data = zip.finish().unwrap().into_inner();
+    let path = sandbox.join("sample.zip");
+    std::fs::write(&path, &data).unwrap();
+    let fs = FakeFs::new();
+    fs.insert_dir(&sandbox, vec![file("sample.zip", data.len() as u64)]);
+    fs.set_content(&path, data);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, shell.clone(), sandbox.to_str().unwrap());
+    wait_until(cx, &view, "load", |v| {
+        v.model.as_ref().is_some_and(|m| m.complete)
+    });
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "ZIP preview", |v| {
+        v.preview
+            .as_ref()
+            .is_some_and(|p| matches!(p.body, crate::explorer::PreviewBody::Archive(_)))
+    });
+    for id in ["zip-row-1", "zip-extract"] {
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} should be visible"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    }
+    wait_until(cx, &view, "ZIP transfer", |_| !shell.ops().is_empty());
+    assert!(
+        matches!(&shell.ops()[0],FileOp::Copy{sources,dest} if sources.len()==1 && sources[0].ends_with("two.txt") && dest==&sandbox)
+    );
+    std::fs::remove_dir_all(sandbox).unwrap();
 }

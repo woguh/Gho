@@ -128,6 +128,31 @@ fn a_virtual_drop_with_nothing_in_it_says_so(cx: &mut TestAppContext) {
 /// drop: written to a folder of Gho's own, moved into the current folder, listed as a copy (#221).
 #[gpui::test]
 fn virtual_files_on_the_clipboard_are_pasted(cx: &mut TestAppContext) {
+    paste_into_folder(cx, false);
+}
+
+#[gpui::test]
+fn ctrl_v_saves_a_screenshot_as_png(cx: &mut TestAppContext) {
+    paste_into_folder(cx, true);
+}
+
+#[test]
+fn broken_png_falls_back_to_a_windows_bitmap() {
+    use crate::win_virtual_drop::screenshot_from_formats;
+    let mut bmp = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(2, 1).write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+    let drop = screenshot_from_formats(|format| {
+        if format == u32::from(::windows::Win32::System::Ole::CF_DIB.0) {
+            Ok(Some(bmp.get_ref()[14..].to_vec()))
+        } else {
+            Ok(Some(vec![0; 4]))
+        }
+    }).unwrap();
+    assert!(drop.subject().unwrap().0.ends_with(".png"));
+    assert!(screenshot_from_formats(|_| Ok(Some(vec![0; 4]))).is_err());
+}
+
+fn paste_into_folder(cx: &mut TestAppContext, screenshot: bool) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\a", vec![]);
     let shell = Arc::new(FakeShell::default());
@@ -151,7 +176,11 @@ fn virtual_files_on_the_clipboard_are_pasted(cx: &mut TestAppContext) {
         FakeItem::memory("report.txt", b"hello"),
         FakeItem::stream("big.bin", 3000),
     ]);
-    *shell.virtual_clipboard.lock() = Some(FakeClipboardData(source.data()));
+    if screenshot {
+        *shell.screenshot.lock() = Some(png_bytes(7, 4));
+    } else {
+        *shell.virtual_clipboard.lock() = Some(FakeClipboardData(source.data()));
+    }
     assert!(shell.clipboard_has_files(), "Paste is offered");
     cx.simulate_keystrokes("ctrl-v");
     wait_until(cx, &view, "paste done", |v| {
@@ -163,6 +192,17 @@ fn virtual_files_on_the_clipboard_are_pasted(cx: &mut TestAppContext) {
         panic!("one move expected: {:?}", shell.ops());
     };
     assert_eq!(dest, Path::new(r"C:\a"));
+    if screenshot {
+        let files = moved.lock();
+        assert_eq!(files.len(), 1);
+        let (name, bytes) = &files[0];
+        assert!(name.starts_with("Screenshot ") && name.ends_with(".png"));
+        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).unwrap();
+        assert_eq!((image.width(), image.height()), (7, 4));
+        let undo = cx.update(|_, cx| crate::explorer::UndoHistory::last(cx).unwrap().undo.clone());
+        assert_eq!(undo, Undo::Remove(vec![dest.join(name)]));
+        return;
+    }
     assert_eq!(
         *moved.lock(),
         [

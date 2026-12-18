@@ -922,8 +922,6 @@ settings.open_folder:
   en: Show settings file
 info.hidden:
   en: "%{count} hidden (Ctrl+H to show)"
-info.hidden_short:
-  en: "%{count} hidden"
 info.loading:
   en: Loading…
 

@@ -205,9 +205,6 @@ impl Global for CutMarks {}
 pub(crate) struct Renaming {
     pub(crate) name: Arc<str>,
     pub(crate) input: Entity<TextInput>,
-    /// Multi-item rename: all selected items in display order, including the one being edited.
-    /// Empty for a single item.
-    pub(crate) batch: Vec<Arc<str>>,
     /// Why the typed name can't be used, shown right under the box like Explorer's balloon.
     /// Set while typing for problems more typing can't fix, and by Enter for everything else.
     pub(crate) problem: Option<NameError>,
@@ -254,6 +251,7 @@ pub(crate) struct OpFollowUp {
     undo: Option<Undo>,
     /// This was an undo: the original operation and item count, for the "undone" toast.
     undid: Option<(&'static str, usize)>,
+    restored_labels: Option<Vec<crate::shell::PutBack>>,
     /// Job id in the progress center, if listed there.
     job: Option<u64>,
     /// Say what happened once it's done, with an Undo button (quiet operations otherwise only
@@ -953,6 +951,17 @@ impl Explorer {
         is_move: bool,
         cx: &mut Context<Self>,
     ) {
+        self.transfer_with_stage(sources, dest, is_move, None, cx);
+    }
+
+    pub(super) fn transfer_with_stage(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        is_move: bool,
+        stage: Option<Arc<super::extract::Stage>>,
+        cx: &mut Context<Self>,
+    ) {
         let touched = Some(dest.clone());
         let names: Vec<Arc<str>> = sources
             .iter()
@@ -965,20 +974,23 @@ impl Explorer {
         } else {
             FileOp::Copy { sources, dest }
         };
-        let env = self.job_env(true, cx);
+        // A staged source must live until the copy completes; never hand it off asynchronously.
+        let env = self.job_env(stage.is_none(), cx);
         let tx = self.events_tx.clone();
         self.ops_running += 1;
         let (job, progress) = self.track_op(op.verb(), op.subject(), true, cx);
         spawn_thread("transfer", move || {
             let verb = op.verb();
             let (result, undo, handed_off) = env.run(&op, &progress);
+            let staged = stage.is_some();
+            drop(stage);
             let _ = tx.send(AppEvent::OpFinished {
                 verb,
                 result,
                 follow: Box::new(OpFollowUp {
                     undo,
                     job,
-                    op: Some(Box::new(op)),
+                    op: (!staged).then(|| Box::new(op)),
                     handed_off,
                     touched,
                     arrive,
@@ -1123,22 +1135,10 @@ impl Explorer {
             }
             return;
         };
-        // Multiple selected with the cursor inside: edit the cursor item, then rename all selected
-        // to
-        // "name (1)", "name (2)", ...
-        let batch: Vec<Arc<str>> = if self.selection.len() > 1 && self.selection.contains(&name) {
-            self.view().map_or_default(|v| {
-                v.iter()
-                    .filter(|e| self.selection.contains(&e.name))
-                    .map(|e| Arc::clone(&e.name))
-                    .collect()
-            })
+        if self.selection.len() > 1 && self.selection.contains(&name) {
+            self.open_smart_rename(&name, window, cx);
         } else {
-            Vec::new()
-        };
-        self.start_rename(name, window, cx);
-        if let Some(renaming) = self.renaming.as_mut() {
-            renaming.batch = batch;
+            self.start_rename(name, window, cx);
         }
     }
 
@@ -1205,7 +1205,6 @@ impl Explorer {
         self.renaming = Some(Renaming {
             name,
             input,
-            batch: Vec::new(),
             problem: None,
             fresh,
             _subscriptions: subscriptions,
@@ -1260,11 +1259,7 @@ impl Explorer {
         let Some(renaming) = self.renaming.as_ref() else {
             return;
         };
-        let next = if renaming.batch.len() > 1 {
-            None
-        } else {
-            self.neighbor_in_view(&renaming.name, forward)
-        };
+        let next = self.neighbor_in_view(&renaming.name, forward);
         let committed = self.commit_rename_inner(next.is_some(), window, cx);
         if committed && let Some(next) = next {
             self.start_rename(next, window, cx);
@@ -1314,10 +1309,6 @@ impl Explorer {
         let Some(dir) = self.current_path().map(PathBuf::from) else {
             return false;
         };
-        if renaming.batch.len() > 1 {
-            self.commit_batch_rename(&dir, &renaming, &new_name, cx);
-            return false;
-        }
         // The renamed row keeps its place in the tree.
         let new_name_arc =
             arke_core::tree::join(arke_core::tree::parent(&renaming.name), &new_name);
@@ -1360,46 +1351,12 @@ impl Explorer {
         true
     }
 
-    /// Multi-item rename like Explorer: the typed name minus extension becomes the stem, and items
-    /// are
-    /// renamed in display order to "name (1)", "name (2)", ... keeping their own extensions.
-    /// Runs as one operation with a single undo.
-    fn commit_batch_rename(
+    pub(super) fn apply_smart_rename(
         &mut self,
         dir: &Path,
-        renaming: &Renaming,
-        typed: &str,
+        items: Vec<(PathBuf, String)>,
         cx: &mut Context<Self>,
     ) {
-        let Some(view) = self.view() else { return };
-        let edited_is_file = view
-            .iter()
-            .find(|e| e.name == renaming.name)
-            .is_some_and(|e| !e.is_dir_like());
-        let stem = if edited_is_file {
-            Path::new(typed)
-                .file_stem()
-                .map_or_else(|| typed.to_owned(), |s| s.to_string_lossy().into_owned())
-        } else {
-            typed.to_owned()
-        };
-        let items: Vec<(PathBuf, String)> = renaming
-            .batch
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, name)| {
-                let entry = view.iter().find(|e| e.name == *name)?;
-                let ext = (!entry.is_dir_like())
-                    .then(|| Path::new(&**name).extension())
-                    .flatten()
-                    .map_or_default(|e| format!(".{}", e.to_string_lossy()));
-                let new_name = format!("{stem} ({}){ext}", ix + 1);
-                (new_name != arke_core::tree::leaf(name)).then(|| (dir.join(&**name), new_name))
-            })
-            .collect();
-        if items.is_empty() {
-            return;
-        }
         // Select the new names where the old ones were (nested tree rows stay in their folder).
         let select: Vec<Arc<str>> = items
             .iter()
@@ -1735,6 +1692,12 @@ impl Explorer {
         let follow = OpFollowUp { job, ..follow };
         spawn_thread("undo", move || {
             let result = env.undo(&entry.undo, &progress);
+            let mut follow = follow;
+            if matches!(result, Ok(OpOutcome::Done))
+                && let Undo::PutBack(items) = entry.undo
+            {
+                follow.restored_labels = Some(items);
+            }
             let _ = tx.send(AppEvent::OpFinished {
                 verb: "op.undo",
                 result,
@@ -1864,6 +1827,11 @@ impl Explorer {
                 crate::op_center::OpCenter::set_subject(cx, id, subject);
             }
             crate::op_center::OpCenter::finish(cx, id, verb, &result);
+        }
+        if let Some(Undo::PutBack(items)) = &follow.undo {
+            super::studio::follow_changes(items, false, cx);
+        } else if let Some(items) = &follow.restored_labels {
+            super::studio::follow_changes(items, true, cx);
         }
         // Record whatever completed, even on cancel, so Ctrl+Z can undo it.
         let redo = follow

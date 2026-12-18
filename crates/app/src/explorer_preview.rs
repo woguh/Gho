@@ -688,7 +688,11 @@ fn load(
         return archive_preview(arke_core::archive::list(
             archive,
             reader,
-            ARCHIVE_ITEMS,
+            if matches!(archive, arke_core::archive::ArchiveKind::Zip) {
+                4096
+            } else {
+                ARCHIVE_ITEMS
+            },
             &decode,
         ));
     }
@@ -975,6 +979,7 @@ impl Explorer {
     /// Replace the preview and drop the old image from the GPU atlas so memory doesn't grow while
     /// browsing images.
     fn set_preview(&mut self, preview: Option<Preview>, cx: &mut Context<Self>) {
+        self.zip_pick = None;
         match self.preview.take() {
             Some(Preview {
                 body: PreviewBody::Image { image, .. },
@@ -1216,6 +1221,7 @@ impl Explorer {
     /// fade is over so the ghost doesn't change under it.
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         self.quick_look = !self.quick_look;
+        self.zip_pick = None;
         if !self.quick_look {
             let owner = cx.entity_id();
             self.media.update(cx, |store, _| store.want_filmstrip(owner, Vec::new()));
@@ -2061,6 +2067,7 @@ impl Explorer {
         let rows: Vec<AnyElement> = listing
             .items
             .iter()
+            .take(ARCHIVE_ITEMS)
             .enumerate()
             .map(|(ix, item)| {
                 let (dir, name) = match item.path.rsplit_once('/') {
@@ -4589,6 +4596,15 @@ impl Explorer {
                     .p(theme::s_8())
                     .child(media_placeholder(*since, &preview.entry))
                     .into_any_element();
+            }
+            PreviewBody::Archive(listing)
+                if preview
+                    .path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+                    && !arke_core::remote::is_remote(&preview.path) =>
+            {
+                return self.zip_list(listing, zoom, cx);
             }
             PreviewBody::Loading(_) | PreviewBody::Folder { .. } | PreviewBody::Archive(_) => {
                 let body = match &preview.body {

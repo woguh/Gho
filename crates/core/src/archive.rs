@@ -449,7 +449,7 @@ pub fn extract(
         source,
     })?;
     match kind {
-        ArchiveKind::Zip => extract_zip(file, dest, opts),
+        ArchiveKind::Zip => extract_zip(file, dest, opts, None),
         ArchiveKind::Tar => {
             let total = file.metadata().map_or(0, |m| m.len());
             extract_tar(CountingReader::new(file), total, dest, opts)
@@ -890,16 +890,17 @@ impl ArchiveListing {
 
 /// Tree order of two archive items, given their lowercased path components.
 fn tree_cmp(a: &[String], x: &ArchiveItem, b: &[String], y: &ArchiveItem) -> std::cmp::Ordering {
-    let x_raw: Vec<&str> = x.path.split('/').collect();
-    let y_raw: Vec<&str> = y.path.split('/').collect();
-    for (k, (pa, pb)) in a.iter().zip(b).enumerate() {
+    // Walk the original spellings in lockstep. Sorting a large ZIP otherwise
+    // allocates two temporary vectors for every comparison.
+    let raw = x.path.split('/').zip(y.path.split('/'));
+    for (k, ((pa, pb), (xa, yb))) in a.iter().zip(b).zip(raw).enumerate() {
         // A component is a folder when more follow it, or when it ends a folder's own path.
         let a_dir = k + 1 < a.len() || x.is_dir;
         let b_dir = k + 1 < b.len() || y.is_dir;
         let order = b_dir
             .cmp(&a_dir)
             .then_with(|| crate::sort::natural_cmp(pa, pb))
-            .then_with(|| x_raw[k].cmp(y_raw[k]));
+            .then_with(|| xa.cmp(yb));
         if order.is_ne() {
             return order;
         }
@@ -1169,6 +1170,12 @@ fn copy_entry(
         if n == 0 {
             break;
         }
+        if expected.is_some_and(|size| written.saturating_add(n as u64) > size) {
+            return Err(ArchiveError::Read {
+                path: path.to_owned(),
+                source: io::Error::new(io::ErrorKind::InvalidData, "Entry exceeds declared size"),
+            });
+        }
         out.write_all(&buf[..n])
             .map_err(|source| ArchiveError::Write {
                 path: path.to_path_buf(),
@@ -1191,15 +1198,58 @@ fn copy_entry(
     Ok(true)
 }
 
+/// Extract selected members to an empty private staging directory. A selected
+/// directory includes its descendants. Keep the paths below the common parent.
+pub fn extract_selected_zip(
+    archive: &Path,
+    dest: &Path,
+    paths: &[String],
+    opts: &ExtractOptions<'_>,
+) -> Result<ExtractSummary, ArchiveError> {
+    crate::fs::debug_assert_not_ui_thread("extract selected", archive);
+    let mut names = std::collections::HashSet::new();
+    for name in paths {
+        let Some(p) = strict_member(name, opts.decode_legacy) else {
+            return Err(invalid_selection(dest, "Unsafe ZIP path"));
+        };
+        names.insert(p);
+    }
+    let Some(mut base) = names.iter().next().and_then(|p| p.parent()) else {
+        return Err(invalid_selection(dest, "Empty selection"));
+    };
+    for p in &names {
+        while !p.starts_with(base) || p == base {
+            base = base.parent().unwrap_or(Path::new(""));
+        }
+    }
+    let file = File::open(archive).map_err(|source| ArchiveError::Open {
+        path: archive.to_owned(),
+        source,
+    })?;
+    extract_zip(file, dest, opts, Some((&names, base)))
+}
+fn strict_member(name: &str, decode: &dyn Fn(&[u8]) -> String) -> Option<PathBuf> {
+    let path = safe_relative_path(name.as_bytes(), decode)?;
+    (path.to_string_lossy().replace('\\', "/") == name).then_some(path)
+}
+fn invalid_selection(path: &Path, reason: &'static str) -> ArchiveError {
+    ArchiveError::Read {
+        path: path.to_owned(),
+        source: io::Error::new(io::ErrorKind::InvalidData, reason),
+    }
+}
 fn extract_zip(
     file: File,
     dest: &Path,
     opts: &ExtractOptions<'_>,
+    selection: Option<(&std::collections::HashSet<PathBuf>, &Path)>,
 ) -> Result<ExtractSummary, ArchiveError> {
     let mut zip = zip::ZipArchive::new(BufReader::new(file))
         .map_err(|source| ArchiveError::NotZip { source })?;
     let mut summary = ExtractSummary::default();
     let mut progress = ExtractProgress::default();
+    let mut included = selection.map(|_| vec![false; zip.len()]);
+    let mut selected_count = 0;
     let mut encrypted = vec![false; zip.len()];
     // Each entry's method, to name one Gho can't read.
     let mut methods = vec![0u16; zip.len()];
@@ -1210,6 +1260,25 @@ fn extract_zip(
             return Ok(summary);
         }
         if let Ok(entry) = metadata.entry(i) {
+            if let (Some((names, _)), Some(keep)) = (selection, included.as_mut()) {
+                let raw = display_name(entry.name_raw(), opts.decode_legacy);
+                let Some(p) = strict_member(&raw, opts.decode_legacy) else {
+                    continue;
+                };
+                if !p.ancestors().any(|a| names.contains(a)) {
+                    continue;
+                }
+                selected_count += 1;
+                if selected_count > 100_000
+                    || progress.total.saturating_add(entry.size()) > 8 * 1024 * 1024 * 1024u64
+                {
+                    return Err(invalid_selection(
+                        dest,
+                        "Quick extraction is limited to 8 GiB and 100,000 entries. Use Extract instead.",
+                    ));
+                }
+                keep[i] = true;
+            }
             *flag = entry.encrypted() && !entry.is_dir();
             #[allow(
                 deprecated,
@@ -1241,6 +1310,9 @@ fn extract_zip(
             summary.cancelled = true;
             return Ok(summary);
         }
+        if included.as_ref().is_some_and(|keep| !keep[i]) {
+            continue;
+        }
         // zstd is decoded here, from the raw bytes (`zstd.rs`); encrypted, it is left to the
         // zip crate, which says it can't.
         let zstd = methods[i] == zstd::ZIP_ZSTD && !encrypted;
@@ -1258,7 +1330,14 @@ fn extract_zip(
             summary.skipped_unsafe += 1;
             continue;
         }
-        let target = dest.join(&rel);
+        let target = if let Some((_, base)) = selection {
+            let sub = rel
+                .strip_prefix(base)
+                .map_err(|_| invalid_selection(dest, "Invalid member prefix"))?;
+            dest.join(sub)
+        } else {
+            dest.join(&rel)
+        };
         if entry.is_dir() {
             fs::create_dir_all(&target).map_err(|source| ArchiveError::Create {
                 path: target.clone(),
@@ -1736,6 +1815,41 @@ mod tests {
             ]
         );
         assert!(!sb.0.join("dir").exists(), "listing extracts nothing");
+    }
+
+    #[test]
+    fn quick_zip_preserves_selection_and_guards_paths() {
+        let sb = Sandbox::new("quick_zip");
+        let zip = sb.0.join("input.zip");
+        write_zip(
+            &zip,
+            &[
+                (b"dir/one", b"1"),
+                (b"dir/sub/two", b"2"),
+                (b"dir2/three", b"3"),
+                (b"dir/not-selected", b"4"),
+            ],
+        );
+        let dest = sb.0.join("out");
+        fs::create_dir(&dest).unwrap();
+        let cancel = AtomicBool::new(false);
+        let opts = opts(&cancel, &|_| {});
+        let result =
+            extract_selected_zip(&zip, &dest, &["dir/one".into(), "dir/sub".into()], &opts)
+                .unwrap();
+        assert_eq!(result.files, 2);
+        assert_eq!(fs::read(dest.join("sub/two")).unwrap(), b"2");
+        assert_eq!(fs::read(dest.join("one")).unwrap(), b"1");
+        assert!(!dest.join("not-selected").exists());
+        for invalid in ["../escape", "/absolute", "C:/drive", "file:stream", ""] {
+            assert!(extract_selected_zip(&zip, &dest, &[invalid.into()], &opts).is_err());
+        }
+        cancel.store(true, Ordering::Relaxed);
+        assert!(
+            extract_selected_zip(&zip, &dest, &["dir".into()], &opts)
+                .unwrap()
+                .cancelled
+        );
     }
 
     #[test]

@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 
 use arke_core::Entry;
 use arke_core::content::{ContentMatcher, worth_reading};
-use arke_core::filter::filter_by_query;
 use arke_core::index_query::{
     self as iq, DatePreset, Facet, FacetState, Query, SizePreset, TypeFilter,
 };
@@ -802,6 +801,7 @@ impl Explorer {
         key: FilterKey,
         entries: Arc<Vec<Entry>>,
         query: Query,
+        label: Option<super::studio::TagQuery>,
         cx: &mut Context<Self>,
     ) {
         let (Some(matcher), Some(dir)) = (
@@ -842,8 +842,7 @@ impl Explorer {
         let fs = Arc::clone(&self.services.fs);
         let (tx, rx) = flume::unbounded::<Found>();
         spawn_thread("content-filter", move || {
-            let candidates: Vec<Entry> = filter_by_query(&entries, &query)
-                .unwrap_or_default()
+            let candidates: Vec<Entry> = Self::filter_entries(&entries, &query, label)
                 .into_iter()
                 .filter(worth_reading)
                 .collect();

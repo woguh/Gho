@@ -40,7 +40,7 @@ use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
-    DROPEFFECT_COPY, DROPEFFECT_NONE, OleGetClipboard, OleInitialize, OleUninitialize,
+    CF_DIB, CF_DIBV5, DROPEFFECT_COPY, DROPEFFECT_NONE, OleGetClipboard, OleInitialize, OleUninitialize,
     ReleaseStgMedium,
 };
 use windows::Win32::UI::Shell::{
@@ -95,7 +95,8 @@ fn png_format() -> u32 {
 pub(crate) fn has_screenshot() -> bool {
     // SAFETY: format queries do not read or open the clipboard.
     unsafe {
-        IsClipboardFormatAvailable(u32::from(windows::Win32::System::Ole::CF_DIB.0)).is_ok()
+        IsClipboardFormatAvailable(u32::from(CF_DIB.0)).is_ok()
+            || IsClipboardFormatAvailable(u32::from(CF_DIBV5.0)).is_ok()
             || IsClipboardFormatAvailable(png_format()).is_ok()
     }
 }
@@ -103,46 +104,67 @@ pub(crate) fn has_screenshot() -> bool {
 /// Invoked on the paste worker only after real files and attachments were ruled out.
 /// Keep the clipboard open only for the bounded copy, never while encoding.
 fn clipboard_screenshot() -> Result<Option<VirtualDrop>, ShellError> {
-    use windows::Win32::System::{DataExchange::GetClipboardData, Ole::CF_DIB};
+    use windows::Win32::System::DataExchange::GetClipboardData;
     if !has_screenshot() {
         return Ok(None);
     }
-    let (png, bytes) = {
-        let _open = crate::win_fileops::OpenedClipboard::open(None)?;
-        let mut found = None;
-        for format in [png_format(), u32::from(CF_DIB.0)] {
-            // SAFETY: GetClipboardData owns the HGLOBAL while opened. Copy only
-            // PNG or DIB storage, never a bitmap handle or arbitrary format.
-            unsafe {
-                if let Ok(handle) = GetClipboardData(format) {
-                    let mem = HGLOBAL(handle.0);
-                    if GlobalSize(mem) <= 128 * 1024 * 1024
-                        && let Some(bytes) = global_bytes(mem, None)
-                        && !bytes.is_empty()
-                    {
-                        found = Some((format == png_format(), bytes));
-                        break;
-                    }
-                }
-            }
+    let mut sequence = None;
+    screenshot_from_formats(|format| {
+        // SAFETY: query only. Avoid requesting format conversions until needed.
+        if unsafe { IsClipboardFormatAvailable(format) }.is_err() {
+            return Ok(None);
         }
-        found.ok_or_else(|| std::io::Error::other("Clipboard image is unavailable or too large"))?
-    };
-    let data = screenshot_png(&bytes, png).map_err(std::io::Error::other)?;
+        let _open = crate::win_fileops::OpenedClipboard::open(None)?;
+        if sequence.is_some_and(|old| old != crate::win_fileops::clipboard_seq()) {
+            return Err(std::io::Error::other("Clipboard changed. Paste again.").into());
+        }
+        // SAFETY: only PNG and DIB handles are read. Own the bounded copy and
+        // release the clipboard before invoking a decoder or writing the file.
+        let bytes = unsafe {
+            GetClipboardData(format).ok().and_then(|handle| {
+                let mem = HGLOBAL(handle.0);
+                if !(1..=128 * 1024 * 1024).contains(&GlobalSize(mem)) {
+                    return None;
+                }
+                global_bytes(mem, None)
+            })
+        };
+        sequence = Some(crate::win_fileops::clipboard_seq());
+        Ok(bytes)
+    }).map(Some)
+}
+
+// Prefer PNG for transparency. If a clipboard owner advertises an unusable
+// representation, try the Windows bitmap formats from the same copy.
+pub(crate) fn screenshot_from_formats(
+    mut read: impl FnMut(u32) -> Result<Option<Vec<u8>>, ShellError>,
+) -> Result<VirtualDrop, ShellError> {
+    let png = png_format();
+    let mut data = None;
+    for format in [png, u32::from(CF_DIBV5.0), u32::from(CF_DIB.0)] {
+        if format != 0
+            && let Some(bytes) = read(format)?
+            && let Ok(encoded) = screenshot_png(&bytes, format == png)
+        {
+            data = Some(encoded);
+            break;
+        }
+    }
+    let data = data.ok_or_else(|| std::io::Error::other("Clipboard image is invalid or too large"))?;
     // SAFETY: local clock query with no arguments.
     let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let name = format!("Screenshot {:04}-{:02}-{:02} {:02}{:02}{:02}-{:03}.png",
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
     // Reuse the attachment path so conflicts, cancellation, selection and Undo
     // behave like regular pastes, including on a remote connection.
-    Ok(Some(VirtualDrop {
+    Ok(VirtualDrop {
         items: vec![Item {
             index: 0, parts: vec![name], is_dir: false, size: Some(data.len() as u64),
             created: None, accessed: None, written: None,
         }],
         format: 0,
         source: Source::Fetched(vec![Some(Fetched::Bytes(data))]),
-    }))
+    })
 }
 
 fn screenshot_png(bytes: &[u8], png: bool) -> image::ImageResult<Vec<u8>> {

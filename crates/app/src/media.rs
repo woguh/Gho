@@ -262,9 +262,54 @@ enum MediaEvent {
 
 struct GlobalMedia(Entity<MediaStore>);
 
+// Shared by size workers across tabs. No timer or notification when idle.
+static BUSY: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+pub(crate) fn navigation() {
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    if let Ok(mut last) = LAST.lock()
+        && last
+            .replace(Instant::now())
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(240))
+    {
+        interaction();
+    }
+}
+pub(crate) fn interaction() {
+    if let Ok(mut last) = BUSY.lock() {
+        *last = Some(Instant::now());
+    }
+}
+pub(crate) fn yield_background(cancel: &std::sync::atomic::AtomicBool) {
+    // Bound the wait even during continuous scrolling.
+    for _ in 0..10 {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed)
+            || !BUSY
+                .lock()
+                .is_ok_and(|last| last.is_some_and(|t| t.elapsed() < Duration::from_millis(110)))
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
+
 impl Global for GlobalMedia {}
 
+/// Identifies one view into an immutable listing. A weak reference prevents
+/// pointer reuse without retaining a previous folder or any rendered images.
+pub(crate) struct MediaPage {
+    pub entries: std::sync::Weak<Vec<Entry>>,
+    pub dir: PathBuf,
+    pub range: std::ops::Range<usize>,
+    pub px: Option<u32>,
+    pub allowed: bool,
+    pub backwards: bool,
+    pub slots: Vec<Option<usize>>,
+}
+
 pub(crate) struct MediaStore {
+    pub page: Option<MediaPage>,
+    main_visible: usize,
     services: Services,
     /// `None` means loading failed (not retried until the file changes)
     cache: HashMap<MediaKey, Option<Arc<RenderImage>>>,
@@ -282,6 +327,9 @@ pub(crate) struct MediaStore {
     pdfs: Loader<MediaKey>,
     /// Wanted by the main list (in priority order)
     main_wanted: Vec<MediaKey>,
+    last_range: Option<Instant>,
+    prefetch_limit: usize,
+    resume_prefetch: Option<gpui::Task<()>>,
     /// Wanted by the side column (column view's parent), queued after the main list
     side_wanted: Vec<MediaKey>,
     filmstrip: Option<(gpui::EntityId, Vec<MediaKey>)>,
@@ -517,7 +565,12 @@ impl MediaStore {
             icons,
             videos,
             pdfs,
+            page: None,
+            main_visible: 0,
             main_wanted: Vec::new(),
+            last_range: None,
+            prefetch_limit: usize::MAX,
+            resume_prefetch: None,
             side_wanted: Vec::new(),
             filmstrip: None,
             local_disk: HashMap::new(),
@@ -655,6 +708,11 @@ impl MediaStore {
         self.cache.shrink_to_fit();
         self.order = VecDeque::new();
         self.bytes = 0;
+        self.page = None;
+        self.main_visible = 0;
+        self.resume_prefetch = None;
+        self.last_range = None;
+        self.prefetch_limit = usize::MAX;
         self.main_wanted = Vec::new();
         self.side_wanted = Vec::new();
         self.filmstrip = None;
@@ -763,17 +821,19 @@ impl MediaStore {
     // A compressed hit can cost milliseconds to decode. Only spend frame time
     // on visible items and leave all prefetch work to the background loaders.
     pub(crate) fn want_visible(&mut self, keys: Vec<MediaKey>, visible: usize, cx: &mut Context<Self>) {
-        if keys == self.main_wanted {
+        self.page = None;
+        if visible == self.main_visible && keys == self.main_wanted {
             return;
         }
+        self.main_visible = visible;
         let start = Instant::now();
         let mut decoded = false;
         for key in keys.iter().take(visible) {
-            if start.elapsed() > SYNC_DECODE {
-                break;
-            }
             if !key.kind.is_picture() || self.cache.contains_key(key) {
                 continue;
+            }
+            if start.elapsed() > SYNC_DECODE {
+                break;
             }
             if let Some(thumb) = thumb_cache()
                 .in_memory(&key.thumb_key())
@@ -781,6 +841,46 @@ impl MediaStore {
             {
                 self.insert(key.clone(), prepare(thumb), false);
                 decoded = true;
+            }
+        }
+        // Keep a small lead on fast scrolls. Only the replaceable tail waits for
+        // quiet, never visible work, filmstrip, transfer or user actions.
+        let fast = self
+            .last_range
+            .replace(start)
+            .is_some_and(|prev| start.duration_since(prev) < Duration::from_millis(65));
+        self.prefetch_limit = usize::MAX;
+        if fast && visible > 0 && keys.len() > visible + 12 {
+            interaction();
+            self.prefetch_limit = visible + 12;
+            if self.resume_prefetch.is_none() {
+                self.resume_prefetch = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(70))
+                            .await;
+                        if this
+                            .update(cx, |store, _| {
+                                if store.prefetch_limit == usize::MAX {
+                                    return true;
+                                }
+                                if store
+                                    .last_range
+                                    .is_some_and(|t| t.elapsed() < Duration::from_millis(55))
+                                {
+                                    return false;
+                                }
+                                store.prefetch_limit = usize::MAX;
+                                store.apply_wanted();
+                                true
+                            })
+                            .unwrap_or(true)
+                        {
+                            break;
+                        }
+                    }
+                    let _ = this.update(cx, |store, _| store.resume_prefetch = None);
+                }));
             }
         }
         self.main_wanted = keys;
@@ -791,6 +891,11 @@ impl MediaStore {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |this, cx| this.evict(cx)));
         }
+    }
+
+    /// Resolve the latest worker results even if a redraw reused the same slots.
+    pub(crate) fn page_images(&self, page: &MediaPage) -> Vec<Option<Arc<RenderImage>>> {
+        page.slots.iter().map(|slot| slot.and_then(|i| self.main_image(i))).collect()
     }
 
     /// Slot in the original request, before worker queues deduplicate icons.
@@ -825,16 +930,18 @@ impl MediaStore {
     }
 
     fn apply_wanted(&mut self) {
-        let mut seen = HashSet::with_capacity(self.main_wanted.len() + self.side_wanted.len());
+        let mut seen = HashSet::with_capacity(
+            self.main_wanted.len().min(self.prefetch_limit) + self.side_wanted.len(),
+        );
         // Each source already skips unchanged requests. Borrow the originals
         // instead of cloning a second list of every visible and prefetched path.
         let keys = self.filmstrip.iter().flat_map(|(_, keys)| keys.iter())
-            .chain(self.main_wanted.iter())
+            .chain(self.main_wanted.iter().take(self.prefetch_limit))
             .chain(self.side_wanted.iter());
         let (mut thumbs, mut icons, mut videos, mut pdfs) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut folders = Vec::new();
-        let mut recent = Vec::new();
+        let mut recent = Vec::with_capacity(self.cache.len().min(self.main_wanted.len()));
         for key in keys {
             if !seen.insert(key) {
                 continue;
@@ -862,12 +969,10 @@ impl MediaStore {
         self.pdfs.set_wanted(pdfs);
         // Move used entries to the recent end so visible thumbnails aren't evicted.
         // One pass over the eviction queue instead of a full search per visible image.
-        if !recent.is_empty() {
-            if recent.len() == self.order.len() {
-                self.order.clear();
-            } else {
-                self.order.retain(|key| !seen.contains(key));
-            }
+        // When the entire cache is hot there are no older entries to move
+        // ahead of it. Keep its existing order without cloning all the paths.
+        if !recent.is_empty() && recent.len() != self.order.len() {
+            self.order.retain(|key| !seen.contains(key));
             self.order.extend(recent.into_iter().cloned());
         }
     }

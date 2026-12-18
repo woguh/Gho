@@ -63,6 +63,10 @@ mod marquee;
 mod op_view;
 #[path = "explorer_ops.rs"]
 pub(crate) mod ops;
+#[path = "explorer_studio.rs"]
+pub(crate) mod studio;
+#[path = "explorer_extract.rs"]
+mod extract;
 #[path = "explorer_path.rs"]
 mod path_bar;
 #[path = "explorer_preview.rs"]
@@ -861,6 +865,8 @@ pub(crate) struct Explorer {
     pub(crate) closing_quick_look: Option<crate::motion::Leaving<()>>,
     /// Open confirmation dialog (before delete, extension change).
     pub(crate) confirm: Option<confirm::Confirm>,
+    studio: Option<Box<studio::Panel>>,
+    zip_pick: Option<Box<extract::Pick>>,
     pending_conflict: Option<crate::transfer::Conflict>,
     /// A cancelled confirmation fading out.
     pub(crate) closing_confirm: Option<crate::motion::Leaving<confirm::Confirm>>,
@@ -1195,6 +1201,8 @@ impl Explorer {
             video_look: None,
             closing_quick_look: None,
             confirm: None,
+            studio: None,
+            zip_pick: None,
             pending_conflict: None,
             closing_confirm: None,
             folder_sizes: sizes::FolderSizes::default(),
@@ -1516,6 +1524,9 @@ impl Explorer {
         select: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
+        crate::media::navigation();
+        self.studio = None;
+        self.zip_pick = None;
         self.wheel_scroll.cancel();
         self.search_wheel_scroll.cancel();
         // A network location was opened, so the NAS is awake and global search can refresh its
@@ -2555,6 +2566,15 @@ impl Explorer {
         !self.search_mode && !self.query.trim().is_empty()
     }
 
+    fn filter_entries(entries: &[Entry], query: &Query, label: Option<studio::TagQuery>) -> Vec<Entry> {
+        if let Some(label) = label {
+            let tagged = label.select(entries);
+            filter_by_query(&tagged, query).unwrap_or(tagged)
+        } else {
+            filter_by_query(entries, query).unwrap_or_default()
+        }
+    }
+
     fn ensure_filtered(&mut self, cx: &mut Context<Self>) {
         if !self.is_filtering() {
             self.filtered = None;
@@ -2576,14 +2596,19 @@ impl Explorer {
             return;
         }
         let entries = Arc::clone(&model.entries);
-        let query = Query::parse(&self.query, crate::win::clock());
+        let (label, text) = studio::tag_query(&self.query, self.current_path(), cx)
+            .map_or((None, self.query.as_str()), |(label, rest)| (Some(label), rest));
+        let query = Query::parse(text, crate::win::clock());
         if query.content_needle().is_some() {
-            self.start_content_filter(key, entries, query, cx);
+            self.start_content_filter(key, entries, query, label, cx);
             return;
         }
         self.content_filter = None;
-        if entries.len() <= INLINE_FILTER_MAX {
-            let result = filter_by_query(&entries, &query).unwrap_or_default();
+        let inline = entries.len() <= INLINE_FILTER_MAX
+            && !label.as_ref().is_some_and(studio::TagQuery::large);
+        let filter = move || Self::filter_entries(&entries, &query, label);
+        if inline {
+            let result = filter();
             self.filtered = Some(Filtered {
                 key,
                 entries: Arc::new(result),
@@ -2597,7 +2622,7 @@ impl Explorer {
         self.filter_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { filter_by_query(&entries, &query).unwrap_or_default() })
+                .spawn(async move { filter() })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.filter_inflight = None;
@@ -3176,6 +3201,9 @@ impl Explorer {
                     .set_key_file(&url, place.key_file.clone());
             }
         }
+        if self.query.trim().starts_with("tag:") {
+            self.refresh_tag_query(cx);
+        }
         self.density = settings.density;
         if let Some(size) = settings.icon_grid_size {
             self.set_icon_size(size);
@@ -3362,6 +3390,10 @@ impl Explorer {
 
     /// Esc: clears the filter first, then the selection.
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.studio.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.close_view_options(cx) {
             return;
         }

@@ -3251,3 +3251,25 @@ mod drag_tests {
         assert_eq!(common_parent(&[]), None);
     }
 }
+
+/// Copy-only drag from Quick Look. Do not enable asynchronous shell transfers:
+/// the source is a temporary directory owned by the caller until drop returns.
+pub(crate) fn drag_zip_members(paths: &[PathBuf]) -> Result<(), ShellError> {
+    use windows::Win32::{
+        System::Ole::{DROPEFFECT_COPY, IDropSource},
+        UI::Shell::SHDoDragDrop,
+    };
+    // SAFETY: OLE is initialized on the window thread. The data object and
+    // staged files are kept alive through the synchronous shell drag.
+    unsafe {
+        let data = drag_data_object(paths)?;
+        add_hdrop(&data, paths)?;
+        SHDoDragDrop(None, &data, None::<&IDropSource>, DROPEFFECT_COPY)?;
+    }
+    Ok(())
+}
+pub(crate) fn left_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    // SAFETY: VK_LBUTTON is a valid virtual key.
+    unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0 }
+}
