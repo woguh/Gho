@@ -453,6 +453,9 @@ pub(crate) struct Settings {
     /// Space hands the item to QuickLook (QL-Win) instead of Gho's Quick Look (offered only
     /// when it is installed).
     pub(crate) space_quicklook: bool,
+    /// Last audible Quick Look level, in percent. Muting keeps this value.
+    pub(crate) audio_volume: u8,
+    pub(crate) audio_muted: bool,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
     pub(crate) global_search: bool,
     /// Global search skips build and package cache folders (`node_modules`, Rust `target`, ...).
@@ -663,6 +666,8 @@ impl Default for Settings {
             density: Density::default(),
             preview_pane: false,
             space_quicklook: false,
+            audio_volume: 80,
+            audio_muted: false,
             global_search: false,
             search_network: Vec::new(),
             search_network_auto: true,
@@ -1190,6 +1195,20 @@ impl SettingsStore {
         }
     }
 
+    /// Audio updates its own controls. Avoid cloning all preferences and
+    /// invalidating every window on each step of a volume drag.
+    pub(crate) fn set_audio_volume(&mut self, percent: u8, muted: bool, cx: &mut Context<Self>) {
+        let level = percent.clamp(1, 100);
+        if (self.settings.audio_volume, self.settings.audio_muted) == (level, muted) {
+            return;
+        }
+        self.settings.audio_volume = level;
+        self.settings.audio_muted = muted;
+        if self.loaded {
+            self.schedule_save(cx);
+        }
+    }
+
     pub(crate) fn set_sidebar_icon_size(&mut self, value: u8, cx: &mut Context<Self>) {
         let size = value.clamp(16, 36);
         if self.settings.sidebar_icon_size == size {
@@ -1690,6 +1709,24 @@ mod tests {
         bytes.extend_from_slice(br#"{"global_search": true, "show_hidden": true}"#);
         let s = parse_settings(&bytes, Path::new("settings.json")).unwrap();
         assert!(s.global_search && s.show_hidden);
+    }
+
+    #[gpui::test]
+    fn quick_look_volume_survives_save_and_older_settings(cx: &mut gpui::TestAppContext) {
+        let path = Path::new("settings.json");
+        let old = parse_settings(b"{}", path).unwrap();
+        assert_eq!((old.audio_volume, old.audio_muted), (80, false));
+        cx.update(|cx| {
+            let store = SettingsStore::init(None, cx);
+            store.update(cx, |store, cx| {
+                for muted in [false, true] {
+                    store.set_audio_volume(37, muted, cx);
+                    let bytes = serde_json::to_vec(&store.settings).unwrap();
+                    let saved = parse_settings(&bytes, path).unwrap();
+                    assert_eq!((saved.audio_volume, saved.audio_muted), (37, muted));
+                }
+            });
+        });
     }
 
     /// Changed shortcuts are written to the file and read back; files from before have none.

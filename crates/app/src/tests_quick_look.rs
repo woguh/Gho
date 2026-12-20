@@ -27,7 +27,7 @@ fn photo_strip_is_bounded_clickable_and_closes(cx: &mut TestAppContext) {
         cx.run_until_parked();
         let loaded = loaded_media(&view, cx);
         let photos = loaded.iter().filter(|(_, kind)| *kind == MediaKind::Thumbnail).count();
-        assert!(photos <= 7, "strip requested too many photos");
+        assert!(photos <= 5, "strip requested too many photos");
         if loaded.iter().any(|(path, kind)| path.ends_with("02.png") && *kind == MediaKind::Thumbnail) {
             break;
         }
@@ -60,7 +60,8 @@ fn photo_zoom_shares_one_decode_and_resets_on_navigation(cx: &mut TestAppContext
     assert!(level.is_none());
     let stage = cx.debug_bounds("ql-image").unwrap();
     let controls = cx.debug_bounds("ql-zoom").unwrap();
-    assert!(controls.origin.y >= stage.origin.y + stage.size.height);
+    assert!(stage.contains(&controls.center()));
+    assert!(controls.right() < cx.debug_bounds("photo-strip").unwrap().left());
     click_drawn(cx, "ql-zoom");
     assert_eq!(state(cx), (Some(1.), generation + 1));
     for _ in 0..4 {
@@ -69,6 +70,17 @@ fn photo_zoom_shares_one_decode_and_resets_on_navigation(cx: &mut TestAppContext
     let (level, reads) = state(cx);
     assert!(level.unwrap() > 2.);
     assert_eq!(reads, generation + 1);
+    assert!(cx.debug_bounds("ql-zoom").is_none());
+    assert!(cx.debug_bounds("photo-strip").is_none());
+    assert_eq!(cx.debug_bounds("ql-image").unwrap(), stage);
+    // A moving touchpad must not flash the controls between scroll events.
+    cx.simulate_mouse_move(controls.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-zoom").is_none());
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    }
     click_drawn(cx, "ql-zoom-out");
     assert!(state(cx).0 < level);
     cx.simulate_keystrokes("ctrl-0");
@@ -82,6 +94,77 @@ fn photo_zoom_shares_one_decode_and_resets_on_navigation(cx: &mut TestAppContext
     assert_eq!(state(cx).0, Some(2.));
     click_drawn(cx, "ql-zoom");
     assert!(state(cx).0.is_none());
+}
+
+#[gpui::test]
+fn quick_look_photo_tools_idle_expand_rotate_and_reset(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\photos", vec![file("a.png", 100), file("b.png", 100)]);
+    for name in ["a.png", "b.png"] {
+        fs.set_content(PathBuf::from(r"C:\photos").join(name), png_bytes(120, 80));
+    }
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\photos");
+    wait_until(cx, &view, "load", loaded(r"C:\photos"));
+    cx.simulate_keystrokes("down space");
+    wait_until(cx, &view, "preview", previewed);
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    let initial = cx.debug_bounds("quick-look").unwrap();
+    assert_eq!(initial.size.width, crate::theme::ql_max_w());
+    for width in [1024., 860., 780., 660., 520., 360.] {
+        cx.simulate_resize(gpui::size(px(width), px(520.)));
+        cx.run_until_parked();
+        let tools = cx.debug_bounds("ql-zoom-pill").unwrap();
+        let strip = cx.debug_bounds("photo-strip").unwrap();
+        let info = cx.debug_bounds("ql-file-details").unwrap();
+        assert!(tools.right() < info.left());
+        assert!(strip.bottom() < tools.top() || (tools.right() < strip.left() && strip.right() < info.left()));
+    }
+    let stage = cx.debug_bounds("ql-image").unwrap();
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-zoom").is_none());
+    cx.simulate_mouse_move(stage.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    click_drawn(cx, "ql-expand");
+    assert!(cx.debug_bounds("ql-image").unwrap().size.height > stage.size.height);
+    click_drawn(cx, "ql-expand");
+    assert_eq!(cx.debug_bounds("ql-image").unwrap(), stage);
+    click_drawn(cx, "ql-rotate-right");
+    wait_until(cx, &view, "clockwise", |v| v.zoom.photo_turns() == 1);
+    click_drawn(cx, "ql-rotate-left");
+    assert_eq!(view.update(cx, |v, _| v.zoom.photo_turns()), 0);
+    click_drawn(cx, "ql-rotate-left");
+    wait_until(cx, &view, "counterclockwise", |v| v.zoom.photo_turns() == 3);
+    click_drawn(cx, "ql-next-item");
+    wait_until(cx, &view, "new photo", |v| v.preview.as_ref().is_some_and(|p| p.entry.name.as_ref() == "b.png"));
+    assert_eq!(view.update(cx, |v, _| v.zoom.photo_turns()), 0);
+}
+
+#[gpui::test]
+fn quick_look_audio_transport_stays_centered(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\music", vec![file("long-song-name-123456789.wav", 100), file("b.wav", 110)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\music");
+    wait_until(cx, &view, "load", loaded(r"C:\music"));
+    cx.simulate_keystrokes("down space");
+    for width in [1280., 585., 440., 340.] {
+        cx.simulate_resize(gpui::size(px(width), px(540.)));
+        cx.run_until_parked();
+        let card = cx.debug_bounds("quick-look").unwrap();
+        let wave = cx.debug_bounds("audio-waveform").unwrap();
+        let play = cx.debug_bounds("audio-play").unwrap();
+        let sound = cx.debug_bounds("audio-volume").unwrap();
+        assert!(card.size.height < px(320.));
+        assert!(wave.size.height > px(60.) && wave.bottom() < play.top());
+        assert!((play.center().x - card.center().x).abs() < px(1.5));
+        assert!(card.contains(&sound.center()) && sound.size.width > px(48.));
+        assert!(sound.left() > play.right() || sound.top() >= play.bottom());
+        assert!(cx.debug_bounds("audio-back").unwrap().right() < play.left());
+        assert!(cx.debug_bounds("audio-forward").unwrap().left() > play.right());
+    }
+    click_drawn(cx, "ql-next-item");
+    assert!(view.update(cx, |v, _| v.cursor == Some(1)));
 }
 
 fn previewed(v: &Explorer) -> bool {

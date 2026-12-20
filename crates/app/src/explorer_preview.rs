@@ -216,6 +216,12 @@ pub(crate) struct Preview {
     pub(crate) body: PreviewBody,
 }
 
+impl Preview {
+    fn is_photo(&self) -> bool {
+        matches!(self.body, PreviewBody::Image { .. }) && file_kind(&self.entry) == FileKind::Image
+    }
+}
+
 /// Content loaded in the background.
 pub(crate) enum PreviewData {
     Image {
@@ -827,6 +833,9 @@ impl Explorer {
                 .is_some_and(|audio| audio.is_for(&path, &entry))
             {
                 self.audio_look.take();
+                self.preview_task = None;
+                self.reset_zoom(cx);
+                self.preview_gen += 1;
                 self.set_preview(
                     Some(Preview {
                         path: path.clone(),
@@ -980,6 +989,10 @@ impl Explorer {
     /// browsing images.
     fn set_preview(&mut self, preview: Option<Preview>, cx: &mut Context<Self>) {
         self.zip_pick = None;
+        if self.preview.as_ref().map(|p| &p.path) != preview.as_ref().map(|p| &p.path) {
+            self.preview_scroll.set_offset(point(px(0.), px(0.)));
+            self.look_scroll.set_offset(point(px(0.), px(0.)));
+        }
         match self.preview.take() {
             Some(Preview {
                 body: PreviewBody::Image { image, .. },
@@ -999,11 +1012,6 @@ impl Explorer {
                 ..
             }) => view.drop_thumb(cx),
             _ => {}
-        }
-        // Different item: scroll back to the top.
-        if self.preview.as_ref().map(|p| &p.path) != preview.as_ref().map(|p| &p.path) {
-            self.preview_scroll.set_offset(point(px(0.), px(0.)));
-            self.look_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.preview = preview;
     }
@@ -1088,6 +1096,9 @@ impl Explorer {
                 PreviewData::Unreadable(reason) => PreviewBody::Unreadable(reason.into()),
                 PreviewData::Nothing => PreviewBody::Nothing,
             };
+            if self.quick_look && preview.is_photo() {
+                self.show_photo_controls(cx);
+            }
             cx.notify();
         }
     }
@@ -1222,16 +1233,20 @@ impl Explorer {
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         self.quick_look = !self.quick_look;
         self.zip_pick = None;
-        if !self.quick_look {
-            let owner = cx.entity_id();
-            self.media.update(cx, |store, _| store.want_filmstrip(owner, Vec::new()));
-            self.audio_look.take();
-            self.video_look.take();
-        }
         if self.quick_look {
             self.closing_quick_look = None;
+            if self.preview.as_ref().is_some_and(|p| p.is_photo()) {
+                self.show_photo_controls(cx);
+            }
         } else {
-            crate::motion::Leaving::start(self, (), |this| &mut this.closing_quick_look, cx);
+            let owner = cx.entity_id();
+            self.media.update(cx, |store, _| store.want_filmstrip(owner, Vec::new()));
+            self.zoom.overlay.sleeper = None;
+            self.video_look.take();
+            // Audio must stop immediately. Its empty fallback would flash a document-sized card.
+            if self.audio_look.take().is_none() {
+                crate::motion::Leaving::start(self, (), |this| &mut this.closing_quick_look, cx);
+            }
             if self.closing_quick_look.is_some() {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor()
@@ -1259,6 +1274,7 @@ impl Explorer {
             pdf.quick_look.clear_images(cx);
         }
         self.reset_zoom(cx);
+        self.zoom.expanded = false;
         self.zoom.doc = DOC_ZOOM_NORMAL;
         self.zoom.wheel = 0.;
         if !self.preview_pane {
@@ -2789,13 +2805,15 @@ impl Explorer {
     /// Never enumerate a directory or decode full images on the render thread.
     fn photo_strip(&self, card: gpui::Size<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cursor = self.current_cursor()?;
-        if !self.show_thumbnails || card.height < theme::scaled_px(300.) {
+        if !self.show_thumbnails || card.height < theme::scaled_px(270.) {
             return None;
         }
-        let edge = theme::scaled_px(44.);
+        let edge = theme::scaled_px(if card.width >= theme::scaled_px(900.) { 48. } else { 40. });
         let gap = theme::s_4();
-        let slots = [7usize, 5, 3].into_iter()
-            .find(|&count| (edge + gap) * count as f32 + theme::s_12() <= card.width)?;
+        let stacked = card.width < theme::scaled_px(730.);
+        let room = if stacked { card.width } else { card.width - theme::scaled_px(580.) };
+        let slots = [5usize, 3].into_iter()
+            .find(|&count| (edge + gap) * count as f32 + theme::s_16() <= room)?;
         let view = if self.search_mode { None } else { self.view() };
         let results = self.search_results.as_ref();
         let entry_at = |ix: usize| {
@@ -2884,14 +2902,15 @@ impl Explorer {
             let owner = cx.entity_id();
             self.media.update(cx, |store, _| store.want_filmstrip(owner, keys));
         }
-        Some(div().id("photo-strip").debug_selector(|| "photo-strip".to_owned())
-            .h(photo_strip_height()).flex_none().flex().items_center().justify_center()
-            .gap(gap).children(tiles).into_any_element())
+        let tray = floating_panel("photo-strip", cx).debug_selector(|| "photo-strip".to_owned())
+            .p(theme::s_4()).gap(gap).children(tiles);
+        Some(div().absolute().left_0().w_full().flex().justify_center()
+            .bottom(if stacked { theme::scaled_px(56.) } else { theme::s_12() })
+            .child(tray).into_any_element())
     }
 
-    /// Quick Look: a large card over the dimmed window. Images and PDFs sit edge to edge on a
-    /// stage; the title bar names the item and holds its actions; the bottom bar shows the keys
-    /// and where the item is in the list. Arrow keys still move the cursor and the card follows.
+    /// Keep the image stage fixed as tools appear and disappear. The audio
+    /// player has its own compact proportions, independent of the document card.
     pub(super) fn render_quick_look(
         &self,
         window: &Window,
@@ -2904,10 +2923,23 @@ impl Explorer {
         };
         let preview = self.preview.as_ref()?;
         let viewport = window.viewport_size();
-        let size = look_card(viewport);
-        let strip = self.photo_strip(size, cx);
-        self.zoom.strip_height.set(if strip.is_some() { photo_strip_height() } else { px(0.) });
-        let cover = if strip.is_none() && self.quick_look {
+        let photo = preview.is_photo();
+        let audio = self.audio_look.is_some();
+        let expanded = photo && self.zoom.expanded;
+        let size = if audio {
+            audio_card(viewport)
+        } else if photo || (matches!(preview.body, PreviewBody::Loading(_))
+            && file_kind(&preview.entry) == FileKind::Image)
+        {
+            photo_card(viewport, self.zoom.expanded)
+        } else {
+            look_card(viewport)
+        };
+        let opacity = if photo { self.zoom.overlay.opacity(Instant::now(), window) } else { 1. };
+        let show_tools = photo && opacity > 0.;
+        let strip = if show_tools { self.photo_strip(size, cx) } else { None };
+        // Retain the bounded filmstrip while hidden to avoid thumbnail churn on wheel zoom.
+        let cover = if !photo && self.quick_look {
             let owner = cx.entity_id();
             let key = self.audio_look.as_ref().and_then(|_| {
                 crate::media::MediaKey::at(preview.path.clone(), &preview.entry, Some(128))
@@ -2920,6 +2952,7 @@ impl Explorer {
         } else { None };
         let card = div()
             .id("quick-look")
+            .debug_selector(|| "quick-look".into())
             .a11y_lazy(gpui::Role::Dialog, || preview.entry.name.to_string())
             .w(size.width)
             .h(size.height)
@@ -2933,7 +2966,7 @@ impl Explorer {
             .text_size(theme::fs_14())
             .text_color(theme::text())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(self.quick_look_header(preview, cx))
+            .when(!expanded, |card| card.child(self.quick_look_header(preview, size.width, cover, cx)))
             .child(
                 div()
                     .relative()
@@ -2942,19 +2975,29 @@ impl Explorer {
                     .flex()
                     .flex_col()
                     .child(if let Some(audio) = &self.audio_look {
-                        audio.render(size.width, cover)
+                        audio.render(size)
                     } else if crate::video_preview::supports(&preview.path, &preview.entry) {
                         self.quick_look_video(preview, size.width, window, cx)
                     } else {
                         self.quick_look_middle(preview, window, cx)
                             .into_any_element()
                     })
-                    .children(self.quick_look_arrow(false, cx))
-                    .children(self.quick_look_arrow(true, cx)),
+                    .when(!audio && !photo, |stage| stage
+                        .children(self.quick_look_arrow(false, false, cx))
+                        .children(self.quick_look_arrow(true, false, cx)))
+                    .when(show_tools, |stage| stage.child(
+                        div().absolute().top_0().left_0().size_full().opacity(opacity)
+                            .children(self.quick_look_arrow(false, true, cx))
+                            .children(self.quick_look_arrow(true, true, cx))
+                            .children(self.photo_tools(preview, size.width, window.scale_factor(), cx))
+                            .children(strip)
+                            .when(expanded, |layer| layer.child(div().absolute().top_0().left_0()
+                                .w_full().bg(floating_fill())
+                                .child(self.quick_look_header(preview, size.width, None, cx))))
+                    )),
             )
-            .children(strip)
-            .when(self.audio_look.is_none() && self.video_look.is_none(), |card| {
-                card.child(self.quick_look_footer(preview, size.width, window.scale_factor(), cx))
+            .when(!photo && !audio && self.video_look.is_none(), |card| {
+                card.child(self.quick_look_footer(preview, size.width))
             });
         if let Some(id) = leaving {
             // Dismissed: veil and card fade out together. The veil lets clicks through to the list
@@ -2991,6 +3034,14 @@ impl Explorer {
             // The wheel belongs to Quick Look (it scrolls documents and zooms images); the list
             // must not scroll underneath.
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .when(photo, |veil| veil.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.zoom.overlay.pointer != Some(event.position) && event.pressed_button.is_none() {
+                    this.zoom.overlay.pointer = Some(event.position);
+                    if this.zoom.overlay.phase != ToolPhase::Zooming {
+                        this.show_photo_controls(cx);
+                    }
+                }
+            })))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_quick_look(cx)))
             .child(crate::motion::appear(
                 card,
@@ -3009,14 +3060,15 @@ impl Explorer {
         )
     }
 
-    fn quick_look_arrow(&self, forward: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn quick_look_arrow(&self, forward: bool, photo: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cursor = self.current_cursor()?;
         let available = if forward {
             cursor + 1 < self.list_len()
         } else {
             cursor > 0
         };
-        if !available {
+        let audio = self.audio_look.is_some();
+        if !available && !audio {
             return None;
         }
         let (id, label, rotation) = if forward {
@@ -3032,37 +3084,43 @@ impl Explorer {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
-                .absolute()
-                .top(gpui::relative(0.5))
-                .mt(-theme::h_ctl() / 2.)
-                .when(forward, |d| d.right(theme::s_12()))
-                .when(!forward, |d| d.left(theme::s_12()))
+                .when(!audio, |d| d.absolute()
+                    .top(gpui::relative(0.5))
+                    .mt(-theme::h_ctl() / 2.)
+                    .when(forward, |d| d.right(theme::s_12()))
+                    .when(!forward, |d| d.left(theme::s_12())))
                 .size(theme::h_ctl())
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(theme::R_FULL)
                 .occlude()
-                .bg(theme::preview_arrow_fill())
-                .border_1()
-                .border_color(theme::preview_arrow_edge())
-                .shadow(theme::elev_float())
-                .cursor_pointer()
-                .hover(|d| d.bg(theme::media_white()))
-                .active(|d| d.bg(theme::preview_arrow_fill()))
-                .children(crate::liquid_glass::soft_hover(theme::R_FULL))
-                .a11y_button(label.clone())
+                .border_1().cursor_pointer()
+                .when(photo, |d| d.on_hover(cx.listener(PhotoOverlay::hover)).size(theme::scaled_px(36.)).mt(-theme::scaled_px(18.))
+                    .bg(floating_fill()).border_color(theme::line_strong())
+                    .hover(|s| s.bg(theme::overlay()).border_color(theme::signal_line()))
+                    .active(|s| s.bg(theme::selection())))
+                .when(audio, |d| d.size(theme::h_ctl_sm()).rounded(theme::r_8())
+                    .border_color(theme::line()).hover(|s| s.bg(theme::wash())))
+                .when(!photo && !audio, |d| d.bg(theme::preview_arrow_fill())
+                    .border_color(theme::preview_arrow_edge())
+                    .shadow(theme::elev_float())
+                    .hover(|s| s.bg(theme::media_white()))
+                    .active(|s| s.bg(theme::preview_arrow_fill()))
+                    .children(crate::liquid_glass::soft_hover(theme::R_FULL)))
+                .a11y_button(label.clone()).a11y_disabled(!available)
                 .tooltip(super::tooltip(label.into_owned()))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .when(!available, |d| d.opacity(0.4).cursor_default())
+                .when(available, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.look_step(forward, cx);
-                }))
+                })))
                 .child(
                     gpui::svg()
                         .path(crate::assets::Icon::ChevronRight.path())
                         .size(theme::icon())
-                        .text_color(theme::preview_arrow_ink())
+                        .text_color(if photo || audio { theme::text() } else { theme::preview_arrow_ink() })
                         .with_transformation(gpui::Transformation::rotate(gpui::radians(rotation))),
                 )
                 .into_any_element(),
@@ -3085,6 +3143,7 @@ impl Explorer {
             .border_y_1()
             .border_color(theme::line())
             .bg(look_backdrop(preview))
+            .when(preview.is_photo() && !self.zoom.expanded, theme::preview_corners)
             .child(self.quick_look_body(preview, window, cx))
             .children(self.doc_zoom_chip(preview, cx))
             .child(Self::look_wheel_capture(cx))
@@ -3236,8 +3295,22 @@ impl Explorer {
         )
     }
 
-    /// Keep photo controls off the image. The center control alternates between fit and 1:1.
-    fn photo_controls(&self, width: u32, height: u32, scale: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn item_position(&self) -> String {
+        t!(
+            "preview.position",
+            index = arke_core::format::format_count(self.current_cursor().map_or(0, |i| i + 1)),
+            total = arke_core::format::format_count(self.list_len()),
+        ).into_owned()
+    }
+
+    fn photo_tools(&self, preview: &Preview, card_width: Pixels, scale: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let PreviewBody::Image { width, height, .. } = preview.body else { return None };
+        let size = format_size(preview.entry.size);
+        let details = if preview.entry.extension() == "svg" { size }
+            else { format!("{size}  ·  {width} × {height}") };
+        let position = self.item_position();
+        let (width, height) = self.zoom.rotation.dimensions(width, height);
+        let tight = card_width < theme::scaled_px(400.);
         let fit = self.photo_fit(width, height, scale);
         let min = fit.size.width / actual_size(width, height, scale).width;
         let level = if self.zoom.on { self.zoom.scale.max(min) } else { min };
@@ -3247,77 +3320,87 @@ impl Explorer {
             } else {
                 ("ql-zoom-out", "Zoom out (Ctrl+-)", "−", level > min)
             };
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .a11y_button(label)
+            photo_button(id, label)
                 .a11y_disabled(!enabled)
-                .size(theme::h_ctl_sm())
-                .rounded(theme::R_FULL)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(theme::fs_14())
-                .tooltip(super::tooltip(label))
-                .when(!enabled, |d| d.opacity(0.4))
-                .when(enabled, |d| d.cursor_pointer()
-                    .hover(|s| s.bg(theme::wash_strong()))
-                    .active(|s| s.bg(theme::selection()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        let center = this.zoom.view.get().center();
-                        this.wheel_zoom(center, if up { 1. } else { -1. }, window.scale_factor(), cx);
-                        cx.stop_propagation();
-                    })))
+                .text_size(theme::fs_15())
+                .when(!enabled, |d| d.opacity(0.4).cursor_default())
+                .when(enabled, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    let center = this.zoom.view.get().center();
+                    this.wheel_zoom(center, if up { 1. } else { -1. }, window.scale_factor(), cx);
+                    this.show_photo_controls(cx);
+                    cx.stop_propagation();
+                })))
                 .child(symbol)
         };
-        let tip = if self.zoom.on {
-            "Fit to window (Ctrl+0)"
-        } else if min >= 1. {
-            "Zoom to 200%"
-        } else {
-            "Actual size (100%)"
+        let turn = |clockwise: bool, cx: &mut Context<Self>| {
+            let (id, label, icon) = if clockwise {
+                ("ql-rotate-right", "Rotate right", crate::assets::Icon::Refresh)
+            } else {
+                ("ql-rotate-left", "Rotate left", crate::assets::Icon::RotateLeft)
+            };
+            photo_button(id, label)
+                .child(gpui::svg().path(icon.path()).size(theme::icon()).text_color(theme::text()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.turn_preview(clockwise, cx);
+                    cx.stop_propagation();
+                }))
         };
-        let label = if !self.zoom.on && min < 0.995 {
-            format!("{}  {:.0}%", t!("preview.zoom_fit"), level * 100.)
+        let tip = if self.zoom.on { "Fit to window (Ctrl+0)" }
+            else if min >= 1. { "Zoom to 200%" } else { "Actual size (100%)" };
+        let label = if !self.zoom.on && !tight {
+            format!("{} ({:.0}%)", t!("preview.zoom_fit"), level * 100.)
         } else {
             format!("{:.0}%", level * 100.)
         };
-        div()
-            .id("ql-zoom-pill")
-            .flex()
-            .flex_none()
-            .items_center()
-            .rounded(theme::R_FULL)
-            .p(theme::s_2())
-            .bg(theme::wash())
-            .text_color(theme::text())
+        let separator = || div().w(px(1.)).h(theme::s_16()).mx(theme::s_4()).bg(theme::line_strong());
+        let tools = floating_panel("ql-zoom-pill", cx)
+            .debug_selector(|| "ql-zoom-pill".into()).p(theme::s_4())
             .child(step(false, cx))
-            .child(div()
-                .id("ql-zoom")
-                .debug_selector(|| "ql-zoom".into())
-                .a11y_button(format!("{label}, {tip}"))
-                .tooltip(super::tooltip(tip))
-                .w(theme::scaled_px(68.))
-                .h(theme::h_ctl_sm())
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme::R_FULL)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::wash_strong()))
+            .child(photo_button("ql-zoom", tip)
+                .w(theme::scaled_px(if tight { 48. } else { 72. }))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.toggle_zoom(this.zoom.view.get().center(), window.scale_factor(), cx);
+                    this.show_photo_controls(cx);
                     cx.stop_propagation();
                 }))
                 .child(label))
             .child(step(true, cx))
-            .into_any_element()
+            .child(separator())
+            .child(turn(false, cx))
+            .child(turn(true, cx));
+        let (expand, icon) = if self.zoom.expanded {
+            ("Restore preview", crate::assets::Icon::WinRestore)
+        } else {
+            ("Expand preview", crate::assets::Icon::ExpandPhoto)
+        };
+        let summary = floating_panel("ql-file-details", cx)
+            .debug_selector(|| "ql-file-details".into()).p(theme::s_4())
+            .tooltip(super::tooltip(format!("{details}  ·  {position}")))
+            .when(card_width >= theme::scaled_px(555.), |d| d
+                .child(div().ml(theme::s_4()).max_w(theme::scaled_px(138.)).truncate().child(details))
+                .child(separator()))
+            .child(photo_button("ql-expand", expand)
+                .child(gpui::svg().path(icon.path()).size(theme::icon()).text_color(theme::text()))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.zoom.expanded = !this.zoom.expanded;
+                    this.zoom.motion.set(None);
+                    this.show_photo_controls(cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                })))
+            .when(!tight, |d| d.child(separator())
+                .child(div().max_w(theme::scaled_px(70.)).mr(theme::s_4()).truncate().child(position)));
+        Some(div().absolute().bottom(theme::s_12()).left_0().w_full()
+            .px(theme::s_12()).flex().items_center().justify_between()
+            .child(tools).child(summary).into_any_element())
     }
 
     /// Quick Look title bar: kind icon, name over a details line (type, size, modified...), then
     /// Open, Open with, Show in folder (search results) and Close. A name too long for the bar
     /// shows whole on hover.
-    fn quick_look_header(&self, preview: &Preview, cx: &mut Context<Self>) -> impl IntoElement {
+    fn quick_look_header(
+        &self, preview: &Preview, width: Pixels, cover: Option<Arc<RenderImage>>, cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let leaf = arke_core::tree::leaf(&preview.entry.name);
         let name = if leaf.len() == preview.entry.name.len() {
             SharedString::from(Arc::clone(&preview.entry.name))
@@ -3325,19 +3408,22 @@ impl Explorer {
             SharedString::from(leaf.to_owned())
         };
         let is_dir = preview.entry.is_dir_like();
+        let compact = width < theme::scaled_px(440.);
+        let audio = self.audio_look.is_some();
         div()
             .h(theme::h_bar())
             .flex_none()
             .flex()
             .items_center()
-            .gap(theme::s_12())
-            .pl(theme::s_16())
+            .gap(if compact { theme::s_4() } else { theme::s_12() })
+            .pl(if compact { theme::s_8() } else { theme::s_16() })
             .pr(theme::s_8())
-            .child(kind_icon_for_extension(
-                file_kind(&preview.entry),
-                preview.entry.extension(),
-                theme::icon_lg(),
-            ))
+            .when(!compact, |d| d.child(match cover {
+                Some(image) => img(image).size(theme::h_ctl()).flex_none()
+                    .rounded(theme::r_4()).object_fit(ObjectFit::Cover).into_any_element(),
+                None => kind_icon_for_extension(file_kind(&preview.entry),
+                    preview.entry.extension(), if audio { theme::h_ctl() } else { theme::icon_lg() }),
+            }))
             .child(
                 div()
                     .flex_1()
@@ -3365,7 +3451,10 @@ impl Explorer {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(theme::s_4())
+                    .gap(if compact { px(0.) } else { theme::s_4() })
+                    .when(audio, |d| d
+                        .children(self.quick_look_arrow(false, false, cx))
+                        .children(self.quick_look_arrow(true, false, cx)))
                     .child(open_button(
                         "ql-open",
                         false,
@@ -3420,16 +3509,15 @@ impl Explorer {
     /// The details under the name: type, document information, and modified date.
     fn look_meta(&self, preview: &Preview) -> String {
         let entry = &preview.entry;
+        if self.audio_look.is_some() {
+            return format!("{} · {}", entry.extension().to_ascii_uppercase(), format_size(entry.size));
+        }
         let mut parts = vec![type_label(entry)];
         // Keep the stage as tall as possible. The native transport replaces
         // the usual footer, so keep size and item position by the file name.
-        if self.audio_look.is_some() || self.video_look.is_some() {
+        if self.video_look.is_some() {
             parts.push(format_size(entry.size));
-            parts.push(t!(
-                "preview.position",
-                index = arke_core::format::format_count(self.current_cursor().map_or(0, |i| i + 1)),
-                total = arke_core::format::format_count(self.list_len()),
-            ).into_owned());
+            parts.push(self.item_position());
         }
         match &preview.body {
             PreviewBody::Folder { total, .. } => {
@@ -3461,14 +3549,7 @@ impl Explorer {
     }
 
     /// Keep file metadata centered, even when the optional hints or item counter change width.
-    fn quick_look_footer(&self, preview: &Preview, width: Pixels, scale: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let controls = match &preview.body {
-            PreviewBody::Image { width: w, height: h, .. } if file_kind(&preview.entry) == FileKind::Image =>
-                Some(self.photo_controls(*w, *h, scale, cx)),
-            _ => None,
-        };
-        let photo = controls.is_some();
-        let compact = photo && width < theme::scaled_px(540.);
+    fn quick_look_footer(&self, preview: &Preview, width: Pixels) -> impl IntoElement + use<> {
         let entry = &preview.entry;
         let details = if entry.is_dir_like() {
             None
@@ -3514,18 +3595,15 @@ impl Explorer {
                     .items_center()
                     .gap(theme::s_8())
                     .overflow_hidden()
-                    .when(compact, |d| d.flex_none())
-                    .children(controls)
-                    .when(!photo && width >= look_hints_min_w() + theme::scaled_px(120.), |d| {
+                    .when(width >= look_hints_min_w() + theme::scaled_px(120.), |d| {
                         d.child(hint(&["↑", "↓"], t!("preview.ql_key_move").into_owned()))
                             .when(pages, |d| {
                                 d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
                             })
                     })
-                    .when(!photo && width >= theme::scaled_px(640.), |d| {
+                    .when(width >= theme::scaled_px(640.), |d| {
                         d.child(
-                            if self.audio_look.is_some()
-                                || crate::video_preview::supports(&preview.path, &preview.entry)
+                            if crate::video_preview::supports(&preview.path, &preview.entry)
                             {
                                 hint(&["Space"], "Play / pause".to_owned())
                             } else {
@@ -3542,7 +3620,6 @@ impl Explorer {
                     .tooltip(super::tooltip(details.clone()))
                     .debug_selector(|| "ql-file-details".into())
                     .max_w(width / 2.)
-                    .when(compact, |d| d.flex_1().min_w_0().text_right())
                     .truncate()
                     .text_color(theme::text_muted())
                     .child(details)
@@ -3552,21 +3629,9 @@ impl Explorer {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .when(compact, |d| d.hidden())
                     .justify_end()
                     .overflow_hidden()
-                    .child(
-                        div().truncate().child(
-                            t!(
-                                "preview.position",
-                                index = arke_core::format::format_count(
-                                    self.current_cursor().map_or(0, |i| i + 1)
-                                ),
-                                total = arke_core::format::format_count(self.list_len()),
-                            )
-                            .into_owned(),
-                        ),
-                    ),
+                    .child(div().truncate().child(self.item_position())),
             )
     }
 
@@ -3620,8 +3685,37 @@ pub(crate) fn look_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     )
 }
 
-fn photo_strip_height() -> Pixels {
-    theme::scaled_px(52.)
+fn photo_card(viewport: gpui::Size<Pixels>, expanded: bool) -> gpui::Size<Pixels> {
+    if expanded { viewport } else { look_card(viewport) }
+}
+
+fn audio_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+    let width = (viewport.width - theme::s_24()).clamp(px(1.), theme::scaled_px(680.));
+    let height = if width < theme::scaled_px(510.) { theme::scaled_px(284.) }
+        else { (width * 0.425).max(theme::scaled_px(252.)) };
+    gpui::size(width, height.min(viewport.height - theme::s_24()).max(px(1.)))
+}
+
+fn floating_fill() -> gpui::Rgba {
+    gpui::Rgba { a: 0.82, ..theme::paper() }
+}
+
+fn photo_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div().id(id).debug_selector(move || id.into()).a11y_button(label)
+        .tooltip(super::tooltip(label))
+        .size(theme::h_ctl_sm()).flex().items_center().justify_center()
+        .rounded(theme::r_4()).cursor_pointer()
+        .hover(|s| s.bg(theme::wash_strong()))
+        .active(|s| s.bg(theme::selection()))
+}
+
+fn floating_panel(id: &'static str, cx: &mut Context<Explorer>) -> gpui::Stateful<gpui::Div> {
+    div().id(id).occlude().flex().items_center().flex_none()
+        .on_hover(cx.listener(PhotoOverlay::hover))
+        .rounded(theme::r_8()).bg(floating_fill())
+        .border_1().border_color(theme::line_strong())
+        .text_color(theme::text()).text_size(theme::fs_12())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// Quick Look's stage (between the title and bottom bars and their hairlines) for a window.
@@ -3818,6 +3912,10 @@ fn open_button(
         })
         .on_click(on_click)
         .child(label)
+        .when(!primary, |button| button.gap(theme::s_6()).child(
+            gpui::svg().path(crate::assets::Icon::External.path())
+                .size(theme::s_12()).text_color(theme::text())
+        ))
 }
 
 /// Quick Look's empty states: the kind icon large, a title, an optional detail line, and an Open
@@ -3878,6 +3976,92 @@ fn pdf_pad_bottom() -> gpui::Pixels {
     crate::theme::scaled_px(56.)
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ToolPhase {
+    #[default]
+    Visible,
+    Zooming,
+    Idle,
+}
+
+#[derive(Default)]
+struct PhotoOverlay {
+    pointer: Option<Point<Pixels>>,
+    over_tools: bool,
+    deadline: Option<Instant>,
+    sleeper: Option<gpui::Task<()>>,
+    phase: ToolPhase,
+    transition: Option<(Instant, f32)>,
+}
+
+impl PhotoOverlay {
+    fn alpha(&self, now: Instant) -> f32 {
+        let target = if self.phase == ToolPhase::Visible { 1. } else { 0. };
+        if let Some((start, from)) = self.transition && crate::motion::enabled() {
+            let duration = if self.phase == ToolPhase::Zooming { crate::motion::FAST } else { crate::motion::BASE };
+            let t = now.saturating_duration_since(start).as_secs_f32() / duration.as_secs_f32();
+            if t < 1. {
+                return from + (target - from) * crate::motion::ease_in_out(t);
+            }
+        }
+        target
+    }
+
+    fn opacity(&self, now: Instant, window: &Window) -> f32 {
+        let alpha = self.alpha(now);
+        if self.phase == ToolPhase::Visible && alpha < 1. || self.phase != ToolPhase::Visible && alpha > 0. {
+            window.request_animation_frame();
+        }
+        alpha
+    }
+
+    // Reverse a fade from its current opacity, even on rapid wheel / pointer changes.
+    fn transition_to(&mut self, phase: ToolPhase, now: Instant) {
+        self.transition = Some((now, self.alpha(now)));
+        self.phase = phase;
+    }
+
+    fn hover(this: &mut Explorer, inside: &bool, _: &mut Window, cx: &mut Context<Explorer>) {
+        if this.zoom.overlay.phase == ToolPhase::Visible {
+            this.zoom.overlay.over_tools = *inside;
+            if !inside && this.quick_look {
+                this.show_photo_controls(cx);
+            }
+        }
+    }
+}
+
+/// The original stays available to the preview pane. Only the displayed turn
+/// needs a second pixel buffer, and repeated clicks share a single worker.
+#[derive(Default)]
+struct PhotoRotation {
+    desired: u8,
+    shown: u8,
+    image: Option<Arc<RenderImage>>,
+    task: Option<gpui::Task<()>>,
+}
+
+impl PhotoRotation {
+    fn dimensions(&self, width: u32, height: u32) -> (u32, u32) {
+        if self.shown % 2 == 1 { (height, width) } else { (width, height) }
+    }
+}
+
+fn turn_photo(source: &RenderImage, turns: u8) -> Option<Arc<RenderImage>> {
+    let size = source.size(0);
+    // Rotation is a pixel permutation. Keep GPUI's channel order unchanged.
+    let pixels = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+        size.width.0 as u32, size.height.0 as u32, source.as_bytes(0)?,
+    )?;
+    let output = match turns {
+        1 => image::imageops::rotate90(&pixels),
+        2 => image::imageops::rotate180(&pixels),
+        3 => image::imageops::rotate270(&pixels),
+        _ => return None,
+    };
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(output)])))
+}
+
 /// Quick Look zoom: fit to window by default; the wheel zooms around the pointer, a click toggles
 /// actual size (one image pixel per screen pixel), and a drag pans. Everything else (text,
 /// documents, listings, PDF pages) zooms in steps with Ctrl+wheel, kept from item to item until
@@ -3886,7 +4070,9 @@ pub(crate) struct Zoom {
     // Wheel ticks accumulate against the target. Paint samples the motion independently.
     motion: Cell<Option<ZoomMotion>>,
     pending_full: bool,
-    strip_height: Cell<Pixels>,
+    overlay: PhotoOverlay,
+    rotation: PhotoRotation,
+    expanded: bool,
     /// Step in [`DOC_ZOOMS`] for everything but images
     doc: usize,
     /// Wheel notches not yet turned into a document zoom step or a page turn (touchpads send
@@ -3912,7 +4098,9 @@ impl Default for Zoom {
         Self {
             motion: Cell::new(None),
             pending_full: false,
-            strip_height: Cell::new(px(0.)),
+            overlay: PhotoOverlay::default(),
+            rotation: PhotoRotation::default(),
+            expanded: false,
             doc: DOC_ZOOM_NORMAL,
             wheel: 0.,
             on: false,
@@ -3931,16 +4119,30 @@ struct ZoomMotion {
     from: Bounds<Pixels>,
     start: Instant,
     duration: Duration,
+    slope: f32,
 }
 
 impl ZoomMotion {
+    // Match the incoming zoom velocity on repeated wheel ticks. Limiting the
+    // tangent to [0, 3] keeps the interpolation monotonic on quick reversals.
+    fn next_slope(self, target: Bounds<Pixels>, next: Pixels, shown: Pixels, now: Instant, duration: Duration) -> f32 {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / self.duration.as_secs_f32()).min(1.);
+        let delta = next - shown;
+        if delta.abs() < px(0.01) { return 0.; }
+        let rate = (1. - t) * (6. * t + self.slope * (1. - 3. * t));
+        let velocity = (target.size.width - self.from.size.width) * rate / self.duration.as_secs_f32();
+        (velocity * duration.as_secs_f32() / delta).clamp(0., 3.)
+    }
+
+
     fn sample(self, target: Bounds<Pixels>, now: Instant) -> Bounds<Pixels> {
         let elapsed = now.saturating_duration_since(self.start);
         if elapsed >= self.duration {
             return target;
         }
         // Interpolate origin and size together so the point beneath the pointer stays fixed.
-        let t = crate::motion::ease_out(elapsed.as_secs_f32() / self.duration.as_secs_f32());
+        let t = elapsed.as_secs_f32() / self.duration.as_secs_f32();
+        let t = crate::motion::ease_in_out(t) + self.slope * t * (1. - t).powi(2);
         let lerp = |a: Pixels, b: Pixels| a + (b - a) * t;
         Bounds::new(
             point(lerp(self.from.origin.x, target.origin.x), lerp(self.from.origin.y, target.origin.y)),
@@ -3953,6 +4155,9 @@ impl ZoomMotion {
 }
 
 impl Zoom {
+    #[cfg(test)]
+    pub(crate) fn photo_turns(&self) -> u8 { self.rotation.shown }
+
     #[cfg(test)]
     pub(crate) fn photo_state(&self) -> (Option<f32>, u64) {
         (self.on.then_some(self.scale), self.generation)
@@ -4110,8 +4315,109 @@ fn clamp_pan(
 }
 
 impl Explorer {
+    fn show_photo_controls(&mut self, cx: &mut Context<Self>) {
+        self.schedule_photo_tools(ToolPhase::Visible, cx);
+    }
+
+    /// One timer per active preview. Wheel bursts postpone the reveal, then the
+    /// regular inactivity timeout takes over. No background ticks while idle.
+    fn schedule_photo_tools(&mut self, phase: ToolPhase, cx: &mut Context<Self>) {
+        const IDLE: Duration = Duration::from_millis(2400);
+        const SETTLE: Duration = Duration::from_millis(420);
+        let overlay = &mut self.zoom.overlay;
+        let now = Instant::now();
+        let mut deadline = now + if phase == ToolPhase::Zooming { SETTLE } else { IDLE };
+        overlay.deadline = Some(deadline);
+        if overlay.phase != phase {
+            overlay.transition_to(phase, now);
+            overlay.over_tools = false;
+            // A scroll needs a shorter deadline than a pending idle timer.
+            overlay.sleeper = None;
+            cx.notify();
+        }
+        if overlay.sleeper.is_some() { return; }
+        overlay.sleeper = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
+                let keep_waiting = this.update(cx, |this, cx| {
+                    let overlay = &mut this.zoom.overlay;
+                    if let Some(later) = overlay.deadline && later > deadline {
+                        deadline = later;
+                        return true;
+                    }
+                    let now = Instant::now();
+                    if overlay.phase == ToolPhase::Zooming {
+                        overlay.transition_to(ToolPhase::Visible, now);
+                        deadline = now + IDLE;
+                        overlay.deadline = Some(deadline);
+                        cx.notify();
+                        return true;
+                    }
+                    if !overlay.over_tools {
+                        overlay.transition_to(ToolPhase::Idle, now);
+                        cx.notify();
+                    }
+                    overlay.sleeper = None;
+                    false
+                });
+                if !matches!(keep_waiting, Ok(true)) { break; }
+            }
+        }));
+    }
+
+    fn turn_preview(&mut self, clockwise: bool, cx: &mut Context<Self>) {
+        let rotation = &mut self.zoom.rotation;
+        rotation.desired = (rotation.desired + if clockwise { 1 } else { 3 }) % 4;
+        self.show_photo_controls(cx);
+        self.update_rotation(cx);
+    }
+
+    fn update_rotation(&mut self, cx: &mut Context<Self>) {
+        let Some(PreviewBody::Image { image, .. }) = self.preview.as_ref().map(|p| &p.body)
+        else { return; };
+        let turns = self.zoom.rotation.desired;
+        if turns == 0 {
+            self.apply_turn(0, None, cx);
+            return;
+        }
+        if self.zoom.rotation.task.is_some() { return; }
+        let source = self.zoom.full.as_ref().unwrap_or(image).clone();
+        let id = source.id;
+        self.zoom.rotation.task = Some(cx.spawn(async move |this, cx| {
+            let rotated = cx.background_executor().spawn(async move { turn_photo(&source, turns) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.zoom.rotation.task = None;
+                if this.zoom.rotation.desired != turns
+                    || this.zoom.full.as_ref().is_some_and(|full| full.id != id)
+                {
+                    this.update_rotation(cx);
+                } else if rotated.is_some() {
+                    this.apply_turn(turns, rotated, cx);
+                }
+            });
+        }));
+    }
+
+    fn apply_turn(&mut self, turns: u8, image: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        let rotation = &mut self.zoom.rotation;
+        if let Some(old) = std::mem::replace(&mut rotation.image, image) {
+            crate::media::drop_image_later(old, cx);
+        }
+        if rotation.shown != turns {
+            rotation.shown = turns;
+            self.zoom.on = false;
+            self.zoom.motion.set(None);
+            self.zoom.press = None;
+        }
+        cx.notify();
+    }
+
     /// Back to fit-to-window, dropping the high-res image.
     pub(super) fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        self.zoom.overlay = PhotoOverlay::default();
+        if let Some(old) = std::mem::take(&mut self.zoom.rotation).image {
+            crate::media::drop_image_later(old, cx);
+        }
         if let Some(image) = self.zoom.full.take() {
             crate::media::drop_image_later(image, cx);
         }
@@ -4136,6 +4442,7 @@ impl Explorer {
                 if let Some(old) = self.zoom.full.replace(image) {
                     crate::media::drop_image_later(old, cx);
                 }
+                if self.zoom.rotation.desired != 0 { self.update_rotation(cx); }
                 cx.notify();
             }
             Some(image) => crate::media::drop_image_later(image, cx),
@@ -4157,7 +4464,7 @@ impl Explorer {
     fn change_photo_zoom(&mut self, at: Point<Pixels>, action: PhotoZoom, scale: f32, cx: &mut Context<Self>) {
         let Some(PreviewBody::Image { width, height, .. }) = self.preview.as_ref().map(|p| &p.body)
         else { return };
-        let (width, height) = (*width, *height);
+        let (width, height) = self.zoom.rotation.dimensions(*width, *height);
         let view = self.zoom.view.get();
         if view.size.width <= px(0.) || view.size.height <= px(0.) || width == 0 || height == 0 {
             return;
@@ -4168,7 +4475,7 @@ impl Explorer {
         let target = self.zoom.target(fit, actual, view.size);
         let current = target.size.width / actual.width;
         let (next, duration) = match action {
-            PhotoZoom::Step(n) => ((current * ZOOM_STEP.powf(n)).clamp(min, ZOOM_MAX), crate::motion::FAST),
+            PhotoZoom::Step(n) => ((current * ZOOM_STEP.powf(n)).clamp(min, ZOOM_MAX), crate::motion::BASE),
             // When fit is already 1:1, make a click useful on small images too.
             PhotoZoom::Actual => (if min >= 1. { 2. } else { 1. }, crate::motion::BASE),
             PhotoZoom::Fit => (min, crate::motion::BASE),
@@ -4192,8 +4499,11 @@ impl Explorer {
         self.zoom.pan = clamp_pan(pan, size, view.size);
         self.zoom.on = next > min;
         self.zoom.scale = next;
-        self.zoom.motion.set(crate::motion::enabled().then_some(ZoomMotion {
-            from: shown, start: now, duration,
+        self.zoom.motion.set(crate::motion::enabled().then(|| {
+            let slope = self.zoom.motion.get().map_or(1.6, |previous| {
+                previous.next_slope(target, size.width, shown.size.width, now, duration)
+            });
+            ZoomMotion { from: shown, start: now, duration, slope }
         }));
         if self.zoom.on && width.max(height) as f32 * next > IMAGE_SIDE as f32 {
             self.load_full_image(width, height);
@@ -4226,8 +4536,9 @@ impl Explorer {
         let Some(PreviewBody::Image { width, height, .. }) = self.preview.as_ref().map(|p| &p.body)
         else { return };
         let area = self.zoom.view.get().size;
-        let actual = actual_size(*width, *height, scale);
-        let fit = shown_rect(Bounds::new(Point::default(), area), *width, *height, scale);
+        let (width, height) = self.zoom.rotation.dimensions(*width, *height);
+        let actual = actual_size(width, height, scale);
+        let fit = shown_rect(Bounds::new(Point::default(), area), width, height, scale);
         let shown = self.zoom.sample(self.zoom.target(fit, actual, area), Instant::now());
         self.zoom.motion.set(None);
         self.zoom.scale = shown.size.width / actual.width;
@@ -4242,8 +4553,12 @@ impl Explorer {
     }
 
     fn photo_area(&self) -> gpui::Size<Pixels> {
-        let mut stage = self.look_area();
-        stage.height = (stage.height - self.zoom.strip_height.get()).max(px(1.));
+        if !self.preview.as_ref().is_some_and(Preview::is_photo) {
+            return self.look_area();
+        }
+        let mut stage = photo_card(self.screen.0, self.zoom.expanded);
+        let bar = if self.zoom.expanded { px(0.) } else { theme::h_bar() };
+        stage.height = (stage.height - bar - px(2.)).max(px(1.));
         stage
     }
 
@@ -4445,6 +4760,12 @@ impl Explorer {
                         if !this.quick_look {
                             return false;
                         }
+                        if delta.y != px(0.) && this.preview.as_ref().is_some_and(Preview::is_photo) {
+                            this.zoom.overlay.pointer = Some(e.position);
+                            this.schedule_photo_tools(ToolPhase::Zooming, cx);
+                            this.wheel_zoom(e.position, delta.y / (line * 3.), scale, cx);
+                            return true;
+                        }
                         if e.modifiers.control {
                             this.look_zoom_wheel(e.position, delta.y / (line * 3.), scale, cx);
                             return true;
@@ -4641,6 +4962,7 @@ impl Explorer {
                     .into_any_element();
             }
         };
+        let (width, height) = self.zoom.rotation.dimensions(width, height);
         let view = Rc::clone(&self.zoom.view);
         let capture = canvas(move |bounds, _, _| view.set(bounds), |_, (), _, _| {})
             .absolute()
@@ -4654,7 +4976,9 @@ impl Explorer {
         if moving {
             window.request_animation_frame();
         }
-        let source = if self.zoom.on || moving {
+        let source = if let Some(rotated) = &self.zoom.rotation.image {
+            rotated
+        } else if self.zoom.on || moving {
             self.zoom.full.as_ref().unwrap_or(image)
         } else {
             image
@@ -4936,7 +5260,7 @@ mod zoom_tests {
         let start = Instant::now();
         let from = Bounds::new(point(px(0.), px(0.)), gpui::size(px(400.), px(300.)));
         let end = Bounds::new(point(px(-200.), px(-300.)), gpui::size(px(1200.), px(900.)));
-        let motion = ZoomMotion { from, start, duration: crate::motion::FAST };
+        let motion = ZoomMotion { from, start, duration: crate::motion::BASE, slope: 1.6 };
         assert_eq!(motion.sample(end, start), from);
         for tick in 1..10 {
             let frame = motion.sample(end, start + motion.duration * tick / 10);
@@ -4945,6 +5269,27 @@ mod zoom_tests {
             assert!((frame.origin.y + frame.size.height * 0.5 - px(150.)).abs() < px(0.001));
         }
         assert_eq!(motion.sample(end, start + motion.duration), end);
+    }
+
+    #[test]
+    fn quick_look_zoom_retargets_without_speed_jumps_or_overshoot() {
+        let start = Instant::now();
+        let from = Bounds::new(Point::default(), gpui::size(px(400.), px(300.)));
+        let first = Bounds::new(Point::default(), gpui::size(px(480.), px(360.)));
+        let second = Bounds::new(Point::default(), gpui::size(px(576.), px(432.)));
+        let duration = crate::motion::BASE;
+        let old = ZoomMotion { from, start, duration, slope: 1.6 };
+        let now = start + duration / 3;
+        let shown = old.sample(first, now);
+        let slope = old.next_slope(first, second.size.width, shown.size.width, now, duration);
+        let new = ZoomMotion { from: shown, start: now, duration, slope };
+        assert_eq!(new.sample(second, now), shown);
+        let dt = Duration::from_micros(200);
+        let before = shown.size.width - old.sample(first, now - dt).size.width;
+        let after = new.sample(second, now + dt).size.width - shown.size.width;
+        assert!((before - after).abs() < px(0.003));
+        assert_eq!(old.next_slope(first, from.size.width, shown.size.width, now, duration), 0.);
+        assert_eq!(new.sample(second, now + duration), second);
     }
 
     #[test]
@@ -4999,6 +5344,17 @@ mod zoom_tests {
         );
         // Larger than the view: same as fit.
         assert_eq!(shown_rect(view, 800, 200, 1.), fit_rect(view, 800, 200));
+    }
+
+    #[test]
+    fn quick_look_rotation_preserves_pixels_and_source() {
+        let pixels = image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([(x + y * 3) as u8, 9, 21, 255]));
+        let original = RenderImage::new(vec![image::Frame::new(pixels)]);
+        let order = |image: &RenderImage| image.as_bytes(0).unwrap().chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>();
+        assert_eq!(order(&turn_photo(&original, 1).unwrap()), [3, 0, 4, 1, 5, 2]);
+        assert_eq!(order(&turn_photo(&original, 2).unwrap()), [5, 4, 3, 2, 1, 0]);
+        assert_eq!(order(&turn_photo(&original, 3).unwrap()), [2, 5, 1, 4, 0, 3]);
+        assert_eq!(order(&original), [0, 1, 2, 3, 4, 5]);
     }
 
     /// Quick Look takes most of the window, keeps a margin on small windows and stops growing on

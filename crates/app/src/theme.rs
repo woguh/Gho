@@ -1017,6 +1017,10 @@ pub(crate) fn folder_liner() -> Rgba { gpui::rgb(0xffefbd) }
 pub(crate) fn film_hole() -> Rgba { gpui::rgb(0xd0d4dc) }
 pub(crate) fn film_edge() -> Rgba { gpui::rgb(0x171a21) }
 
+pub(crate) fn preview_corners<T: gpui::Styled>(el: T) -> T {
+    el.rounded_bl(r_12()).rounded_br(r_12())
+}
+
 pub(crate) fn footer_corners<T: gpui::Styled>(el: T) -> T {
     el.rounded_tl(r_12()).rounded_tr(r_12())
 }

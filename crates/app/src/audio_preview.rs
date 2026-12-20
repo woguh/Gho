@@ -18,7 +18,9 @@ use parking_lot::Mutex;
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source};
 
 use crate::a11y::A11yExt as _;
+use crate::assets::Icon;
 use crate::explorer::{Explorer, spawn_thread};
+use crate::settings::SettingsStore;
 use crate::theme;
 
 const BUCKETS: usize = 512;
@@ -55,6 +57,12 @@ struct Status {
     message: Option<&'static str>,
 }
 
+impl Status {
+    fn gain(&self) -> f32 {
+        if self.muted { 0. } else { self.volume }
+    }
+}
+
 struct AudioState {
     cancelled: AtomicBool,
     status: Mutex<Status>,
@@ -67,7 +75,6 @@ struct AudioState {
 #[derive(Clone, Copy)]
 enum Command {
     Toggle,
-    Mute,
     Gain,
     Seek,
     Stop,
@@ -89,34 +96,62 @@ impl AudioState {
         let _ = self.changed.try_send(());
     }
 
-    fn set_gain(&self, gain: f32) {
+    fn change_volume(&self, gain: f32, cx: &mut gpui::App) {
+        if let Some((level, muted)) = self.set_gain(gain) {
+            SettingsStore::global(cx)
+                .update(cx, |store, cx| store.set_audio_volume(level, muted, cx));
+        }
+    }
+
+    fn set_gain(&self, gain: f32) -> Option<(u8, bool)> {
         let mut status = self.status.lock();
         if !status.ready || !gain.is_finite() {
-            return;
+            return None;
         }
-        let gain = gain.clamp(0., 1.);
-        if !status.muted && status.volume == gain {
-            return;
+        let percent = (gain.clamp(0., 1.) * 100.).round() as u8;
+        let gain = f32::from(percent) / 100.;
+        if status.gain() == gain {
+            return None;
         }
-        status.muted = false;
-        status.volume = gain;
+        // Dragging to zero and clicking mute have identical restore behavior.
+        status.muted = percent == 0;
+        if !status.muted {
+            status.volume = gain;
+        }
+        let preference = ((status.volume * 100.).round() as u8, status.muted);
         let first = self.gain.lock().replace(gain).is_none();
         drop(status);
         if first {
             let _ = self.wake.send(Command::Gain);
         }
         self.notify();
+        Some(preference)
     }
 
     fn jump(&self, fraction: f32) {
+        if fraction.is_finite() {
+            self.seek_to(|s| s.duration.mul_f64(f64::from(fraction.clamp(0., 1.))));
+        }
+    }
+
+    fn skip(&self, forward: bool) {
+        const STEP: Duration = Duration::from_secs(10);
+        self.seek_to(|s| {
+            if forward {
+                s.position.saturating_add(STEP)
+            } else {
+                s.position.saturating_sub(STEP)
+            }
+        });
+    }
+
+    fn seek_to(&self, target: impl FnOnce(&Status) -> Duration) {
         let mut status = self.status.lock();
-        if !status.ready || status.duration.is_zero() || !fraction.is_finite() {
+        if !status.ready || status.duration.is_zero() {
             return;
         }
-        let duration = status
-            .duration
-            .mul_f64(f64::from(fraction.clamp(0., 1.)))
-            .min(status.duration.saturating_sub(Duration::from_micros(1)));
+        let duration =
+            target(&status).min(status.duration.saturating_sub(Duration::from_micros(1)));
         if status.position == duration {
             return;
         }
@@ -181,10 +216,13 @@ impl AudioPreview {
         };
         let (wake, commands) = flume::unbounded();
         let (changed, updates) = flume::bounded(1);
+        let preferences = SettingsStore::global(cx);
+        let settings = &preferences.read(cx).settings;
         let state = Arc::new(AudioState {
             cancelled: AtomicBool::new(false),
             status: Mutex::new(Status {
-                volume: 0.8,
+                volume: f32::from(settings.audio_volume.clamp(1, 100)) / 100.,
+                muted: settings.audio_muted || settings.audio_volume == 0,
                 info: waveform
                     .as_ref()
                     .map(|w| properties(w.rate, w.channels))
@@ -258,73 +296,137 @@ impl AudioPreview {
         let _ = self.state.wake.send(Command::Toggle);
     }
 
-    pub(crate) fn render(&self, width: Pixels, cover: Option<Arc<gpui::RenderImage>>) -> AnyElement {
+    pub(crate) fn render(&self, card: gpui::Size<Pixels>) -> AnyElement {
         let status = self.state.status.lock().clone();
-        let compact = width < theme::scaled_px(510.);
-        let narrow = width < theme::scaled_px(370.);
-        let volume = if status.muted { 0. } else { status.volume };
+        let compact = card.width < theme::scaled_px(510.);
+        let short = card.height < theme::scaled_px(230.);
+        let volume = status.gain();
         let state = self.state.clone();
         let gain = crate::slider::slider(
             volume,
             self.volume_drag.clone(),
-            Rc::new(move |gain, _, _| state.set_gain(gain)),
+            Rc::new(move |gain, _, cx| state.change_volume(gain, cx)),
         );
-        let timing = if status.duration.is_zero() {
-            time(status.position)
+        let elapsed = time(status.position);
+        let total = if status.duration.is_zero() {
+            "–:––".into()
         } else {
-            format!("{} / {}", time(status.position), time(status.duration))
+            time(status.duration)
         };
-        let controls = div()
+        let seekable = status.ready && !status.duration.is_zero();
+        let info = match status.message {
+            Some(message) => gpui::SharedString::from(message),
+            None if status.waveform.is_none() => "Reading waveform…".into(),
+            None => status.info.clone(),
+        };
+        let skip = |forward: bool| {
+            let state = self.state.clone();
+            let (id, label, icon) = if forward {
+                ("audio-forward", "Forward 10 seconds", Icon::SkipAhead)
+            } else {
+                ("audio-back", "Back 10 seconds", Icon::SkipBack)
+            };
+            button(id, label, icon, seekable, false, move |_| {
+                state.skip(forward)
+            })
+        };
+        let playback = self.state.clone();
+        let mute = self.state.clone();
+        let transport = div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap(if compact { theme::s_4() } else { theme::s_12() })
-            .w_full()
+            .gap(if compact { theme::s_8() } else { theme::s_16() })
+            .child(skip(false))
             .child(button(
                 "audio-play",
                 if status.playing { "Pause" } else { "Play" },
-                &self.state,
-                Command::Toggle,
+                if status.playing {
+                    Icon::Pause
+                } else {
+                    Icon::Play
+                },
                 status.ready,
+                true,
+                move |_| {
+                    let _ = playback.wake.send(Command::Toggle);
+                },
             ))
-            .when(!narrow, |d| {
+            .child(skip(true));
+        let details = div()
+            .id("audio-format")
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(theme::text_muted())
+            .tooltip(crate::explorer::tooltip(info.clone()))
+            .child(info);
+        let sound = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(theme::s_4())
+            .when(!compact, |d| {
                 d.child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(theme::fs_12())
-                        .child(timing.clone()),
+                        .w(px(1.))
+                        .h(theme::s_20())
+                        .mr(theme::s_8())
+                        .bg(theme::line_strong()),
                 )
             })
             .child(button(
                 "audio-mute",
                 if status.muted { "Unmute" } else { "Mute" },
-                &self.state,
-                Command::Mute,
+                if volume == 0. {
+                    Icon::Muted
+                } else {
+                    Icon::Speaker
+                },
                 status.ready,
+                false,
+                move |cx| {
+                    let gain = {
+                        let status = mute.status.lock();
+                        if status.muted { status.volume } else { 0. }
+                    };
+                    mute.change_volume(gain, cx);
+                },
             ))
             .child(
                 div()
                     .id("audio-volume")
+                    .debug_selector(|| "audio-volume".into())
                     .a11y_lazy(gpui::Role::Slider, || {
                         format!("Volume {:.0}%", volume * 100.)
                     })
+                    .a11y_disabled(!status.ready)
                     .occlude()
                     .min_w_0()
-                    .w(theme::scaled_px(if compact { 80. } else { 124. }))
+                    .w(theme::scaled_px(124.))
                     .child(gain.w_full()),
-            )
-            .when(!compact, |d| {
-                d.child(
+            );
+        let controls = div().w_full().flex().flex_none().items_center();
+        // Equal side columns keep play exactly centered, independent of the metadata.
+        let controls = if compact && !short {
+            controls
+                .flex_col()
+                .gap(theme::s_4())
+                .child(transport)
+                .child(
                     div()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_muted())
-                        .w(theme::scaled_px(40.))
-                        .text_right()
-                        .child(format!("{:.0}%", volume * 100.)),
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .child(details)
+                        .child(sound),
                 )
-            });
-        div()
+        } else {
+            controls.child(details).child(transport).child(sound)
+        };
+        theme::preview_corners(div())
             .id("quick-look-audio")
             .debug_selector(|| "quick-look-audio".into())
             .a11y_lazy(gpui::Role::Group, || FEATURES.to_owned())
@@ -332,76 +434,48 @@ impl AudioPreview {
             .min_h_0()
             .flex()
             .flex_col()
-            .items_center()
-            .justify_center()
-            .px(theme::scaled_px(if narrow { 6. } else { 16. }))
-            .py(theme::s_8())
+            .px(if compact {
+                theme::s_12()
+            } else {
+                theme::s_32()
+            })
+            .py(if short { theme::s_4() } else { theme::s_16() })
+            .gap(if short { theme::s_2() } else { theme::s_8() })
             .bg(theme::paper())
+            .border_t_1()
+            .border_color(theme::line())
+            .text_size(theme::fs_12())
+            .child(
+                div()
+                    .id("audio-waveform")
+                    .debug_selector(|| "audio-waveform".into())
+                    .a11y_lazy(gpui::Role::Slider, || format!("Seek, {elapsed} of {total}"))
+                    .a11y_disabled(!seekable)
+                    .occlude()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .when(seekable, |d| d.cursor_pointer())
+                    .child(chart(
+                        self.state.clone(),
+                        self.waveform_drag.clone(),
+                        &status,
+                    )),
+            )
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .w_full()
-                    .max_w(theme::scaled_px(860.))
-                    .h_full()
-                    .max_h(theme::scaled_px(332.))
-                    .gap(theme::s_8())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .px(theme::scaled_px(if narrow { 42. } else { 34. }))
-                            .child(
-                                div()
-                                    .id("audio-waveform")
-                                    .a11y_lazy(gpui::Role::Slider, || format!("Seek, {timing}"))
-                                    .occlude()
-                                    .relative()
-                                    .h_full()
-                                    .max_h(theme::scaled_px(216.))
-                                    .overflow_hidden()
-                                    .when(status.ready && !status.duration.is_zero(), |d| {
-                                        d.cursor_pointer()
-                                    })
-                                    .child(chart(
-                                        self.state.clone(),
-                                        self.waveform_drag.clone(),
-                                        &status,
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(theme::s_8())
-                            .text_size(theme::fs_12())
-                            .text_color(theme::text_muted())
-                            .when_some(cover, |d, image| d.child(gpui::img(image)
-                                .size(theme::scaled_px(if narrow { 32. } else { 52. }))
-                                .flex_none().rounded(theme::r_8()).object_fit(gpui::ObjectFit::Cover)))
-                            .child(
-                                div().flex_1().min_w_0().truncate().child(
-                                    status.message.map(gpui::SharedString::from).unwrap_or_else(
-                                        || {
-                                            if status.waveform.is_none() {
-                                                "Reading waveform…".into()
-                                            } else {
-                                                status.info.clone()
-                                            }
-                                        },
-                                    ),
-                                ),
-                            )
-                            .when(narrow, |d| d.child(div().flex_none().child(timing))),
-                    )
-                    .child(controls),
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .border_t_1()
+                    .border_color(theme::line_strong())
+                    .pt(theme::s_4())
+                    .child(elapsed)
+                    .child(total),
             )
+            .child(controls)
             .into_any_element()
     }
 }
@@ -418,30 +492,51 @@ fn properties(rate: u32, channels: u16) -> gpui::SharedString {
 fn button(
     id: &'static str,
     label: &'static str,
-    state: &Arc<AudioState>,
-    cmd: Command,
+    icon: Icon,
     enabled: bool,
+    primary: bool,
+    activate: impl Fn(&mut gpui::App) + 'static,
 ) -> AnyElement {
-    let state = state.clone();
+    let color = if primary {
+        theme::on_signal()
+    } else {
+        theme::text()
+    };
     div()
         .id(id)
+        .debug_selector(move || id.into())
         .a11y_button(label)
-        .h(theme::h_ctl_sm())
-        .px(theme::s_8())
-        .rounded(theme::r_8())
+        .a11y_disabled(!enabled)
+        .tooltip(crate::explorer::tooltip(label))
+        .size(if primary {
+            theme::scaled_px(42.)
+        } else {
+            theme::h_ctl()
+        })
+        .rounded(theme::R_FULL)
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .bg(theme::card())
-        .child(label)
+        .when(primary, |d| d.bg(theme::signal()))
+        .child(
+            gpui::svg()
+                .path(icon.path())
+                .size(if primary {
+                    theme::s_20()
+                } else {
+                    theme::scaled_px(22.)
+                })
+                .text_color(color),
+        )
         .when(enabled, |d| {
             d.cursor_pointer()
-                .hover(|d| d.bg(theme::wash()))
-                .on_click(move |_, _, _| {
-                    let _ = state.wake.send(cmd);
-                })
+                .when(primary, |d| d.hover(|s| s.opacity(0.9)))
+                .when(!primary, |d| d.hover(|s| s.bg(theme::wash_strong())))
+                .active(|s| s.opacity(0.72))
+                .on_click(move |_, _, cx| activate(cx))
         })
-        .when(!enabled, |d| d.text_color(theme::text_muted()))
+        .when(!enabled, |d| d.opacity(0.48))
         .into_any_element()
 }
 
@@ -465,9 +560,10 @@ fn chart(state: Arc<AudioState>, drag: Rc<Cell<bool>>, status: &Status) -> AnyEl
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            let x = bounds.left();
+            let radius = theme::s_4().min(bounds.size.height / 2.);
+            let x = bounds.left() + radius;
             let y = bounds.center().y;
-            let width = bounds.size.width;
+            let width = bounds.size.width - radius * 2.;
             if width <= px(0.) || bounds.size.height <= px(0.) {
                 return;
             }
@@ -477,10 +573,10 @@ fn chart(state: Arc<AudioState>, drag: Rc<Cell<bool>>, status: &Status) -> AnyEl
                 let count = data
                     .peaks
                     .len()
-                    .min((f32::from(width) / 3.).floor() as usize)
+                    .min((width / theme::scaled_px(4.5)).floor() as usize)
                     .max(1);
                 let step = width / count as f32;
-                let bar = (step * 0.64).clamp(px(1.), px(4.));
+                let bar = (step * 0.46).clamp(px(1.), theme::s_4());
                 for ix in 0..count {
                     let center = step * (ix as f32 + 0.5);
                     let peak = bar_peak(&data.peaks, ix, count);
@@ -511,11 +607,17 @@ fn chart(state: Arc<AudioState>, drag: Rc<Cell<bool>>, status: &Status) -> AnyEl
                 return;
             }
             let thickness = px(if drag.get() { 3. } else { 2. });
+            let center = x + width * progress;
             let cursor = Bounds::new(
-                point(x + (width - thickness).max(px(0.)) * progress, bounds.top()),
-                size(thickness, bounds.size.height),
+                point(center - thickness / 2., bounds.top() + radius),
+                size(thickness, bounds.size.height - radius),
             );
             window.paint_quad(fill(cursor, active).corner_radii(thickness / 2.));
+            let handle = Bounds::new(
+                point(center - radius, bounds.top()),
+                size(radius * 2., radius * 2.),
+            );
+            window.paint_quad(fill(handle, active).corner_radii(radius));
             let update = move |mouse: Pixels, state: &AudioState| {
                 state.jump((mouse - x) / width);
             };
@@ -591,16 +693,16 @@ fn run_playback(path: &Path, state: &AudioState, commands: flume::Receiver<Comma
     };
     {
         let mut status = state.status.lock();
-        status.duration = decoder.total_duration().unwrap_or_default().max(
-            status
-                .waveform
-                .as_ref()
-                .map_or(Duration::ZERO, |w| w.duration),
-        );
+        status.duration = status
+            .waveform
+            .as_ref()
+            .map(|w| w.duration)
+            .or_else(|| decoder.total_duration())
+            .unwrap_or_default();
         status.info = properties(decoder.sample_rate(), decoder.channels());
         status.ready = true;
         status.playing = true;
-        sink.set_volume(status.volume);
+        sink.set_volume(status.gain());
     }
     if state.cancelled.load(Ordering::Acquire) {
         return;
@@ -664,16 +766,6 @@ fn run_playback(path: &Path, state: &AudioState, commands: flume::Receiver<Comma
                     sink.set_volume(gain);
                 }
             }
-            Ok(Command::Mute) => {
-                let mut status = state.status.lock();
-                if state.gain.lock().is_some() {
-                    continue;
-                }
-                status.muted = !status.muted;
-                let volume = if status.muted { 0. } else { status.volume };
-                drop(status);
-                sink.set_volume(volume);
-            }
             Err(flume::RecvTimeoutError::Timeout) => {
                 let mut status = state.status.lock();
                 if state.seek.lock().is_some() {
@@ -724,9 +816,8 @@ fn read_waveform(key: AudioKey, state: Arc<AudioState>) {
         cache.truncate(CACHED_FILES);
     }
     let mut status = state.status.lock();
-    if status.duration.is_zero() {
-        status.duration = wave.duration;
-    }
+    // Prefer the measured sample count to a compressed stream’s estimated duration.
+    status.duration = wave.duration;
     if status.info.is_empty() {
         status.info = properties(wave.rate, wave.channels);
     }
@@ -812,10 +903,28 @@ mod tests {
             wake,
             changed,
         };
+        assert_eq!(state.set_gain(0.374), Some((37, false)));
+        assert_eq!(state.set_gain(0.37), None);
+        assert_eq!(state.set_gain(0.), Some((37, true)));
+        assert_eq!(state.status.lock().gain(), 0.);
+        let restore = state.status.lock().volume;
+        assert_eq!(state.set_gain(restore), Some((37, false)));
         for i in 1..=1000 {
             state.set_gain(i as f32 / 1000.);
             state.jump(i as f32 / 1000.);
         }
+        state.skip(false);
+        assert_eq!(
+            state.status.lock().position,
+            Duration::from_micros(89_999_999)
+        );
+        state.jump(0.02);
+        state.skip(false);
+        assert_eq!(state.status.lock().position, Duration::ZERO);
+        state.skip(true);
+        assert_eq!(state.status.lock().position, Duration::from_secs(10));
+        state.jump(0.99);
+        state.skip(true);
         state.jump(f32::NAN);
         state.set_gain(f32::NAN);
         assert_eq!(commands.len(), 2);
