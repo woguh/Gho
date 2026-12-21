@@ -305,6 +305,32 @@ mod tab_order_tests {
     }
 }
 
+/// A pane's caption follows its displayed path, including while navigation is pending.
+#[derive(Clone)]
+struct TabCaption {
+    title: SharedString,
+    icon: Option<crate::assets::Icon>,
+}
+
+impl Workspace {
+    fn tab_caption(&self, view: &Entity<Explorer>, cx: &App) -> TabCaption {
+        if let Some((title, icon)) = self.page_title(view.entity_id()) {
+            return TabCaption { title: title.into(), icon: Some(icon) };
+        }
+        let explorer = view.read(cx);
+        let icon = explorer.display_path().and_then(|path| {
+            let letter = crate::place_names::drive_letter(path)?;
+            // Drive information arrives asynchronously. Never probe the disk to draw a tab.
+            let mapped = explorer.places.iter().any(|place| {
+                matches!(place.kind, crate::shell::PlaceKind::Drive { remote: true, .. })
+                    && crate::place_names::drive_letter(&place.path) == Some(letter)
+            });
+            Some(if mapped { crate::assets::Icon::NetDrive } else { crate::assets::Icon::Drive })
+        });
+        TabCaption { title: explorer.tab_title(), icon }
+    }
+}
+
 /// A tab being dragged. Over another tab it reorders; over the right half of the content area it splits.
 #[derive(Clone)]
 struct DraggedTab {
@@ -312,7 +338,7 @@ struct DraggedTab {
     title: SharedString,
     icon: Option<crate::assets::Icon>,
     pinned: bool,
-    split_titles: Option<Vec<SharedString>>,
+    split_titles: Option<Vec<TabCaption>>,
     active_pane: usize,
     width: Option<gpui::Pixels>,
     strip_grab: Option<(gpui::Bounds<gpui::Pixels>, gpui::Point<gpui::Pixels>)>,

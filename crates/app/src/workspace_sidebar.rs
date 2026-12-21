@@ -134,6 +134,11 @@ pub(super) type TreeChildren = Option<Vec<PathBuf>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SidebarAction {
+    OpenDrive(PathBuf),
+    OpenInNewWindow(PathBuf),
+    CopyDrivePath(PathBuf),
+    DriveInExplorer(PathBuf),
+    DriveProperties(PathBuf),
     OpenInNewTab(PathBuf),
     TogglePin(PathBuf),
     /// Move a tile down to the pinned list.
@@ -1163,8 +1168,17 @@ impl Workspace {
         out
     }
 
-    /// Tree node context menu: the common folder entries, plus "Disconnect" for network drives
-    /// and "Remove from list" for shares.
+    /// Build on demand so rendering a drive row never needs to probe its device.
+    pub(super) fn open_place_menu(
+        &mut self,
+        position: Point<Pixels>,
+        path: &Path,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.tree_menu(path, depth, cx);
+        self.open_sidebar_menu(position, items, cx);
+    }
     fn tree_menu(
         &self,
         path: &Path,
@@ -1174,19 +1188,34 @@ impl Workspace {
         let places = self.active_view().read(cx).places.clone();
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let in_list = depth == 0 && settings.pinned.iter().any(|p| p == path);
-        let tiles_full = settings.tiles(&places).len() >= FAVORITES_MAX;
-        let mut items = folder_menu(path, settings.is_pinned(path, &places), in_list, tiles_full);
+        let tiles = settings.tiles(&places);
+        let tile = tiles.iter().any(|p| p == path);
+        let pinned = tile || settings.pinned.iter().any(|p| p == path);
+        let mut items = folder_menu(path, pinned, in_list, tiles.len() >= FAVORITES_MAX);
         if depth > 0 {
             return items;
         }
+        if tile {
+            items.insert(1, (
+                t!("sidebar.move_to_list").to_string().into(),
+                SidebarAction::MoveToList(path.to_path_buf()),
+            ));
+        }
         let net_place = settings.net_places.iter().any(|p| p == path);
-        let mapped = self
-            .active_view()
-            .read(cx)
-            .places
-            .iter()
-            .any(|p| p.path == path && matches!(p.kind, PlaceKind::Drive { remote: true, .. }));
-        if place_default_name(settings, &places, path).is_some() {
+        let drive = places.iter().find_map(|p| match p.kind {
+            PlaceKind::Drive { remote, .. } if p.path == path => Some(remote),
+            _ => None,
+        });
+        let mapped = drive == Some(true);
+        if drive.is_some() {
+            items.insert(0, (t!("menu.open").into_owned().into(), SidebarAction::OpenDrive(path.into())));
+            items.insert(2, (t!("menu.open_new_window").into_owned().into(), SidebarAction::OpenInNewWindow(path.into())));
+            items.push((t!("menu.copy_path").into_owned().into(), SidebarAction::CopyDrivePath(path.into())));
+            items.push((t!("menu.open_in_explorer").into_owned().into(), SidebarAction::DriveInExplorer(path.into())));
+        }
+        if (!settings.sidebar_collapsed || self.home_open())
+            && place_default_name(settings, &places, path).is_some()
+        {
             items.push((
                 t!("menu.rename").to_string().into(),
                 SidebarAction::RenamePlace(path.to_path_buf()),
@@ -1198,17 +1227,7 @@ impl Workspace {
                 SidebarAction::DisconnectDrive(path.to_path_buf()),
             ));
         }
-        let is_drive = places
-            .iter()
-            .any(|p| p.path == path && matches!(p.kind, PlaceKind::Drive { remote: false, .. }));
-        if is_drive
-            && self
-                .active_view()
-                .read(cx)
-                .services
-                .shell
-                .is_ejectable(path)
-        {
+        if drive == Some(false) && self.services.shell.is_ejectable(path) {
             items.push((
                 t!("sidebar.eject").to_string().into(),
                 SidebarAction::EjectDrive(path.to_path_buf()),
@@ -1238,6 +1257,9 @@ impl Workspace {
                 t!("sidebar.forget_share").to_string().into(),
                 SidebarAction::ForgetRemote(path.to_path_buf()),
             ));
+        }
+        if drive.is_some() {
+            items.push((t!("menu.properties").into_owned().into(), SidebarAction::DriveProperties(path.into())));
         }
         items
     }
@@ -1323,25 +1345,7 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    let p = menu_path.clone();
-                    this.open_sidebar_menu(
-                        e.position,
-                        vec![
-                            (
-                                t!("sidebar.open_in_new_tab").to_string().into(),
-                                SidebarAction::OpenInNewTab(p.clone()),
-                            ),
-                            (
-                                t!("sidebar.move_to_list").to_string().into(),
-                                SidebarAction::MoveToList(p.clone()),
-                            ),
-                            (
-                                t!("sidebar.remove_favorite").to_string().into(),
-                                SidebarAction::TogglePin(p),
-                            ),
-                        ],
-                        cx,
-                    );
+                    this.open_place_menu(e.position, &menu_path, 0, cx);
                 }),
             )
             .tooltip(tooltip_text(
@@ -1476,7 +1480,7 @@ impl Workspace {
             || self.tree_leaf.contains(path);
         let open = path.to_path_buf();
         let tab_path = path.to_path_buf();
-        let menu = self.tree_menu(path, depth, cx);
+        let menu_path = path.to_path_buf();
         let renaming = self.sidebar_rename_box(path);
         // Keep room for the label and disclosure button even in a deep tree.
         let indent = (tree_indent() * depth as f32)
@@ -1562,7 +1566,7 @@ impl Workspace {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                        this.open_sidebar_menu(e.position, menu.clone(), cx);
+                        this.open_place_menu(e.position, &menu_path, depth, cx);
                     }),
                 )
                 .into_any_element(),
@@ -1866,6 +1870,19 @@ impl Workspace {
                 SettingsStore::global(cx).update(cx, |store, cx| {
                     store.update(|settings| settings.recycle_as_tile = tile, cx);
                 });
+            }
+            SidebarAction::OpenDrive(path) => {
+                if self.home_open() {
+                    self.home_opens_folder(path, window, cx);
+                } else {
+                    self.navigate_active(path, window, cx);
+                }
+            }
+            SidebarAction::OpenInNewWindow(path) => crate::instance::open_new_window(Some(path)),
+            SidebarAction::CopyDrivePath(path) => self.active_view().read(cx).copy_paths(&[(path, true)]),
+            SidebarAction::DriveInExplorer(path) => self.active_view().read(cx).open_in_explorer(path, false),
+            SidebarAction::DriveProperties(path) => {
+                self.active_view().read(cx).drive_properties(path, Explorer::owner_from(window));
             }
             SidebarAction::OpenInNewTab(path) => {
                 let at = self.active + 1;
@@ -2354,7 +2371,7 @@ impl Workspace {
     fn tab_halves(
         ix: usize,
         active_pane: Option<usize>,
-        titles: Vec<SharedString>,
+        titles: Vec<super::TabCaption>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         titles
@@ -2454,14 +2471,10 @@ impl Workspace {
         let tab: &Tab = &self.tabs[ix];
         let active = ix == self.active;
         let split = tab.is_split();
-        // Tabs showing Home, Settings or the Recycle Bin use that page's name.
-        let titles: Vec<SharedString> = tab
+        let titles: Vec<_> = tab
             .panes
             .iter()
-            .map(|p| {
-                self.page_title(p.view.entity_id())
-                    .map_or_else(|| p.view.read(cx).tab_title(), |(title, _)| title.into())
-            })
+            .map(|p| self.tab_caption(&p.view, cx))
             .collect();
         let close_button = Self::tab_close_button(ix, cx);
         let row = div()
@@ -2529,14 +2542,8 @@ impl Workspace {
                 }),
             );
         // Title on the drag preview; both sides for dual pane.
-        let drag_title: SharedString = match titles.as_slice() {
-            [title] => title.clone(),
-            [left, right] => format!("{left} | {right}").into(),
-            _ => SharedString::default(),
-        };
-        let icon = self
-            .page_title(tab.view().entity_id())
-            .map(|(_, icon)| icon);
+        let drag_title = super::tabghost::drag_title(&titles);
+        let icon = titles[tab.active_pane].icon;
         let workspace = cx.entity().downgrade();
         let row = row
             .a11y(gpui::Role::Tab, drag_title.clone())
@@ -2585,7 +2592,7 @@ impl Workspace {
                 cx,
             ))
         } else {
-            let title = titles.into_iter().next().unwrap_or_default();
+            let title = titles[0].title.clone();
             row.child(super::tabghost::tab_icon(icon))
                 .child(tab_label(title, tab.pinned))
         };

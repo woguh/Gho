@@ -31,11 +31,18 @@ fn names(cx: &mut VisualTestContext) -> Vec<(String, String)> {
 /// A window on `C:\a`, with a mapped drive `Z:` (default name `docs (\\nas)`), a local drive and
 /// the share `\\nas\docs` among the recent network places.
 fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    window_with_shell(cx, Arc::new(FakeShell::default()))
+}
+
+fn window_with_shell(
+    cx: &mut TestAppContext,
+    shell: Arc<FakeShell>,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
     let fs = FakeFs::new();
     fs.insert_many(r"C:\a", 1);
     fs.insert_dir(DRIVE, Vec::new());
     fs.insert_dir(SHARE, Vec::new());
-    let shell = Arc::new(FakeShell::default());
+
     shell.extra_places.lock().extend([
         Place {
             label: "Local Disk (C:)".into(),
@@ -325,4 +332,49 @@ fn the_collapsed_sidebar_uses_the_name(cx: &mut TestAppContext) {
     change(cx, |st| st.sidebar_collapsed = true);
     refresh(cx);
     assert!(cx.debug_bounds("rail Backup (Z:)").is_some());
+}
+
+/// Right clicks must target the drive itself even when a different folder is open.
+#[gpui::test]
+fn drive_properties_on_home_sidebar_and_rail(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = window_with_shell(cx, shell.clone());
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_home_for_test(false, window, cx)
+    });
+    for (ix, selector) in [
+        "home-card Local Disk (C:)",
+        "sidebar Local Disk (C:)",
+        "rail Local Disk (C:)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if ix == 2 {
+            change(cx, |s| s.sidebar_collapsed = true);
+        }
+        refresh(cx);
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let labels = ws
+            .update(cx, |ws, _| ws.history_menu_labels_for_test())
+            .expect(selector);
+        assert!(labels.contains(&t!("menu.copy_path").to_string()));
+        assert!(!labels.contains(&t!("sidebar.disconnect_drive").to_string()));
+        let row = labels
+            .iter()
+            .position(|s| s == t!("menu.properties").as_ref())
+            .unwrap();
+        ws.update_in(cx, |ws, window, cx| {
+            ws.pick_menu_row_for_test(row, window, cx)
+        });
+        wait_shell_in(cx, "drive properties", || {
+            shell.native_properties.lock().len() > ix
+        });
+        assert_eq!(shell.native_properties.lock()[ix], [PathBuf::from(r"C:\")]);
+        assert!(ws.update(cx, |ws, cx| ws.home_recent_for_test(cx).is_some()));
+    }
 }

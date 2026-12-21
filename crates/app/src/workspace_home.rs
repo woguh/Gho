@@ -128,8 +128,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What a folder tile on Home does (tests drive it without the page's own events).
-    #[cfg(test)]
+    /// Use the same navigation for card clicks and the drive menu.
     pub(super) fn home_opens_folder(
         &mut self,
         path: std::path::PathBuf,
@@ -186,7 +185,7 @@ impl Workspace {
         }
         // Right click on a drive or network card: its menu, Home stays.
         if let HomeEvent::PlaceMenu { path, position } = event {
-            self.open_place_menu(*position, path, cx);
+            self.open_place_menu(*position, path, 0, cx);
             return;
         }
         // Middle click: a new tab in the background; Home stays.
@@ -309,28 +308,6 @@ impl Workspace {
             home.set_locations(places, shares);
             home.set_names(names, rename);
         });
-    }
-
-    /// The menu of a drive or network card on Home: only places that can be renamed have one.
-    fn open_place_menu(
-        &mut self,
-        position: gpui::Point<gpui::Pixels>,
-        path: &std::path::Path,
-        cx: &mut Context<Self>,
-    ) {
-        let places = self.active_view().read(cx).places.clone();
-        let settings = &SettingsStore::global(cx).read(cx).settings;
-        if super::sidebar::place_default_name(settings, &places, path).is_none() {
-            return;
-        }
-        self.open_sidebar_menu(
-            position,
-            vec![(
-                t!("menu.rename").to_string().into(),
-                super::sidebar::SidebarAction::RenamePlace(path.to_path_buf()),
-            )],
-            cx,
-        );
     }
 
     /// Reloads on window activation; recent files may have changed.

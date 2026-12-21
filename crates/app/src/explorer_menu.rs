@@ -2001,7 +2001,7 @@ impl Explorer {
         }
     }
 
-    pub(super) fn copy_paths(&self, targets: &[(PathBuf, bool)]) {
+    pub(crate) fn copy_paths(&self, targets: &[(PathBuf, bool)]) {
         // Same as Explorer's "Copy as path": each path quoted, one per line.
         let text = if targets.is_empty() {
             self.current_path()
@@ -2277,6 +2277,22 @@ impl Explorer {
                 None => return,
             },
         };
+        self.open_in_explorer(path, select);
+    }
+
+    pub(crate) fn drive_properties(&self, path: PathBuf, owner: Option<isize>) {
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        spawn_thread("drive-properties", move || {
+            if let Err(error) = shell.show_properties(&[path], owner) {
+                let _ = tx.send(AppEvent::Notice(Err(t!(
+                    "error.open_failed", name = t!("menu.properties"), error = error
+                ).into_owned())));
+            }
+        });
+    }
+
+    pub(crate) fn open_in_explorer(&self, path: PathBuf, select: bool) {
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         spawn_thread("reveal", move || {

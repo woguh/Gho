@@ -341,7 +341,7 @@ impl Workspace {
         here: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (open, background) = (path.clone(), path);
+        let (open, background) = (path.clone(), path.clone());
         rail_button(id, None, label, here, false)
             .map(with_icon)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -351,6 +351,12 @@ impl Workspace {
                 MouseButton::Middle,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     this.open_in_background(background.clone(), window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.open_place_menu(e.position, &path, 0, cx);
                 }),
             )
             .into_any_element()

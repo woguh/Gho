@@ -51,7 +51,7 @@ pub(super) fn tab_icon(icon: Option<Icon>) -> AnyElement {
 
 pub(super) fn tab_half<T: Styled + gpui::ParentElement>(
     row: T,
-    title: SharedString,
+    caption: super::TabCaption,
     active: bool,
 ) -> T {
     row.flex_1()
@@ -67,8 +67,8 @@ pub(super) fn tab_half<T: Styled + gpui::ParentElement>(
         } else {
             theme::clear()
         })
-        .child(tab_icon(None))
-        .child(div().min_w_0().truncate().child(title))
+        .child(tab_icon(caption.icon))
+        .child(div().min_w_0().truncate().child(caption.title))
 }
 
 pub(super) fn drag_tab_action(pinned: bool) -> impl IntoElement {
@@ -203,10 +203,10 @@ impl Workspace {
             }
             return;
         }
-        let title = self.dragged_tab_title(from, cx);
-        let icon = self
-            .page_title(self.tabs[from].view().entity_id())
-            .map(|(_, icon)| icon);
+        let tab = &self.tabs[from];
+        let captions: Vec<_> = tab.panes.iter().map(|p| self.tab_caption(&p.view, cx)).collect();
+        let title = drag_title(&captions);
+        let icon = captions[tab.active_pane].icon;
         let ghost = TabGhost {
             popup: Rc::default(),
             hint: Rc::new(RefCell::new(hint)),
@@ -284,22 +284,14 @@ impl Workspace {
             .filter(|g| g.alive.get())
             .map(|g| g.hint.borrow().to_string())
     }
+}
 
-    /// The title a tab shows, both sides for a split tab.
-    fn dragged_tab_title(&self, ix: usize, cx: &App) -> SharedString {
-        let Some(tab) = self.tabs.get(ix) else {
-            return SharedString::default();
-        };
-        tab.panes
-            .iter()
-            .map(|p| {
-                self.page_title(p.view.entity_id())
-                    .map_or_else(|| p.view.read(cx).tab_title(), |(title, _)| title.into())
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join(" | ")
-            .into()
+/// Use the same label inside the strip and in the detached drag preview.
+pub(super) fn drag_title(captions: &[super::TabCaption]) -> SharedString {
+    match captions {
+        [one] => one.title.clone(),
+        [left, right] => format!("{} | {}", left.title, right.title).into(),
+        _ => SharedString::default(),
     }
 }
 
