@@ -53,12 +53,15 @@ jobs:
           cargo update --workspace
           if ($LASTEXITCODE -ne 0) { throw 'Could not refresh the workspace versions in Cargo.lock' }
 
-      - name: Install Windows installer compiler
+      - name: Find Windows installer compiler
         shell: pwsh
         run: |
-          choco install innosetup --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          # GitHub's Windows image comes with it; install it only if that changes.
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
           if (-not (Test-Path $iscc)) { throw 'Inno Setup 6 compiler not found' }
           "ISCC=$iscc" >> $env:GITHUB_ENV
 
@@ -92,6 +95,8 @@ jobs:
         shell: pwsh
         env:
           GHO_REQUIRE_SETUP: '1'
+          # The build tool itself goes where the cache above keeps it, instead of compiling anew.
+          CARGO_TARGET_DIR: target/dist
         run: |
           $ErrorActionPreference = 'Stop'
           $source = (Get-Location).Path
