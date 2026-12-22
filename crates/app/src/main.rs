@@ -45,10 +45,12 @@ mod bench;
 mod bench_index;
 mod brand;
 mod build_info;
+mod choose;
 mod cloud_places;
 mod commands;
 mod crashlog;
 mod explorer;
+mod file_dialog;
 mod folder_handler;
 mod folder_views;
 mod frame_probe;
@@ -289,6 +291,12 @@ fn main() -> std::process::ExitCode {
     // A Browse button's file dialog, shown in its own process (see `win_picker.rs`).
     if args.get(1).map(String::as_str) == Some(win_picker::PICK_ARG) {
         win_picker::run();
+        return std::process::ExitCode::SUCCESS;
+    }
+    // Another program's "Open" window (see `choose.rs`).
+    if args.get(1).map(String::as_str) == Some(choose::ARG) {
+        rust_i18n::set_locale("en");
+        choose_files();
         return std::process::ExitCode::SUCCESS;
     }
     let mut args = parse_args();
@@ -534,6 +542,11 @@ fn app_main(mut args: Args) {
         {
             folder_handler::follow_setting(&store, handler, cx);
         }
+        if bench.is_none()
+            && let Some(registration) = file_dialog::Registration::real()
+        {
+            file_dialog::follow_setting(&store, registration, cx);
+        }
         if bench.is_none() {
             follow_jump_list(&store, cx);
             follow_start_menu_setting(&store, &services, cx);
@@ -615,6 +628,78 @@ fn app_main(mut args: Args) {
         if !background {
             cx.activate(true);
         }
+    });
+}
+
+/// `--choose-files`: one window that picks files for another program, then gone. Reads the user's
+/// settings and writes none; no notification icon, updates, index or registration.
+fn choose_files() {
+    let Some(start) = choose::start() else {
+        return;
+    };
+    let started_at = Instant::now();
+    application().with_assets(Assets).run(move |cx: &mut App| {
+        theme::register_ui_fonts(cx);
+        start_type_names(cx);
+        motion::sync_app(cx);
+        let store = settings::SettingsStore::init(settings::default_path(), cx);
+        store.update(cx, |store, _| store.read_only());
+        commands::init(&store, cx);
+        folder_views::FolderViewStore::init(folder_views::default_path(), cx)
+            .update(cx, |store, _| store.read_only());
+        search_history::SearchHistory::init(None, cx);
+        saved_workspaces::WorkspaceStore::init(None, cx);
+        let remotes = remote_shell::start(&store, cx);
+        let services = Services {
+            fs: Arc::new(arke_remote::RoutingFs::new(
+                Arc::new(RealFs),
+                Arc::clone(&remotes),
+            )),
+            shell: Arc::new(remote_shell::RemoteShell::new(
+                Arc::new(WinShell),
+                Arc::clone(&remotes),
+            )),
+            remotes,
+        };
+        let choose::Start { ask, folder, size } = start;
+        let owner = ask.owner;
+        let (bounds, display) = choose::place(owner, size, cx);
+        choose::begin(ask, Arc::clone(&services.shell), cx);
+        gpui_windows::own_next_window(owner);
+        let window = open_workspace_window(
+            cx,
+            &services,
+            WindowStart {
+                path: folder.unwrap_or_else(|| home_folder().join("Downloads")),
+                default: false,
+                session: None,
+                bounds: Some(WindowBounds::Windowed(bounds)),
+                display,
+                focus: true,
+            },
+            None,
+            started_at,
+            None,
+        );
+        let Some(window) = window else {
+            win::exit_now();
+        };
+        let _ = window.update(cx, |_, window, cx| {
+            // Closed by the program that asked, once it has its answer.
+            window.on_window_should_close(cx, |_, _| {
+                choose::cancel();
+                false
+            });
+            cx.observe_window_bounds(window, |_, window, _| {
+                if !window.is_maximized() {
+                    choose::note_size(window.viewport_size());
+                }
+            })
+            .detach();
+            if let Some(hwnd) = explorer::Explorer::owner_from(window) {
+                win::bring_to_front(hwnd, None);
+            }
+        });
     });
 }
 

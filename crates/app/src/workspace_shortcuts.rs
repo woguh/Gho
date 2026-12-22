@@ -188,6 +188,7 @@ pub(super) fn section(
         .px(theme::s_8())
         .flex()
         .items_center()
+        .gap(theme::s_8())
         .rounded(theme::r_8())
         .border_1()
         .when(focused, |d| {
@@ -196,7 +197,14 @@ pub(super) fn section(
         .when(!focused, |d| {
             d.bg(theme::wash()).border_color(theme::clear())
         })
-        .child(page.search.clone());
+        .child(
+            gpui::svg()
+                .path(crate::assets::Icon::Search.path())
+                .flex_none()
+                .size(theme::icon_sm())
+                .text_color(theme::text_muted()),
+        )
+        .child(div().flex_1().min_w_0().child(page.search.clone()));
     let reset_all = (!overrides.is_empty()).then(|| {
         let selector = "shortcuts-reset-all".to_owned();
         button(

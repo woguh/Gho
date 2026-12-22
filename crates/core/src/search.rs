@@ -745,7 +745,7 @@ fn walk_items(
                 progress.errors.fetch_add(1, Ordering::Relaxed);
                 continue;
             };
-            if !spec.show_hidden && entry.is_hidden() {
+            if (!spec.show_hidden && entry.is_hidden()) || entry.left_out() {
                 continue;
             }
             let rel_path = rel_dir.join(&*entry.name);

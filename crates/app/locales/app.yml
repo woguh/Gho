@@ -216,8 +216,6 @@ view.icon_px:
   en: "%{px} px"
 view.density:
   en: Density
-view.tree_desc:
-  en: "Click the arrow next to a folder to see its contents here"
 ctx.split_on:
   en: "Split into two panes"
 ctx.split_off:
@@ -381,7 +379,7 @@ settings.theme_plum:
 settings.blur_enabled:
   en: Background blur effect
 settings.blur_enabled_desc:
-  en: Turn off for a solid window frame. Liquid Glass stays on.
+  en: Turn off for a solid window frame. Liquid Glass stays on
 settings.glass:
   en: Liquid Glass
 settings.glass_desc:
@@ -413,7 +411,7 @@ settings.window_blur_hidden:
 settings.blur_color:
   en: Frame tint
 settings.window_transparency_desc:
-  en: "Applies to the sidebar and top bar. A light backing keeps text readable."
+  en: "Applies to the sidebar and top bar. A light backing keeps text readable"
 settings.scale_toast:
   en: "Interface scale %{scale}%"
 accent.arke:
@@ -845,7 +843,7 @@ settings.search_ranking:
 settings.search_history:
   en: "Put what you open first"
 settings.search_history_desc:
-  en: "Prioritize files and folders you open. Recent search terms stay in memory until you quit Gho."
+  en: "Prioritize files and folders you open. Recent search terms stay in memory until you quit Gho"
 scope.recent:
   en: Recent
 scope.suggestions:
@@ -889,19 +887,23 @@ settings.tray:
 settings.keep_running:
   en: "Keep running in the background"
 settings.keep_running_desc:
-  en: "Keep Gho ready after the last window closes."
+  en: "Keep Gho ready after the last window closes"
 settings.takeover:
   en: "Open folders in Gho"
 settings.takeover_desc:
-  en: "Folders from Windows and other apps open in Gho, even when it's closed. So does “Show in folder”."
+  en: "Folders from Windows and other apps open in Gho, even when it's closed. So does “Show in folder”"
+settings.pick_files:
+  en: "Pick files with Gho"
+settings.pick_files_desc:
+  en: "When Discord, Chrome or another app asks for a file, choose it in Gho"
 settings.single_window:
   en: "Single window"
 settings.single_window_desc:
-  en: "Open folders from other apps as tabs in the last window."
+  en: "Open folders from other apps as tabs in the last window"
 settings.win_e:
   en: "Use Gho for Win+E"
 settings.win_e_desc:
-  en: "Also redirects the File Explorer shortcut while folder integration is on."
+  en: "Also redirects the File Explorer shortcut while folder integration is on"
 settings.nav_scope:
   en: "Back and forward go"
 settings.nav_scope_desc:
@@ -1187,7 +1189,7 @@ search.index_network_unreachable:
 settings.service:
   en: Live updates (background service)
 settings.service_desc:
-  en: Catches up on changes made while Gho is closed and builds the index faster. Needs administrator approval.
+  en: Catches up on changes made while Gho is closed and builds the index faster. Needs administrator approval
 settings.service_outdated:
   en: "Installed with another version of Gho, so it misses this version's improvements. Update it to match; needs administrator approval."
 settings.service_update:
@@ -1199,7 +1201,7 @@ settings.service_remove:
 settings.skip_build_dirs:
   en: "Skip build folders"
 settings.skip_build_dirs_desc:
-  en: "Such as node_modules, .git and target. The folders themselves still show up in search."
+  en: "Such as node_modules, .git and target. The folders themselves still show up in search"
 search.index_waiting:
   en: " · Low on resources, updating later"
 settings.search_network:
@@ -1794,10 +1796,8 @@ home.space:
   en: "%{free} free of %{total}"
 sidebar.close_tab:
   en: Close tab
-sidebar.close_tab_key:
-  en: Close tab (Ctrl+W)
 sidebar.close_side:
-  en: Close active side (Ctrl+W)
+  en: Close active side
 sidebar.unsplit:
   en: "Back to one pane"
 
@@ -2138,11 +2138,11 @@ settings.queue_same_drive_desc:
 settings.verify_copies:
   en: "Verify after copy"
 settings.verify_copies_desc:
-  en: "Reads each copy back and compares it with the original. Takes longer."
+  en: "Reads each copy back and compares it with the original. Takes longer"
 settings.use_teracopy:
   en: "Use TeraCopy for copy and move"
 settings.use_teracopy_desc:
-  en: "Found at %{path}. Gho can't undo jobs TeraCopy runs."
+  en: "Found at %{path}. Gho can't undo jobs TeraCopy runs"
 
 # ─── Cloud file states (badge tooltips)
 cloud.online_only:
@@ -2475,3 +2475,26 @@ fail.too_big_for_bin:
 
 toast.open_default:
   en: Open with default app
+
+choose.open:
+  en: "Open"
+choose.select_folder:
+  en: "Select folder"
+choose.name:
+  en: "File name"
+choose.folder:
+  en: "Folder"
+choose.types:
+  en: "File types"
+choose.count:
+  en: "%{count} files"
+choose.only_one:
+  en: "Choose one file"
+choose.remote:
+  en: "Copy it to this PC first"
+choose.no_folder:
+  en: "Open a folder first"
+choose.no_file:
+  en: "Choose a file"
+choose.missing:
+  en: "Can't find “%{name}”"

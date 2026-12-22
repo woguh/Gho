@@ -244,7 +244,9 @@ impl Workspace {
                 div().w_full().flex_initial().min_h(buttons_h(2.)),
             ))
             .child(div().flex_1().min_h(theme::s_8()))
-            .child(Self::rail_settings(settings_open, cx))
+            .when(!crate::choose::active(cx), |d| {
+                d.child(Self::rail_settings(settings_open, cx))
+            })
     }
 
     /// Settings, with a dot for a new version where the full sidebar shows "Update available".

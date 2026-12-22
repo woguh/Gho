@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use arke_core::remote::{RemoteUrl, Scheme};
@@ -62,8 +62,9 @@ type Slot = Arc<tokio::sync::Mutex<Option<Arc<SftpConn>>>>;
 
 /// All remote servers (see the module docs).
 pub struct Remotes {
-    /// Runs SSH; `None` only if the OS refused the worker threads (SFTP then reports an error).
-    rt: Option<tokio::runtime::Runtime>,
+    /// Runs SSH, made for the first connection; `None` in it only if the OS refused the worker
+    /// threads (SFTP then reports an error).
+    rt: OnceLock<Option<tokio::runtime::Runtime>>,
     known: Arc<KnownHosts>,
     secrets: Arc<dyn SecretStore>,
     transport: Arc<dyn Transport>,
@@ -103,17 +104,10 @@ pub fn local_name(name: &str) -> String {
 }
 
 impl Remotes {
-    /// Starts the runtime for SSH (two worker threads, idle until used). Touches no network.
+    /// Touches no network, and starts no threads before the first connection.
     pub fn new(config: RemotesConfig) -> Arc<Self> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("remote-io")
-            .enable_all()
-            .build()
-            .inspect_err(|e| log::error!("cannot start the SSH runtime: {e}"))
-            .ok();
         Arc::new(Self {
-            rt,
+            rt: OnceLock::new(),
             known: Arc::new(KnownHosts::new(config.known_hosts)),
             secrets: config.secrets,
             transport: config.transport,
@@ -130,7 +124,16 @@ impl Remotes {
             !arke_core::fs::is_ui_thread(),
             "remote I/O on the UI thread"
         );
-        match &self.rt {
+        let rt = self.rt.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("remote-io")
+                .enable_all()
+                .build()
+                .inspect_err(|e| log::error!("cannot start the SSH runtime: {e}"))
+                .ok()
+        });
+        match rt {
             Some(rt) => rt.block_on(fut),
             None => Err(RemoteError::Server("SSH is unavailable".into())),
         }

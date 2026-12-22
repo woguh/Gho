@@ -362,6 +362,11 @@ pub(crate) fn display(chord: &str) -> String {
             out.push_str(name);
         }
     }
+    match key.key.as_str() {
+        "pageup" => return out + "Page Up",
+        "pagedown" => return out + "Page Down",
+        _ => {}
+    }
     let mut chars = key.key.chars();
     if let Some(first) = chars.next() {
         out.extend(first.to_uppercase());

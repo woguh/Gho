@@ -411,6 +411,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Nothing changed there would be kept.
+        if crate::choose::active(cx) {
+            return;
+        }
         // QuickLook may have been started (or quit) since the last check.
         Self::recheck_quicklook(cx);
         // Already open: switch to that tab.
@@ -1647,6 +1651,13 @@ impl Workspace {
                                 s.win_e_opens_arke,
                                 |st| st.win_e_opens_arke = !st.win_e_opens_arke,
                             ),
+                        ),
+                        toggle(
+                            "pick-files",
+                            t!("settings.pick_files"),
+                            Some(t!("settings.pick_files_desc")),
+                            s.pick_files_in_gho,
+                            |st| st.pick_files_in_gho = !st.pick_files_in_gho,
                         ),
                     ],
                 ),

@@ -443,6 +443,11 @@ impl FolderViewStore {
         store
     }
 
+    /// From here on nothing is written (see `SettingsStore::read_only`).
+    pub(crate) fn read_only(&mut self) {
+        self.path = None;
+    }
+
     /// The app-wide memory; created in memory only if nothing set it up (unit and GPUI tests).
     pub(crate) fn global(cx: &mut App) -> Entity<Self> {
         match cx.try_global::<GlobalFolderViews>() {

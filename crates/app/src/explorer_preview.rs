@@ -1606,7 +1606,6 @@ impl Explorer {
     /// them. `raised`: drawn on Quick Look's card, which needs the stronger subtle text.
     fn pane_info(&self, preview: &Preview, raised: bool, cx: &mut Context<Self>) -> AnyElement {
         let location = t!("col.location").into_owned();
-        let created = t!("col.created").into_owned();
         let subtle = if raised {
             theme::text_subtle_raised()
         } else {
@@ -1629,27 +1628,17 @@ impl Explorer {
             .children(rows.into_iter().enumerate().map(|(ix, (key, value))| {
                 let icon = detail_icon(&key);
                 let link = reveal && key == location;
-                let date = if key == created {
-                    preview.entry.created.map(|time| self.date_parts(time))
-                } else {
-                    None
-                };
                 let value = div()
                     .debug_selector(move || format!("pane-info-value-{ix}"))
                     .min_w_0()
                     .text_color(theme::text_muted())
-                    .map(|d| match date {
+                    .map(|d| {
                         // A path wraps at its separators, so all of it shows.
-                        None if key == location => d.child(wrappable_path(&value)),
-                        None => d.child(value),
-                        Some((short, None)) => d.child(short),
-                        // The creation time can wrap to a second line.
-                        Some((short, Some(full))) => d
-                            .flex()
-                            .flex_wrap()
-                            .gap_x(theme::s_6())
-                            .child(short)
-                            .child(div().text_color(subtle).child(full)),
+                        if key == location {
+                            d.child(wrappable_path(&value))
+                        } else {
+                            d.child(value)
+                        }
                     });
                 // A label column of fixed width with the value right after it, so the eye doesn't
                 // cross the pane to pair them.
@@ -1700,19 +1689,7 @@ impl Explorer {
             .into_any_element()
     }
 
-    /// Creation date and time in the Info list.
-    fn date_parts(&self, time: std::time::SystemTime) -> (String, Option<String>) {
-        let shell = &self.services.shell;
-        let full = shell.format_time(time);
-        if crate::prefs::full_dates() {
-            return (full, None);
-        }
-        full.split_once(' ').map_or_else(
-            || (full.clone(), None),
-            |(date, time)| (date.to_owned(), Some(time.to_owned())),
-        )
-    }
-
+    /// The rows of the Info list: a label and its value.
     fn preview_details(&self, preview: &Preview) -> Vec<(String, String)> {
         let shell = &self.services.shell;
         let mut rows = vec![(t!("col.type").to_string(), type_label(&preview.entry))];

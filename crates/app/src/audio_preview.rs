@@ -644,7 +644,7 @@ fn chart(state: Arc<AudioState>, drag: Rc<Cell<bool>>, status: &Status) -> AnyEl
                 }
             });
             let drag_up = drag.clone();
-            let state_up = state.clone();
+            let state_up = state;
             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left

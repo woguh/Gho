@@ -372,7 +372,10 @@ impl DirectWriteState {
                             &components.factory,
                             data.as_ptr().cast(),
                             data.len() as _,
-                            None,
+                            // Arke: with an owner DirectWrite reads the bytes where they are
+                            // instead of copying them. They live as long as the program; the
+                            // factory only stands in for whoever would have to free them.
+                            &components.factory,
                         )?;
                     components.builder.AddFontFile(&font_file)?;
                 },

@@ -605,7 +605,16 @@ impl WindowsWindow {
             ),
             None => (CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT),
         };
-        let owner = popup.map(|(owner, _)| owner).or(parent_hwnd);
+        // Arke: a window owned by another program's (see `own_next_window`).
+        let foreign = match &params.kind {
+            WindowKind::Normal => OWNER.swap(0, std::sync::atomic::Ordering::Relaxed),
+            _ => 0,
+        };
+        let foreign = (foreign != 0).then_some(HWND(foreign as *mut _));
+        if foreign.is_some() {
+            dwexstyle &= !WS_EX_APPWINDOW;
+        }
+        let owner = popup.map(|(owner, _)| owner).or(parent_hwnd).or(foreign);
         let creation_result = unsafe {
             CreateWindowExW(
                 dwexstyle,
@@ -1645,6 +1654,15 @@ unsafe extern "system" fn window_procedure(
     }
 
     result
+}
+
+/// Arke: the owner for the next normal window, 0 for none.
+static OWNER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Arke: the next normal window opened is owned by `owner`, a window of another program: it stays
+/// above it and has no taskbar button of its own, as a dialog of that program.
+pub fn own_next_window(owner: isize) {
+    OWNER.store(owner, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Arke: lets mouse input through a popup (`WindowKind::AnchoredPopup`) to the window below it in

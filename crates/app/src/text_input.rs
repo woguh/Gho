@@ -1470,7 +1470,7 @@ impl TextInput {
                 EditCommand::SelectAll,
                 t!("menu.select_all"),
                 "Ctrl+A",
-                None,
+                Some(Icon::Dimensions),
             ),
         ];
         let mut panel = div()

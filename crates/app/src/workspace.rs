@@ -32,6 +32,8 @@ use crate::theme::{self, UiFont as _};
 
 #[path = "workspace_backup.rs"]
 mod backup;
+#[path = "workspace_choose.rs"]
+mod choose_bar;
 #[path = "workspace_home.rs"]
 mod home_page;
 #[path = "workspace_menuprefs.rs"]
@@ -504,6 +506,8 @@ pub(crate) struct Workspace {
     home_page: Option<home_page::HomeView>,
     parked_homes: std::collections::HashMap<gpui::EntityId, home_page::HomeView>,
     whats_new: Option<whats_new_page::WhatsNewView>,
+    /// Name, type, Open and Cancel while picking files for another program.
+    choose_bar: Option<choose_bar::ChooseBar>,
     /// The tab a page tab is being opened from, until the page takes it as its opener.
     page_opener: Option<gpui::EntityId>,
     /// What this window does once settings load.
@@ -937,6 +941,7 @@ impl Workspace {
             home_page: None,
             parked_homes: Default::default(),
             whats_new: None,
+            choose_bar: choose_bar::ChooseBar::new(window, cx),
             page_opener: None,
             startup: if start_default {
                 Startup::Default
@@ -1961,6 +1966,9 @@ impl Workspace {
     /// Ctrl+N: opens another window on this tab's folder. On a page (Home, Settings...) there is
     /// no folder to show, so the new window starts where any new window does.
     fn new_window(&mut self, _: &NewWindow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.choose_bar.is_some() {
+            return;
+        }
         crate::instance::open_new_window(self.new_window_folder(cx));
     }
 
@@ -2139,6 +2147,10 @@ impl Workspace {
     /// Ctrl+1..8 switches to tab N, Ctrl+9 to the last tab, as in browsers.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
+        if ks.key == "escape" && self.choose_bar.is_some() {
+            self.choose_escape(cx);
+            return;
+        }
         if !ks.modifiers.control || ks.modifiers.alt || ks.modifiers.shift {
             return;
         }
@@ -2977,6 +2989,7 @@ impl Render for Workspace {
         self.last_viewport_width = window.viewport_size().width;
         self.restore_home();
         self.sync_window_title(window, cx);
+        self.sync_choose_bar(cx);
         self.drop_stale_menu();
         note_menu_open(window, self.sidebar_menu.is_some());
         let sidebar_menu = self.render_sidebar_menu(window, cx);
@@ -3054,6 +3067,9 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::new_window))
+            .on_action(cx.listener(|this, _: &crate::explorer::Escape, _, cx| {
+                this.choose_escape(cx);
+            }))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(|this, _: &IncreaseInterfaceScale, _, cx| {
                 this.step_interface_scale(true, cx);
@@ -3172,6 +3188,7 @@ impl Render for Workspace {
                 }),
             )
             .child(body)
+            .children(self.render_choose_bar(window, cx))
             .children(self.render_split_drop_zone(cx))
             // Horizontal tabs: the pin zone floats under the start of the strip, where the pinned
             // tabs are, without moving the tabs.
@@ -3248,7 +3265,12 @@ impl Render for Workspace {
                         )
                     }),
             )
-            .when(crate::build_info::DEV_BUILD, |d| d.child(dev_badge()))
+            .children(self.render_choose_types(cx))
+            .when(crate::build_info::DEV_BUILD, |d| {
+                // Above the bar with Open and Cancel, not on it.
+                let bar = self.choose_bar.is_some();
+                d.child(dev_badge(if bar { choose_bar::bar_height() } else { px(0.) }))
+            })
             .children(self.render_scale_toast(window))
             .children(crate::frame_probe::marker())
     }
@@ -3289,7 +3311,7 @@ impl Workspace {
                 .child(self.render_brand_row(cx))
                 .child(self.render_home_button(cx))
                 .child(self.render_sidebar(cx))
-                .child(self.render_settings_button(cx));
+                .children((!crate::choose::active(cx)).then(|| self.render_settings_button(cx)));
             let rail = div()
                 .id("sidebar-slide-rail")
                 .absolute()
@@ -3326,7 +3348,7 @@ impl Workspace {
                 d.child(self.render_brand_row(cx))
                     .child(self.render_home_button(cx))
                     .child(self.render_sidebar(cx))
-                    .child(self.render_settings_button(cx))
+                    .children((!crate::choose::active(cx)).then(|| self.render_settings_button(cx)))
             })
             .into_any_element()
         }
@@ -3784,12 +3806,12 @@ fn tooltip_card(text: &SharedString) -> gpui::Div {
 }
 
 /// The permanent, slightly see-through badge of a development build.
-fn dev_badge() -> impl IntoElement {
+fn dev_badge(raise: gpui::Pixels) -> impl IntoElement {
     div()
         .absolute()
         .left_0()
         .right_0()
-        .bottom(theme::s_12())
+        .bottom(raise + theme::s_12())
         .flex()
         .justify_center()
         .child(

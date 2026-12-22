@@ -534,6 +534,8 @@ pub(crate) struct Settings {
     /// With `open_folders_in_arke`, Win+E and File Explorer started from the taskbar or Start
     /// (the same verb) open Gho too. Off: File Explorer started on purpose stays File Explorer.
     pub(crate) win_e_opens_arke: bool,
+    /// Other programs' "Open" window is Gho's (`file_dialog.rs`).
+    pub(crate) pick_files_in_gho: bool,
     /// One window: folders from other programs (#11), Win+E and Gho started again open as a tab
     /// in the window used last instead of a window of their own. "Open in new window" still opens
     /// one. Before 0.7 `open_external_in_tab` (see [`Settings::migrate_single_window`]).
@@ -713,6 +715,7 @@ impl Default for Settings {
             keep_running: false,
             open_folders_in_arke: false,
             win_e_opens_arke: false,
+            pick_files_in_gho: false,
             single_window: true,
             nav_scope: NavScope::AcrossTabs,
             swipe_nav: true,
@@ -1195,6 +1198,12 @@ impl SettingsStore {
         }
     }
 
+    /// From here on nothing is written: this process only reads the user's settings.
+    pub(crate) fn read_only(&mut self) {
+        self.path = None;
+        self._quit = None;
+    }
+
     /// Global settings if they were set up, for callers that can't create them.
     pub(crate) fn try_global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalSettings>().map(|g| g.0.clone())
@@ -1355,7 +1364,7 @@ pub(crate) fn default_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Gho").join("settings.json"))
 }
 
-/// Turns "Open folders in Gho" off in the settings file (for `--restore-explorer`, which runs
+/// Turns "Open folders in Gho" and "Pick files with Gho" off in the settings file (for `--restore-explorer`, which runs
 /// without the UI). A missing file counts as off; an unreadable one is left untouched.
 pub(crate) fn turn_off_takeover(path: &Path) -> bool {
     if !path.exists() {
@@ -1364,10 +1373,11 @@ pub(crate) fn turn_off_takeover(path: &Path) -> bool {
     let Some(mut settings) = load(path) else {
         return false;
     };
-    if !settings.open_folders_in_arke {
+    if !settings.open_folders_in_arke && !settings.pick_files_in_gho {
         return true;
     }
     settings.open_folders_in_arke = false;
+    settings.pick_files_in_gho = false;
     save(path, &settings).is_ok()
 }
 

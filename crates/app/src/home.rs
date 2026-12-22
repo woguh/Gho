@@ -317,6 +317,10 @@ impl HomePage {
     }
 
     pub(crate) fn open_file(&self, path: PathBuf, cx: &mut App) {
+        if crate::choose::active(cx) {
+            crate::choose::pick_among(&[(path, false)], cx);
+            return;
+        }
         crate::search_history::SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.shell);
         spawn_thread("home-open", move || {

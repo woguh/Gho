@@ -301,6 +301,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::OpenTerminal => Icon::Terminal,
         C::Compress => Icon::Zip,
         C::Refresh => Icon::Refresh,
+        C::SelectAll => Icon::Dimensions,
         C::ViewDetails => Icon::ViewList,
         C::ViewIcons => Icon::ViewGrid,
         C::ViewColumns => Icon::ViewColumns,
@@ -366,6 +367,8 @@ pub(crate) enum MenuEntry {
         label: SharedString,
         enabled: bool,
         icon: Option<Arc<RenderImage>>,
+        /// Gho's own icon (`icon` is the one carried by Windows submenus).
+        glyph: Option<Icon>,
         children: Vec<Self>,
         /// "Show more options" and the submenus read from Windows inside it; `false` for Gho's
         /// own View submenu.
@@ -391,7 +394,7 @@ impl MenuEntry {
     const fn has_mark(&self) -> bool {
         match self {
             Self::Item(i) => i.icon.is_some() || i.glyph.is_some() || i.checked,
-            Self::Submenu { icon, .. } => icon.is_some(),
+            Self::Submenu { icon, glyph, .. } => icon.is_some() || glyph.is_some(),
             Self::Actions(_) | Self::Separator => false,
         }
     }
@@ -455,6 +458,7 @@ impl MenuEntry {
                     label: label.into(),
                     enabled,
                     icon: icon(i),
+                    glyph: None,
                     children,
                     shell: true,
                     lazy,
@@ -1096,7 +1100,7 @@ impl Explorer {
         )
     }
 
-    pub(super) fn menu_targets(&self) -> Vec<(PathBuf, bool)> {
+    pub(crate) fn menu_targets(&self) -> Vec<(PathBuf, bool)> {
         if self.search_mode {
             return self
                 .search_hit(self.search_cursor)
@@ -1296,6 +1300,7 @@ impl Explorer {
             label: t!("menu.view").into(),
             enabled: true,
             icon: None,
+            glyph: Some(Icon::ViewGrid),
             children: vec![
                 checked_item(
                     t!("menu.view_details"),
@@ -1350,6 +1355,7 @@ impl Explorer {
             label: t!("settings.sort_by").into(),
             enabled: true,
             icon: None,
+            glyph: Some(Icon::Sort),
             children,
             shell: false,
             lazy: None,
@@ -2080,6 +2086,10 @@ impl Explorer {
     pub(super) fn open_targets(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
         if let [(path, true)] = targets {
             self.navigate(path.clone(), arke_core::NavKind::New, cx);
+            return;
+        }
+        if crate::choose::active(cx) {
+            crate::choose::pick_among(targets, cx);
             return;
         }
         // Multiple selection: files open in their programs, folders in tabs behind this one.
@@ -3532,6 +3542,7 @@ impl RowParts {
                 label,
                 enabled,
                 icon,
+                glyph,
                 ..
             } => Some(Self {
                 label: label.clone(),
@@ -3543,7 +3554,7 @@ impl RowParts {
                 shortcut: None,
                 submenu: true,
                 command: None,
-                glyph: None,
+                glyph: *glyph,
                 pin: None,
             }),
         }
@@ -3823,6 +3834,7 @@ fn more_options() -> MenuEntry {
         label: t!("menu.more_options").into(),
         enabled: true,
         icon: None,
+        glyph: Some(Icon::More),
         children: vec![placeholder(t!("menu.loading"))],
         shell: true,
         lazy: None,

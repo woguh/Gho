@@ -4,6 +4,8 @@
 //!   (visible first). Requests no longer wanted are dropped from the queue, so we never
 //!   decode images that have scrolled away.
 //! - Several workers, so one stuck item (e.g. a file on a dead drive) doesn't block the rest.
+//!   They start when there is work for them and leave after [`IDLE`] without any, taking their
+//!   stacks and decoders along: a window with nothing to load has none.
 //! - Items in progress are not queued again. `work` delivers results itself (usually a channel).
 //! - Items done but not yet received by the UI are not queued again either; the UI calls
 //!   [`Loader::acknowledge`] once it takes them. Otherwise a wanted-list change in between
@@ -13,18 +15,59 @@ use parking_lot::{Condvar, Mutex};
 use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// How long a worker waits for more before it leaves. Longer than a pause while scrolling.
+#[cfg(not(test))]
+const IDLE: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const IDLE: Duration = Duration::from_millis(150);
 
 struct State<K> {
     queue: VecDeque<K>,
     /// Reserved from dispatch until the UI takes the result, even if it
     /// receives the message before the worker returns.
     pending: HashSet<K>,
+    /// Running worker threads, and how many of them wait for work.
+    workers: usize,
+    waiting: usize,
+    /// Workers ever started, for their names.
+    started: usize,
     shutdown: bool,
 }
+
+type Start<K> = dyn Fn(Arc<Shared<K>>, usize) -> std::io::Result<()> + Send + Sync;
 
 struct Shared<K> {
     state: Mutex<State<K>>,
     ready: Condvar,
+    /// Most workers at a time.
+    most: usize,
+    /// Starts a worker thread with this number.
+    start: Box<Start<K>>,
+}
+
+impl<K> Shared<K> {
+    /// Starts one more worker if there is more work than workers waiting for it. That worker does
+    /// the same once it has its first item, so the UI thread never starts more than one.
+    fn grow(self: &Arc<Self>) {
+        let number = {
+            let mut state = self.state.lock();
+            if state.shutdown
+                || state.queue.len() <= state.waiting
+                || state.workers >= self.most
+            {
+                return;
+            }
+            state.workers += 1;
+            state.started += 1;
+            state.started - 1
+        };
+        if let Err(err) = (self.start)(Arc::clone(self), number) {
+            self.state.lock().workers -= 1;
+            log::error!("failed to spawn a loader thread: {err}");
+        }
+    }
 }
 
 /// Priority load queue served by a pool of worker threads; dropping it stops the workers.
@@ -36,7 +79,7 @@ impl<K> Loader<K>
 where
     K: Clone + Eq + Hash + Send + 'static,
 {
-    /// Spawns `threads` workers. `work` runs on a background thread and may block.
+    /// Uses up to `threads` workers. `work` runs on a background thread and may block.
     pub fn new(name: &str, threads: usize, work: impl Fn(&K) + Send + Sync + 'static) -> Self {
         Self::with_worker_state(name, threads, move |_: &(), key| work(key))
     }
@@ -48,29 +91,33 @@ where
         threads: usize,
         work: impl Fn(&S, &K) + Send + Sync + 'static,
     ) -> Self {
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State {
-                queue: VecDeque::new(),
-                pending: HashSet::new(),
-                shutdown: false,
-            }),
-            ready: Condvar::new(),
-        });
+        let name = name.to_owned();
         let work = Arc::new(work);
-        for i in 0..threads.max(1) {
-            let shared = Arc::clone(&shared);
+        let start = move |shared: Arc<Shared<K>>, number: usize| {
             let work = Arc::clone(&work);
-            let spawned = std::thread::Builder::new()
-                .name(format!("{name}-{i}"))
+            std::thread::Builder::new()
+                .name(format!("{name}-{number}"))
                 .spawn(move || {
                     let state = S::default();
                     worker(&shared, &|key| work(&state, key));
-                });
-            if let Err(err) = spawned {
-                log::error!("failed to spawn {name} worker thread: {err}");
-            }
+                })
+                .map(|_| ())
+        };
+        Self {
+            shared: Arc::new(Shared {
+                state: Mutex::new(State {
+                    queue: VecDeque::new(),
+                    pending: HashSet::new(),
+                    workers: 0,
+                    waiting: 0,
+                    started: 0,
+                    shutdown: false,
+                }),
+                ready: Condvar::new(),
+                most: threads.max(1),
+                start: Box::new(start),
+            }),
         }
-        Self { shared }
     }
 
     /// Replaces the wanted items (in priority order). Returns immediately.
@@ -84,6 +131,7 @@ where
         } else if count > 1 {
             self.shared.ready.notify_all();
         }
+        self.shared.grow();
     }
 
     /// The UI took the result for `key`; wanting it again later (e.g. after cache eviction) redoes
@@ -110,12 +158,13 @@ impl<K> Drop for Loader<K> {
     }
 }
 
-fn worker<K: Clone + Eq + Hash>(shared: &Shared<K>, work: &dyn Fn(&K)) {
+fn worker<K: Clone + Eq + Hash>(shared: &Arc<Shared<K>>, work: &dyn Fn(&K)) {
     loop {
         let key = {
             let mut state = shared.state.lock();
             loop {
                 if state.shutdown {
+                    state.workers -= 1;
                     return;
                 }
                 if let Some(key) = state.queue.pop_front() {
@@ -125,9 +174,16 @@ fn worker<K: Clone + Eq + Hash>(shared: &Shared<K>, work: &dyn Fn(&K)) {
                     }
                     continue;
                 }
-                shared.ready.wait(&mut state);
+                state.waiting += 1;
+                let idle = shared.ready.wait_for(&mut state, IDLE).timed_out();
+                state.waiting -= 1;
+                if idle && state.queue.is_empty() {
+                    state.workers -= 1;
+                    return;
+                }
             }
         };
+        shared.grow();
         // A panic in `work` fails only this item; the thread survives.
         let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&key))).is_ok();
         if !ok {
@@ -156,6 +212,32 @@ mod tests {
         release.send(()).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok(42));
         release.send(()).unwrap();
+    }
+
+    #[test]
+    fn workers_come_with_work_and_leave_without() {
+        let (gate_tx, gate_rx) = flume::unbounded::<()>();
+        let (done, record) = recorder();
+        let loader = Loader::new("t", 3, move |k: &u32| {
+            let _ = gate_rx.recv();
+            record(k);
+        });
+        let workers = || loader.shared.state.lock().workers;
+        assert_eq!(workers(), 0, "nothing to load yet");
+        loader.set_wanted(vec![1]);
+        wait_for(|| loader.queued() == 0);
+        assert_eq!(workers(), 1, "one item takes one worker");
+        loader.set_wanted((2..8).collect());
+        wait_for(|| workers() == 3 && loader.queued() == 4);
+        for _ in 0..7 {
+            gate_tx.send(()).unwrap();
+        }
+        wait_for(|| done.lock().len() == 7);
+        wait_for(|| workers() == 0);
+        // And one starts again for the next item.
+        gate_tx.send(()).unwrap();
+        loader.set_wanted(vec![9]);
+        wait_for(|| done.lock().contains(&9));
     }
 
     fn recorder() -> (Arc<Mutex<Vec<u32>>>, impl Fn(&u32) + Send + Sync + 'static) {

@@ -141,9 +141,7 @@ icons![
     // Used when the editor has no readable icon.
     OpenWith => "open-with" [0, 1, 2, 3],
     Zip => "zip" [0, 1, 2],
-    Eye => "eye" [0, 1],
     Filter => "filter" [0, 1, 2],
-    EyeOff => "eye-off" [0, 1],
     FileExt => "file-ext",
     Image => "image",
     Sort => "sort" [0, 1],

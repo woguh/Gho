@@ -259,7 +259,11 @@ impl Workspace {
     }
 
     pub(super) fn sync_window_title(&mut self, window: &mut Window, cx: &App) {
-        let title = self.window_title(cx);
+        let title = match cx.try_global::<crate::choose::Choosing>() {
+            Some(choosing) if choosing.ask.title.is_empty() => choosing.ask.ok_text().to_string(),
+            Some(choosing) => choosing.ask.title.clone(),
+            None => self.window_title(cx),
+        };
         if title != self.window_title {
             window.set_window_title(&title);
             self.window_title = title;

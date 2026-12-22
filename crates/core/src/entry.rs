@@ -61,6 +61,55 @@ pub fn set_hidden_rules(dot_hidden: bool, show_protected: bool) -> bool {
     changed
 }
 
+/// File names shown while files are picked for another program; `None` shows all.
+static SHOWN_NAMES: parking_lot::RwLock<Option<Vec<String>>> = parking_lot::RwLock::new(None);
+static NAMES_LIMITED: AtomicBool = AtomicBool::new(false);
+
+/// Lists show only files whose name fits `patterns` (`*.png;*.jpg`), besides folders and
+/// shortcuts. An empty one shows folders only, `None` everything.
+pub fn set_shown_names(patterns: Option<&str>) {
+    let patterns: Option<Vec<String>> = patterns.map(|p| {
+        p.split(';')
+            .map(|p| p.trim().to_lowercase())
+            .filter(|p| !p.is_empty())
+            .collect()
+    });
+    let patterns = patterns.filter(|p| !p.iter().any(|p| p == "*" || p == "*.*"));
+    let mut shown = SHOWN_NAMES.write();
+    if *shown != patterns {
+        NAMES_LIMITED.store(patterns.is_some(), Ordering::Relaxed);
+        *shown = patterns;
+        HIDDEN_RULES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Whether `name` fits one of the lowercase `patterns`; an empty list fits nothing.
+fn fits(patterns: &[String], name: &str) -> bool {
+    /// `*` is any text, `?` any character.
+    fn matches(pattern: &[char], name: &[char]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some(('*', rest)) => (0..=name.len()).any(|at| matches(rest, &name[at..])),
+            Some((c, rest)) => name
+                .split_first()
+                .is_some_and(|(n, name)| (*c == '?' || c == n) && matches(rest, name)),
+        }
+    }
+    let name = name.to_lowercase();
+    !patterns.is_empty()
+        && (patterns.iter().chain([&".lnk".to_owned()]).any(|p| {
+            // Nearly always `*.ext`.
+            let ending = p.strip_prefix('*').unwrap_or(p);
+            if ending.contains(['*', '?']) || (ending.len() == p.len() && p != ".lnk") {
+                let (pattern, name): (Vec<char>, Vec<char>) =
+                    (p.chars().collect(), name.chars().collect());
+                matches(&pattern, &name)
+            } else {
+                name.ends_with(ending)
+            }
+        }))
+}
+
 /// Current version of the hiding rules.
 pub fn hidden_rules_version() -> u32 {
     HIDDEN_RULES.load(Ordering::Relaxed)
@@ -245,7 +294,17 @@ impl Entry {
             show_hidden,
             DOT_HIDDEN.load(Ordering::Relaxed),
             SHOW_PROTECTED.load(Ordering::Relaxed),
-        )
+        ) || self.left_out()
+    }
+
+    /// A file of a type that isn't being picked (see [`set_shown_names`]).
+    pub(crate) fn left_out(&self) -> bool {
+        NAMES_LIMITED.load(Ordering::Relaxed)
+            && !self.is_dir_like()
+            && SHOWN_NAMES
+                .read()
+                .as_ref()
+                .is_some_and(|patterns| !fits(patterns, &self.name))
     }
 
     /// Protected system files (both Hidden and System, e.g. `pagefile.sys`, `$Recycle.Bin`)
@@ -393,6 +452,17 @@ fn is_dir_link(_meta: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picked_types_fit_by_name() {
+        let types = |p: &str| p.split(';').map(str::to_owned).collect::<Vec<_>>();
+        let images = types("*.png;*.jpg");
+        assert!(fits(&images, "Photo.PNG") && fits(&images, "a.lnk"));
+        assert!(!fits(&images, "a.txt") && !fits(&images, "png"));
+        assert!(fits(&types("read??.*"), "README.md") && !fits(&types("read??.*"), "read.md"));
+        assert!(fits(&types("notes.txt"), "notes.txt") && !fits(&types("notes.txt"), "my notes.txt"));
+        assert!(!fits(&[], "a.txt"), "folders only");
+    }
 
     #[test]
     fn extension_is_lowercase_and_skips_dotfiles() {

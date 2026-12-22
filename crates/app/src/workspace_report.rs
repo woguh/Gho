@@ -141,8 +141,8 @@ fn settings_summary(s: &Settings) -> String {
 fn shell_integration(s: &Settings, with_registry: bool) -> String {
     use std::fmt::Write as _;
     let mut out = format!(
-        "- open folders in Gho {}, Win+E too {}, single window {}\n",
-        s.open_folders_in_arke, s.win_e_opens_arke, s.single_window
+        "- open folders in Gho {}, Win+E too {}, pick files {}, single window {}\n",
+        s.open_folders_in_arke, s.win_e_opens_arke, s.pick_files_in_gho, s.single_window
     );
     if with_registry && let Ok(exe) = std::env::current_exe() {
         for line in arke_core::folder_handler::describe(&crate::win_registry::UserRegistry, &exe) {

@@ -783,6 +783,15 @@ fn retire(host: Host) {
 
 /// Runs `f` on the current host, starting one if none is alive.
 fn with_host<T>(f: impl FnOnce(&mut Host) -> Result<T, ShellError>) -> Result<T, ShellError> {
+    with_host_or_start(false, f)
+}
+
+/// [`with_host`]; `early`: a host started here has nothing to do yet, so like a spare it warms up
+/// quietly and gives its memory back until the first menu opens.
+fn with_host_or_start<T>(
+    early: bool,
+    f: impl FnOnce(&mut Host) -> Result<T, ShellError>,
+) -> Result<T, ShellError> {
     let mut slot = HOST.lock();
     if slot
         .as_mut()
@@ -804,7 +813,7 @@ fn with_host<T>(f: impl FnOnce(&mut Host) -> Result<T, ShellError>) -> Result<T,
         {
             return Err(ShellError::HostBlocked);
         }
-        match spawn_host(false) {
+        match spawn_host(early) {
             Ok(host) => {
                 *SPAWN_FAILED.lock() = None;
                 *slot = Some(host);
@@ -847,7 +856,7 @@ pub(crate) fn prewarm() {
     if !isolated() {
         return;
     }
-    if let Err(e) = with_host(|_| Ok(())) {
+    if let Err(e) = with_host_or_start(true, |_| Ok(())) {
         log::warn!("menu host did not start: {e}");
     }
 }

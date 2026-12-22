@@ -1201,7 +1201,7 @@ impl RecycleBin {
         let panel = if self.selected.is_empty() {
             panel
                 .child(
-                    menu_row("recycle-menu-select-all", Icon::Check, t!("menu.select_all"), false)
+                    menu_row("recycle-menu-select-all", Icon::Dimensions, t!("menu.select_all"), false)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.menu = None;
                             this.select_all(cx);

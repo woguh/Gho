@@ -49,6 +49,11 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   and `attach_gpu`): the DirectX devices are created on a thread while the platform sets up fonts and
   OLE, instead of after it. Loading the GPU driver is over half of a cold start. The app's own setup
   runs meanwhile too: `run` leaves connecting to the first window that opens (`connect_if_pending`).
+- `src/directx_devices.rs` `get_device`: the device is created without worker threads inside the
+  graphics driver (`D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`). NVIDIA's
+  started 35 more for work a window like this doesn't have.
+- `src/direct_write.rs` `add_fonts`: bundled fonts are read where they are in the exe. Without an
+  owner object DirectWrite copies each one.
 - `src/window.rs` `impl Drop for WindowsWindow`: a window closed from its title bar has already
   been destroyed by Windows when GPUI drops it, so hiding it, revoking its drop target and
   destroying it again each failed and logged an "invalid window handle" error (four per closed
@@ -89,6 +94,8 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   focus and the keyboard stay in the parent. It is all client area to hit testing, or
   `HTTRANSPARENT` after `set_popup_mouse_passthrough` (a closed menu fading out lets presses
   through to the window below). It takes no drops.
+- `src/window.rs` `own_next_window`: a normal window owned by another program's window, for picking
+  files for that program (`crates/app/src/choose.rs`).
 - `src/events.rs` `handle_capture_changed_msg`, `button_bit`, `handle_mouse_down_msg`,
   `handle_mouse_up_msg`, `handle_mouse_move_msg` and `src/window.rs` `pressed_buttons`: when
   another program takes the mouse capture in the middle of a press, each button still down gets a

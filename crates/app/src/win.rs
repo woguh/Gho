@@ -1651,6 +1651,53 @@ pub(crate) fn bring_to_front(hwnd: isize, also: Option<u32>) {
     }
 }
 
+/// Ends this process at once, without running anything on the way out.
+pub(crate) fn exit_now() -> ! {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // SAFETY: plain Win32 call on this process.
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    std::process::exit(0)
+}
+
+/// The monitor a window is on, and where both are, in physical pixels.
+pub(crate) struct OnScreen {
+    pub(crate) monitor: u64,
+    /// Left, top, right, bottom.
+    pub(crate) screen: [i32; 4],
+    pub(crate) window: [i32; 4],
+}
+
+/// Where another program's window is; `None` when it has none or it is minimized.
+pub(crate) fn on_screen(hwnd: isize) -> Option<OnScreen> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
+    let hwnd = HWND(hwnd as *mut _);
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(std::mem::size_of::<MONITORINFO>()).unwrap_or_default(),
+        ..Default::default()
+    };
+    let mut window = RECT::default();
+    // SAFETY: plain Win32 calls; a handle that is no window fails, and the pointers are to locals.
+    let monitor = unsafe {
+        GetWindowRect(hwnd, &raw mut window).ok()?;
+        if IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &raw mut info).ok().ok()?;
+        monitor
+    };
+    let sides = |r: RECT| [r.left, r.top, r.right, r.bottom];
+    Some(OnScreen {
+        monitor: monitor.0 as u64,
+        screen: sides(info.rcMonitor),
+        window: sides(window),
+    })
+}
+
 /// Moves Gho's window `hwnd` so its content is at `bounds`, in the logical pixels gpui gives
 /// windows on the monitor `monitor` (whose bounds in those pixels are `screen`). Neither activates
 /// it nor changes which window is in front.

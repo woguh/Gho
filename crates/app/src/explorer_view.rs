@@ -3061,12 +3061,15 @@ pub(super) fn caption_group(window: &Window) -> gpui::Div {
         .self_start()
         .h(theme::scaled_px(36.))
         .items_center()
-        .child(button(
-            "win-min",
-            Icon::WinMin,
-            WindowControlArea::Min,
-            false,
-        ))
+        // A dialog of another program has nowhere to minimize to.
+        .when(!crate::choose::in_dialog(), |d| {
+            d.child(button(
+                "win-min",
+                Icon::WinMin,
+                WindowControlArea::Min,
+                false,
+            ))
+        })
         .child(button(
             "win-max",
             if maximized {

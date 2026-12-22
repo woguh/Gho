@@ -16,12 +16,12 @@ const fn duration_ms(icon: Icon) -> u64 {
     match icon {
         Trash => 900,
         Settings | KfDownload => 600,
-        Refresh | Cut | Copy | KfMusic | Eye | Drive | Theme | Terminal | Cloud => 450,
+        Refresh | Cut | Copy | KfMusic | Drive | Theme | Terminal | Cloud => 450,
         ArrowLeft | ArrowRight | ArrowUp | Plus => 280,
         Search | Pin | Rename | ViewGrid | ViewList | KfDocuments | KfVideos | More | Menu | Bolt | Power
         | OpenWith | GitHub => 400,
         Sidebar | FolderPlus | Paste | CopyPath | Undo | Redo | ViewColumns | Preview | Split
-        | EyeOff | Sort | Filter | KfHome | KfDesktop | KfPictures | Folder | Info
+        | Sort | Filter | KfHome | KfDesktop | KfPictures | Folder | Info
         | External | TabOpen | Zip | Explorer | NetDrive => 350,
         _ => 0,
     }
@@ -395,13 +395,6 @@ fn pose(icon: Icon, i: usize, t: f32) -> Pose {
             )
         }
         Preview if i == 1 => p.dx = keys(t, [0.45, 0.8], [0., 4., -1., 0.], smooth),
-        Eye => {
-            p.sy = keys(t, [0.45, 0.72], [1., 1., 0.2, 1.], smooth);
-            if i == 1 {
-                p.dx = keys(t, [0.3, 0.7], [0., -2.5, 2.5, 0.], smooth);
-            }
-        }
-        EyeOff => p.alpha = 1. - if i == 0 { 0.55 } else { 0.9 } * pulse(t),
         Sort => {
             p.dy = if i == 0 {
                 3. * pulse(t)
@@ -602,8 +595,6 @@ mod tests {
         Icon::ViewColumns,
         Icon::Preview,
         Icon::Split,
-        Icon::Eye,
-        Icon::EyeOff,
         Icon::Sort,
         Icon::Filter,
         Icon::KfHome,

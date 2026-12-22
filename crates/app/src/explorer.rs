@@ -3413,6 +3413,9 @@ impl Explorer {
         if !self.query.is_empty() || self.search_mode {
             self.reset_filter(cx);
             self.resolve_cursor();
+        } else if crate::choose::active(cx) {
+            // Cancels, as in any dialog (the window does it).
+            cx.propagate();
         } else {
             self.selection.clear();
         }
@@ -3422,7 +3425,9 @@ impl Explorer {
     fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
         // Several selected: all of them, as the menu's Open.
         let targets = self.menu_targets();
-        if (2..=menu::MAX_OPEN).contains(&targets.len()) {
+        if (2..=menu::MAX_OPEN).contains(&targets.len())
+            || (targets.len() > 1 && crate::choose::active(cx))
+        {
             self.open_targets(&targets, cx);
             return;
         }
@@ -3508,7 +3513,34 @@ impl Explorer {
     /// Opens with the default app, in this view's sort order (Photos steps through the folder in
     /// it). ShellExecuteExW loads third-party shell extensions, so it runs on a dedicated STA
     /// thread. Shortcuts (`.lnk`) to folders open in Gho instead of Explorer.
+    /// Picking files for another program: this is the one. A shortcut to a folder goes there.
+    fn choose_file(&self, path: PathBuf, cx: &App) {
+        let shortcut = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        let (found_tx, found) = flume::bounded(1);
+        spawn_thread("choose-shortcut", move || {
+            if shortcut && let Some((target, true)) = shell.shortcut_target(&path) {
+                let _ = tx.send(AppEvent::OpenFolder(target));
+            } else {
+                let _ = found_tx.send(path);
+            }
+        });
+        cx.spawn(async move |cx| {
+            if let Ok(path) = found.recv_async().await {
+                cx.update(|cx| crate::choose::pick(vec![path], cx));
+            }
+        })
+        .detach();
+    }
+
     fn open_file(&self, path: PathBuf, cx: &mut App) {
+        if crate::choose::active(cx) {
+            self.choose_file(path, cx);
+            return;
+        }
         // Opened files rank first among same-name results in "This PC" search.
         crate::search_history::SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.services.shell);

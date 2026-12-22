@@ -63,6 +63,31 @@ fn pending_changesets(manifest: &std::path::Path, channel: &str) {
     }
 }
 
+/// Compiles `dialog/gho_dialog.rs`, the library other programs load to pick files with Gho, into
+/// `OUT_DIR`; `file_dialog.rs` embeds it. One file without dependencies, so `rustc` is enough.
+fn file_dialog_library(manifest: &std::path::Path) {
+    let source = manifest.join("dialog/gho_dialog.rs");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let out = PathBuf::from(var("OUT_DIR"));
+    let done = std::process::Command::new(var("RUSTC"))
+        .args(["--edition", "2024", "--crate-name", "gho_dialog", "--crate-type", "cdylib"])
+        .args(["--target", &var("TARGET"), "-C", "target-feature=+crt-static"])
+        .args(["-C", "opt-level=s", "-C", "lto=fat", "-C", "codegen-units=1", "-C", "panic=abort"])
+        .args(["-C", "strip=symbols", "-C", "debuginfo=0", "-A", "linker_messages"])
+        // No path of the PC it was built on in the file.
+        .arg(format!("--remap-path-prefix={}=.", manifest.display()))
+        .args(["-C", "link-arg=/PDBALTPATH:gho_dialog.pdb"])
+        .arg("--out-dir")
+        .arg(&out)
+        .arg(&source)
+        .status();
+    match done {
+        Ok(status) if status.success() => {}
+        other => panic!("compiling {}: {other:?}", source.display()),
+    }
+}
+
 fn main() {
     // Gho uses Windows APIs throughout: say so up front instead of failing deep in the build.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -91,6 +116,7 @@ fn main() {
     }
 
     pending_changesets(&manifest, &channel);
+    file_dialog_library(&manifest);
 
     println!("cargo:rerun-if-changed=gho.rc");
     println!("cargo:rerun-if-changed=assets/brand/gho.ico");

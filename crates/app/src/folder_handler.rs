@@ -156,9 +156,10 @@ pub(crate) fn restore_cli() -> bool {
         Some(handler) => handler.restore(),
         None => false,
     };
+    let picking = crate::file_dialog::Registration::real().is_none_or(|r| r.disable().is_ok());
     let setting = crate::settings::default_path()
         .is_none_or(|path| crate::settings::turn_off_takeover(&path));
-    restored && setting
+    restored && picking && setting
 }
 
 /// Why File Explorer could not be made the folder handler again.
@@ -173,6 +174,12 @@ pub(crate) enum RestoreError {
 /// background thread or the uninstaller's own process. Nothing to undo when the environment keeps
 /// the shell alone or Gho never registered.
 pub(crate) fn restore_folder_handler() -> Result<(), RestoreError> {
+    if let Some(dialog) = crate::file_dialog::Registration::real()
+        && let Err(err) = dialog.disable()
+    {
+        log::warn!("file dialog: {err}");
+        return Err(RestoreError::Failed);
+    }
     let Some(handler) = Handler::real() else {
         return Ok(());
     };
@@ -186,6 +193,7 @@ pub(crate) fn restore_folder_handler() -> Result<(), RestoreError> {
 /// Whether folders or Win+E are registered to this exe (and not to another copy of Gho).
 pub(crate) fn handled_by_this_exe() -> bool {
     Handler::real().is_some_and(|h| folder_handler::handled_by(&*h.registry, &h.exe))
+        || crate::file_dialog::Registration::real().is_some_and(|r| r.ours())
 }
 
 #[cfg(test)]

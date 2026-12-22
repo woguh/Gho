@@ -489,7 +489,7 @@ impl Workspace {
     /// Once per run, as soon as the settings are loaded: after an update, opens the page (and
     /// remembers the version either way).
     pub(super) fn whats_new_on_startup(window: &Window, cx: &mut Context<Self>) {
-        if cx.try_global::<StartupDone>().is_some_and(|d| d.0) {
+        if cx.try_global::<StartupDone>().is_some_and(|d| d.0) || crate::choose::active(cx) {
             return;
         }
         let store = SettingsStore::global(cx);

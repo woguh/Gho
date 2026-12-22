@@ -223,7 +223,6 @@ impl Explorer {
                 "vo-group-rows",
                 t!("settings.group_downloads"),
                 None,
-                None,
                 settings.group_downloads,
                 |st| st.group_downloads = !st.group_downloads,
             ));
@@ -231,7 +230,6 @@ impl Explorer {
             toggles.push(toggle_row(
                 "vo-group-rows",
                 t!("settings.group_rows"),
-                None,
                 None,
                 settings.group_rows,
                 |st| st.group_rows = !st.group_rows,
@@ -241,7 +239,6 @@ impl Explorer {
             toggles.push(toggle_row(
                 "vo-details-tree",
                 t!("settings.details_tree"),
-                Some(t!("view.tree_desc")),
                 None,
                 settings.details_tree,
                 |st| st.details_tree = !st.details_tree,
@@ -250,7 +247,6 @@ impl Explorer {
         toggles.push(toggle_row(
             "vo-show-hidden",
             t!("settings.show_hidden"),
-            None,
             Some("Ctrl+H"),
             settings.show_hidden,
             |st| st.show_hidden = !st.show_hidden,
@@ -258,7 +254,6 @@ impl Explorer {
         toggles.push(toggle_row(
             "vo-show-extensions",
             t!("settings.show_extensions"),
-            None,
             None,
             settings.show_extensions,
             |st| st.show_extensions = !st.show_extensions,
@@ -468,11 +463,10 @@ fn density_block(density: Density) -> AnyElement {
         .into_any_element()
 }
 
-/// A switch row: label (and a one-line description), an optional shortcut, the switch.
+/// A switch row: label, an optional shortcut, the switch.
 fn toggle_row(
     id: &'static str,
     label: std::borrow::Cow<'static, str>,
-    desc: Option<std::borrow::Cow<'static, str>>,
     shortcut: Option<&'static str>,
     on: bool,
     toggle: impl Fn(&mut Settings) + 'static,
@@ -485,22 +479,11 @@ fn toggle_row(
         .min_h(theme::h_ctl())
         .px(theme::s_8())
         .py(theme::s_4())
-        .when(id == "vo-show-hidden", |d| crate::icon_motion::attach(
-            d, if on { Icon::Eye } else { Icon::EyeOff }, theme::icon(), theme::text_muted(), None,
-        ))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .child(label.into_owned())
-                .children(desc.map(|desc| {
-                    div()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(desc.into_owned())
-                })),
+                .child(label.into_owned()),
         )
         .children(shortcut.map(|keys| {
             div()

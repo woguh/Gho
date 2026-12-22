@@ -29,6 +29,8 @@ use crate::workspace::{CloseTab, NewTab, Workspace};
 
 #[path = "tests_archive_password.rs"]
 mod archive_password;
+#[path = "tests_choose.rs"]
+mod choosing;
 #[path = "tests_column_view.rs"]
 mod column_view;
 #[path = "tests_folder_views.rs"]

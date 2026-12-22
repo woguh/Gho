@@ -390,6 +390,46 @@ const fn menu_group(action: &SidebarAction) -> u8 {
     }
 }
 
+/// The icon of a menu row, the same ones the file menu uses. Rows that close several tabs have
+/// none: a column of crosses would say nothing.
+const fn menu_icon(action: &SidebarAction) -> Option<Icon> {
+    use SidebarAction as A;
+    Some(match action {
+        A::OpenDrive(_) | A::OpenRecycle | A::OpenFile(_) => Icon::Open,
+        A::OpenInNewTab(_) | A::OpenRecycleInNewTab => Icon::TabOpen,
+        A::OpenInNewWindow(_) | A::TabToWindow(_) => Icon::External,
+        A::RevealFile(_) => Icon::Folder,
+        A::ChooseApp(_) => Icon::OpenWith,
+        A::TogglePin(_) | A::TogglePinTab(_) | A::SetRecyclePinned(_) => Icon::Pin,
+        A::MoveToList(_) | A::SetRecycleTile(false) => Icon::ViewList,
+        A::MoveToTiles(_) | A::SetRecycleTile(true) => Icon::ViewGrid,
+        A::CopyDrivePath(_) => Icon::CopyPath,
+        A::DriveInExplorer(_) | A::FileInExplorer(_) => Icon::Explorer,
+        A::TerminalHere(_) => Icon::Terminal,
+        A::RenamePlace(_) => Icon::Rename,
+        A::MapDrive => Icon::NetDrive,
+        A::EjectDrive(_) => Icon::Drive,
+        A::ToggleSearchNetwork(_) => Icon::Search,
+        A::DisconnectDrive(_)
+        | A::ForgetShare(_)
+        | A::ForgetRemote(_)
+        | A::CloseTab(_)
+        | A::CloseSide(_)
+        | A::WindowClose => Icon::Close,
+        A::DriveProperties(_) | A::ItemProperties(..) => Icon::Info,
+        A::EmptyRecycle => Icon::Trash,
+        A::NewTab => Icon::Plus,
+        A::DuplicateTab(_) => Icon::Copy,
+        A::ReopenClosedTab => Icon::Undo,
+        A::Unsplit(_) => Icon::Split,
+        A::WindowMinimize => Icon::WinMin,
+        A::WindowMaximize => Icon::WinMax,
+        A::WindowRestore => Icon::WinRestore,
+        A::OpenSettings => Icon::Settings,
+        _ => return None,
+    })
+}
+
 /// The second, dimmer text of a menu row: the folder a history entry is in.
 fn menu_detail(action: &SidebarAction) -> Option<SharedString> {
     match action {
@@ -2254,6 +2294,26 @@ impl Workspace {
         )
     }
 
+    /// The key that does what a menu row does, as set in Settings.
+    fn menu_shortcut(&self, action: &SidebarAction, cx: &App) -> Option<String> {
+        let id = match action {
+            SidebarAction::NewTab => "new_tab",
+            SidebarAction::ReopenClosedTab => "reopen_closed_tab",
+            SidebarAction::OpenSettings => "open_settings",
+            // It closes the active tab, or only the active side of a split one.
+            SidebarAction::CloseTab(ix)
+                if *ix == self.active && !self.tabs.get(*ix).is_some_and(Tab::is_split) =>
+            {
+                "close_tab"
+            }
+            SidebarAction::CloseSide(ix) if *ix == self.active => "close_tab",
+            _ => return None,
+        };
+        let command = crate::commands::find(id)?;
+        let store = SettingsStore::try_global(cx)?.read(cx);
+        crate::commands::shown_key(command, &store.settings.shortcuts)
+    }
+
     /// The tab, sidebar or history menu's panel, drawn in its own window.
     fn sidebar_menu_panel(
         &mut self,
@@ -2263,6 +2323,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let menu = self.sidebar_menu.as_ref()?;
         let owner = menu.popup.owner();
+        let marks = menu.items.iter().any(|(_, a)| menu_icon(a).is_some());
         let rows: Vec<AnyElement> = menu
             .items
             .iter()
@@ -2275,6 +2336,7 @@ impl Workspace {
                 );
                 // Where a history folder is, so two folders of the same name tell apart.
                 let detail = menu_detail(&action);
+                let shortcut = self.menu_shortcut(&action, cx);
                 div()
                     .id(("sidebar-menu-item", ix))
                     .h(theme::h_ctl_sm() + theme::s_4())
@@ -2285,6 +2347,12 @@ impl Workspace {
                     .gap(theme::s_8())
                     .when(folder, |d| {
                         d.child(kind_icon(FileKind::Folder, theme::icon()))
+                    })
+                    .when(marks && !folder, |d| match menu_icon(&action) {
+                        Some(icon) => {
+                            crate::icon_motion::menu(d, icon, theme::text_muted(), |_, _, _| {})
+                        }
+                        None => d.child(div().flex_none().size(theme::icon())),
                     })
                     .rounded(theme::r_8())
                     .cursor_pointer()
@@ -2301,6 +2369,15 @@ impl Workspace {
                                 .child(detail),
                         )
                     })
+                    .children(shortcut.map(|keys| {
+                        div()
+                            .flex_none()
+                            .ml_auto()
+                            .pl(theme::s_16())
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text_subtle())
+                            .child(keys)
+                    }))
                     .on_click(crate::popup::listener_in(
                         owner,
                         cx,
@@ -2446,15 +2523,7 @@ impl Workspace {
             add(t!("sidebar.unsplit"), SidebarAction::Unsplit(ix));
             add(t!("sidebar.close_side"), SidebarAction::CloseSide(ix));
         }
-        add(
-            // Ctrl+W closes the tab only when it isn't split (else the active side).
-            if split {
-                t!("sidebar.close_tab")
-            } else {
-                t!("sidebar.close_tab_key")
-            },
-            SidebarAction::CloseTab(ix),
-        );
+        add(t!("sidebar.close_tab"), SidebarAction::CloseTab(ix));
         // Pinned tabs are spared by these, so offer them only when they would close something.
         let closes = |from: usize| {
             self.tabs
