@@ -362,9 +362,9 @@ impl Workspace {
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(theme::r_4())
+            .rounded(theme::r_8())
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash_strong()))
+            .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
             .child(
                 svg()
                     .path(Icon::Workspaces.path())
@@ -640,7 +640,7 @@ fn field(input: &Entity<TextInput>, window: &Window, cx: &App) -> impl IntoEleme
             d.bg(theme::surface()).border_color(theme::signal_line())
         })
         .when(!focused, |d| {
-            d.bg(theme::wash()).border_color(theme::line())
+            d.bg(theme::wash()).border_color(theme::clear())
         })
         .child(input.clone())
 }
@@ -796,7 +796,7 @@ impl Render for WorkspacesPanel {
                 gpui::MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Closed)),
             )
-            .child(panel)
+            .child(crate::motion::appear(panel, "workspace-saved-rise", 0., crate::motion::SLIDE))
             .with_animation("workspaces-appear", crate::motion::enter(), |el, t| {
                 crate::motion::slide_in(el, t, 0., 0.)
             })

@@ -13,6 +13,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::Workspace;
+use super::settings_panel::Section;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::settings::{Settings, SettingsStore};
@@ -179,49 +180,16 @@ fn toggle(key: &'static str) -> impl Fn(&mut Settings) + 'static {
     }
 }
 
-fn pref_row(ix: usize, pref: &'static MenuPref, s: &Settings) -> AnyElement {
-    let on = !hidden(s, pref.key);
-    div()
-        .min_h(super::settings_panel::card_min_h())
-        .px(theme::s_16())
-        .py(theme::s_12())
-        .flex()
-        .items_center()
-        .gap(theme::s_16())
-        .when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
-        .child(super::settings_panel::row_icon(
-            pref.icon,
-            if on {
-                theme::text_muted()
-            } else {
-                theme::text_disabled()
-            },
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(theme::s_2())
-                .child(
-                    div()
-                        .when(!on, |d| d.text_color(theme::text_muted()))
-                        .child(label(pref)),
-                )
-                .children(pref.note.map(|note| {
-                    div()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(t!(note).into_owned())
-                })),
-        )
-        .child(div().flex_none().child(super::settings_panel::switch(
-            pref.switch_id,
-            on,
-            toggle(pref.key),
-        )))
-        .into_any_element()
+fn pref_row(pref: &'static MenuPref, s: &Settings) -> AnyElement {
+    super::settings_panel::toggle_with(
+        pref.switch_id,
+        Some(pref.icon),
+        label(pref),
+        pref.note.map(|note| t!(note)),
+        !hidden(s, pref.key),
+        None,
+        toggle(pref.key),
+    )
 }
 
 /// "Restore all", shown only when something is hidden.
@@ -234,11 +202,9 @@ fn reset_button() -> AnyElement {
         .flex()
         .items_center()
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::line_strong())
         .cursor_pointer()
         .text_size(theme::fs_12())
-        .hover(|s| s.bg(theme::wash()))
+        .map(theme::soft_button)
         .child(t!("menupref.reset").to_string())
         .on_click(|_, _, cx| {
             crate::settings::SettingsStore::global(cx)
@@ -247,29 +213,21 @@ fn reset_button() -> AnyElement {
         .into_any_element()
 }
 
-/// Context menu section: description, switches on the left, preview on the right.
+/// Context menu category: switches on the left, preview on the right.
 pub(super) fn menu_section(
     s: &Settings,
     app_input: &Entity<TextInput>,
     window: &Window,
     cx: &mut Context<Workspace>,
-) -> Vec<AnyElement> {
+) -> Vec<Section> {
     let rows: Vec<AnyElement> = MENU_PREFS
         .iter()
-        .enumerate()
-        .map(|(ix, pref)| pref_row(ix, pref, s))
+        .map(|pref| pref_row(pref, s))
         .collect();
     let list = div()
         .flex_1()
         .min_w(crate::theme::scaled_px(300.))
-        .flex()
-        .flex_col()
-        .rounded(theme::r_8())
-        .bg(theme::card())
-        .border_1()
-        .border_color(theme::line())
-        .overflow_hidden()
-        .children(rows);
+        .child(super::settings_panel::rows_card(rows));
     let preview = div()
         .flex_none()
         .w(crate::theme::scaled_px(260.))
@@ -284,28 +242,26 @@ pub(super) fn menu_section(
         )
         .child(preview_menu(s));
     let reset = (!s.menu_hidden.is_empty()).then(reset_button);
+    let items = div()
+        .flex()
+        .flex_col()
+        .child(super::settings_panel::heading(
+            t!("menupref.items"),
+            Some(t!("menupref.intro")),
+            reset,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap(theme::s_16())
+                .child(list)
+                .child(preview),
+        )
+        .into_any_element();
     vec![
-        div()
-            .flex()
-            .items_center()
-            .gap(theme::s_12())
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(theme::fs_12())
-                    .text_color(theme::text_subtle())
-                    .child(t!("menupref.intro").to_string()),
-            )
-            .children(reset)
-            .into_any_element(),
-        div()
-            .flex()
-            .flex_wrap()
-            .items_start()
-            .gap(theme::s_16())
-            .child(list)
-            .child(preview)
-            .into_any_element(),
+        Section::new(t!("menupref.items"), items),
         pinned_card(s),
         open_with_card(s, app_input, window, cx),
     ]
@@ -313,7 +269,7 @@ pub(super) fn menu_section(
 
 /// Windows commands pinned to the main menu, each removable. Pinning happens via the pin
 /// button under "More options".
-fn pinned_card(s: &Settings) -> AnyElement {
+fn pinned_card(s: &Settings) -> Section {
     let rows: Vec<AnyElement> = s
         .menu_pinned
         .iter()
@@ -327,11 +283,9 @@ fn pinned_card(s: &Settings) -> AnyElement {
                 .flex()
                 .items_center()
                 .rounded(theme::r_8())
-                .border_1()
-                .border_color(theme::line_strong())
                 .cursor_pointer()
                 .text_size(theme::fs_12())
-                .hover(|s| s.bg(theme::wash()))
+                .map(theme::soft_button)
                 .child(t!("openwith.remove").to_string())
                 .on_click(move |_: &ClickEvent, _, cx: &mut App| {
                     let remove = remove.clone();
@@ -340,7 +294,7 @@ fn pinned_card(s: &Settings) -> AnyElement {
                     });
                 });
             super::settings_panel::row(
-                Icon::Pin,
+                Some(Icon::Pin),
                 SharedString::from(key.clone()),
                 None,
                 button.into_any_element(),
@@ -349,7 +303,7 @@ fn pinned_card(s: &Settings) -> AnyElement {
         .collect();
     let rows = if rows.is_empty() {
         vec![super::settings_panel::row(
-            Icon::Pin,
+            Some(Icon::Pin),
             t!("menupref.pinned_empty").into_owned().into(),
             None,
             div().into_any_element(),
@@ -370,7 +324,7 @@ fn open_with_card(
     input: &Entity<TextInput>,
     window: &Window,
     cx: &mut Context<Workspace>,
-) -> AnyElement {
+) -> Section {
     let found = crate::explorer::menu_open_with_found();
     let mut rows: Vec<AnyElement> = Vec::new();
     for (ix, (name, exe, icon)) in found.into_iter().enumerate().take(FOUND_IDS.len()) {
@@ -398,11 +352,9 @@ fn open_with_card(
             .flex()
             .items_center()
             .rounded(theme::r_8())
-            .border_1()
-            .border_color(theme::line_strong())
             .cursor_pointer()
             .text_size(theme::fs_12())
-            .hover(|s| s.bg(theme::wash()))
+            .map(theme::soft_button)
             .child(t!("openwith.remove").to_string())
             .on_click(move |_: &ClickEvent, _, cx: &mut App| {
                 let remove = remove.clone();
@@ -431,23 +383,15 @@ fn open_with_card(
             d.bg(theme::surface()).border_color(theme::signal_line())
         })
         .when(!focused, |d| {
-            d.bg(theme::wash()).border_color(theme::line())
+            d.bg(theme::wash()).border_color(theme::clear())
         })
         .child(input.clone())
         .into_any_element();
     // Last row: paste a path, or browse for the program.
     rows.push(
-        div()
-            .min_h(super::settings_panel::card_min_h())
-            .px(theme::s_16())
-            .py(theme::s_12())
-            .flex()
-            .items_center()
-            .gap(theme::s_16())
-            .child(super::settings_panel::row_icon(
-                Icon::Plus,
-                theme::text_muted(),
-            ))
+        super::settings_panel::row_frame()
+            .id("openwith-add")
+            .map(|d| super::settings_panel::row_icon(d, Icon::Plus, theme::text_muted()))
             .child(super::settings_panel::row_text(
                 t!("openwith.add").into_owned().into(),
                 Some(field),
@@ -472,23 +416,12 @@ fn app_row(
     path: Option<String>,
     control: AnyElement,
 ) -> AnyElement {
-    let icon = match icon {
-        Some(image) => div()
-            .w(super::settings_panel::icon_col())
-            .flex_none()
-            .flex()
-            .justify_center()
-            .child(img(image).size(theme::icon()).flex_none()),
-        None => super::settings_panel::row_icon(Icon::OpenWith, theme::text_muted()),
-    };
-    div()
-        .min_h(super::settings_panel::card_min_h())
-        .px(theme::s_16())
-        .py(theme::s_12())
-        .flex()
-        .items_center()
-        .gap(theme::s_16())
-        .child(icon)
+    super::settings_panel::row_frame()
+        .id(SharedString::from(name.clone()))
+        .map(|d| match icon {
+            Some(image) => d.child(img(image).size(theme::icon()).flex_none()),
+            None => super::settings_panel::row_icon(d, Icon::OpenWith, theme::text_muted()),
+        })
         .child(super::settings_panel::row_text(
             name.into(),
             path.map(|p| {

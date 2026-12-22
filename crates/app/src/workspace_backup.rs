@@ -163,7 +163,7 @@ impl Workspace {
     fn set_backup_note(&mut self, note: BackupNote, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.settings_panel {
             page.backup = Some(note);
-            page.expanded.extend(["more-maintenance", "backup"]);
+            page.expanded.insert("backup");
         }
         cx.notify();
     }
@@ -190,8 +190,8 @@ impl Workspace {
     ) {
         self.open_settings(&super::OpenSettings, window, cx);
         if let Some(page) = &mut self.settings_panel {
-            page.scroll_to_category(super::settings_panel::ABOUT);
-            page.expanded.extend(["more-maintenance", "backup"]);
+            page.show_category(super::settings_panel::ABOUT);
+            page.expanded.insert("backup");
         }
         Self::import_settings(path, cx);
     }
@@ -280,7 +280,7 @@ pub(super) fn backup_body(
             d.bg(theme::surface()).border_color(theme::signal_line())
         })
         .when(!focused, |d| {
-            d.bg(theme::wash()).border_color(theme::line())
+            d.bg(theme::wash()).border_color(theme::clear())
         })
         .child(input.clone());
     div()
@@ -374,14 +374,10 @@ fn button(
         .cursor_pointer()
         .text_size(theme::fs_12())
         .when(primary, |d| {
-            d.bg(theme::signal())
-                .text_color(theme::on_signal())
-                .hover(|s| s.opacity(0.9))
+            theme::solid_button(d, theme::signal())
         })
         .when(!primary, |d| {
-            d.border_1()
-                .border_color(theme::line_strong())
-                .hover(|s| s.bg(theme::wash()))
+            theme::soft_button(d)
         })
         .child(label.into_owned())
         .on_click(on_click)

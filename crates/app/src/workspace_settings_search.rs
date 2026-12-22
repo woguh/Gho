@@ -70,13 +70,11 @@ pub(super) struct ResultRow {
     key: Key,
     description: String,
     expand: Option<&'static str>,
-    disclosure: Option<&'static str>,
 }
 
 struct Capture {
     category: usize,
     searching: bool,
-    disclosure: Option<&'static str>,
     rows: Vec<ResultRow>,
     jump: Option<(Key, Rc<Cell<Option<LayoutId>>>)>,
 }
@@ -105,7 +103,6 @@ pub(super) fn collect<T>(
         *slot = Some(Capture {
             category: 0,
             searching,
-            disclosure: None,
             rows: Vec::new(),
             jump: jump.map(|jump| (jump.key.clone(), jump.anchor.clone())),
         })
@@ -113,14 +110,6 @@ pub(super) fn collect<T>(
     let output = build();
     let rows = CAPTURE.with_borrow_mut(|slot| slot.take().map_or_else(Vec::new, |s| s.rows));
     (output, rows)
-}
-
-pub(super) fn disclosure(id: Option<&'static str>) {
-    CAPTURE.with_borrow_mut(|slot| {
-        if let Some(capture) = slot {
-            capture.disclosure = id;
-        }
-    });
 }
 
 pub(super) fn category(index: usize) {
@@ -147,7 +136,6 @@ pub(in crate::workspace) fn record(
                 key: key.clone(),
                 description: description.into(),
                 expand,
-                disclosure: c.disclosure,
             });
         }
         c.jump
@@ -229,7 +217,7 @@ impl Element for Anchor {
     }
 }
 
-fn category_name(index: usize) -> String {
+pub(super) fn category_name(index: usize) -> std::borrow::Cow<'static, str> {
     match index {
         0 => t!("settings.appearance"),
         1 => t!("settings.files"),
@@ -239,9 +227,9 @@ fn category_name(index: usize) -> String {
         5 => t!("settings.search"),
         6 => t!("settings.context_menu"),
         7 => t!("settings.shortcuts"),
-        _ => unreachable!("invalid settings section"),
+        8 => t!("settings.layout"),
+        _ => unreachable!("invalid settings category"),
     }
-    .into_owned()
 }
 
 fn synonyms(term: &str) -> &[&str] {
@@ -305,12 +293,9 @@ fn highlighted(text: &str, query: &str) -> AnyElement {
 pub(super) fn bar(
     page: &SettingsPage,
     searching: bool,
-    padding: gpui::Pixels,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     div()
-        .px(padding)
-        .pt(theme::s_12())
         .flex_none()
         .child(
             div()
@@ -319,9 +304,7 @@ pub(super) fn bar(
                 .h(theme::h_ctl())
                 .px(theme::s_8())
                 .rounded(theme::r_8())
-                .bg(theme::card())
-                .border_1()
-                .border_color(theme::line())
+                .bg(theme::tile())
                 .flex()
                 .items_center()
                 .gap(theme::s_8())
@@ -428,11 +411,7 @@ pub(super) fn results(
                         return;
                     };
                     page.search.update(cx, |input, cx| input.set_text("", cx));
-                    page.scroll_to_category(row.key.category);
-                    page.show_advanced |= row.key.category >= super::BASIC_SETTINGS_SECTIONS;
-                    if let Some(id) = row.disclosure {
-                        page.expanded.insert(id);
-                    }
+                    page.show_category(row.key.category);
                     if let Some(id) = row.expand {
                         page.expanded.insert(id);
                     }
@@ -486,18 +465,14 @@ pub(super) fn results(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn search_reveals_only_the_matching_disclosure_and_card() {
+    fn search_reveals_only_the_matching_card() {
         let (_, rows) = super::collect(true, None, || {
             super::category(super::super::ABOUT);
-            super::disclosure(Some("more-maintenance"));
             super::record(&"Backup".into(), "", Some("backup"));
-            super::disclosure(None);
             super::record(&"Updates".into(), "", Some("update"));
         });
         assert_eq!(rows[0].key.category, 3);
-        assert_eq!(rows[0].disclosure, Some("more-maintenance"));
         assert_eq!(rows[0].expand, Some("backup"));
-        assert_eq!(rows[1].disclosure, None);
         assert_eq!(rows[1].expand, Some("update"));
         let (_, idle) = super::collect(false, None, || {
             super::record(&"Backup".into(), "", Some("backup"));

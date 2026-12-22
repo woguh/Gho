@@ -301,7 +301,7 @@ fn a_settings_dropdown_closes_on_a_press_beside_it(cx: &mut TestAppContext) {
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
     ws.update(cx, |ws, cx| {
-        ws.settings_category_for_test(&t!("settings.appearance"), cx);
+        ws.settings_category_for_test(&t!("settings.layout"), cx);
     });
     cx.run_until_parked();
     let at = cx.debug_bounds("new-tab").expect("New tab selector drawn").center();
@@ -315,7 +315,7 @@ fn a_settings_dropdown_closes_on_a_press_beside_it(cx: &mut TestAppContext) {
     );
 }
 
-/// Opens a Settings dropdown after scrolling down the Appearance page.
+/// Opens a Settings dropdown after scrolling down its page.
 fn open_new_tab_dropdown_scrolled(
     ws: &Entity<Workspace>,
     cx: &mut VisualTestContext,
@@ -327,21 +327,19 @@ fn open_new_tab_dropdown_scrolled(
         work: ScreenRect::new(0, 0, 8000, 6000),
         scale,
     }]);
-    cx.simulate_resize(size(px(1200.), px(640.)));
+    cx.simulate_resize(size(px(1200.), px(380.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    // The New tab selector now lives in the Sidebar and tabs disclosure.
-    ws.update(cx, |ws, cx| ws.expand_settings_card_for_test("more-sidebar", cx));
+    ws.update(cx, |ws, cx| ws.settings_category_for_test(&t!("settings.layout"), cx));
     cx.run_until_parked();
-    // Appearance shares a continuous scroll area with the other sections.
     for _ in 0..10 {
         cx.simulate_event(gpui::ScrollEvent {
-            position: point(px(700.), px(400.)),
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-160.))),
+            position: point(px(700.), px(200.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
             ..gpui::ScrollEvent::default()
         });
         cx.run_until_parked();
-        if cx.debug_bounds("new-tab").is_some_and(|b| b.center().y < px(440.)) {
+        if cx.debug_bounds("new-tab").is_some_and(|b| b.center().y < px(300.)) {
             break;
         }
     }
@@ -349,7 +347,7 @@ fn open_new_tab_dropdown_scrolled(
         .update(cx, |ws, _| ws.settings_scroll_for_test())
         .unwrap()
         .0;
-    assert!(scrolled < px(-100.), "the page scrolled: {scrolled:?}");
+    assert!(scrolled < px(-50.), "the page scrolled: {scrolled:?}");
     let button = cx.debug_bounds("new-tab").expect("New tab selector drawn");
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();

@@ -1,16 +1,13 @@
 //! The collapsed sidebar (#91, #122): a narrow column of icons, toggled with Ctrl+B or the button at
-//! its top. Home, the quick access folders, the pinned folders, the Recycle Bin and the Shelf, the
-//! drives (as their letters), the vertical tabs and Settings stay one click away, with their names
+//! its top. Home, the quick access folders, the pinned folders, the Recycle Bin, the
+//! drives (as their letters) and Settings stay one click away, with their names
 //! on hover.
-//!
-//! Clicking the Shelf opens it over the content, since its items need the full width.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, ExternalPaths, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Window, deferred, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, ElementId, MouseButton, MouseDownEvent,
+    Window, div, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
@@ -35,15 +32,11 @@ pub(super) struct SidebarUi {
     pub(super) strip_scroll: gpui::ScrollHandle,
     pub(super) strip_wheel: crate::wheel_scroll::WheelScroll,
     pub(super) strip_revealed: std::cell::Cell<Option<(usize, gpui::Pixels)>>,
-    /// The open-over-the-content sidebar just closed and fades out (serial, for the animation id).
-    peek_ghost: Option<u64>,
-    peek_ghost_task: Option<gpui::Task<()>>,
     /// The mapped drive or network place being renamed in place.
     pub(super) place_rename: Option<super::place_rename::PlaceRename>,
 }
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::DraggedFiles;
 use crate::settings::SettingsStore;
 use crate::shell::PlaceKind;
 use crate::theme;
@@ -55,10 +48,6 @@ const BUTTON: f32 = 36.;
 fn buttons_h(n: f32) -> gpui::Pixels {
     px(BUTTON) * n + theme::s_2() * (n - 1.).max(0.)
 }
-/// How long the pointer can be outside the open sidebar before it closes (a slip past its edge
-/// doesn't close it).
-const PEEK_CLOSE: Duration = Duration::from_millis(200);
-
 /// One square button of the rail: an icon, its name on hover.
 fn rail_button(
     id: impl Into<ElementId>,
@@ -109,19 +98,6 @@ fn rail_button(
         .tooltip(super::sidebar::tooltip_text(label.to_owned()))
 }
 
-fn icon(icon: Icon, selected: bool) -> AnyElement {
-    svg()
-        .path(icon.path())
-        .size(theme::icon())
-        .flex_none()
-        .text_color(if selected {
-            theme::text()
-        } else {
-            theme::text_muted()
-        })
-        .into_any_element()
-}
-
 /// A thin line between groups of buttons.
 fn divider() -> AnyElement {
     div()
@@ -147,7 +123,6 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.rail_peek = false;
         let collapsing = !theme::sidebar_collapsed();
         SettingsStore::global(cx).update(cx, |s, cx| {
             s.update(|st| st.sidebar_collapsed = collapsing, cx);
@@ -196,7 +171,7 @@ impl Workspace {
             .justify_center()
             .rounded(theme::r_8())
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash_strong()))
+            .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
             .map(|d| crate::icon_motion::attach(d, Icon::Sidebar, theme::icon(), theme::text_muted(), None))
             // Below the button like Back and Forward beside it, not at the mouse (#246).
             .tooltip_below(format!("{label} (Ctrl+B)"))
@@ -362,7 +337,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The pinned list: pinned folders, then the Recycle Bin (when pinned) and the Shelf.
+    /// The pinned list: pinned folders, then the Recycle Bin (when pinned).
     fn rail_pins(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let (pinned, recycle_pinned) = (settings.pinned.clone(), settings.recycle_pinned);
@@ -407,74 +382,7 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        if crate::shelf::SHOW_IN_UI {
-            out.push(Self::rail_shelf(cx));
-        }
         out
-    }
-
-    /// The Shelf: files dropped on it join the shelf; a click opens the full sidebar with the
-    /// shelf's items, which need its width.
-    fn rail_shelf(cx: &mut Context<Self>) -> AnyElement {
-        let held = crate::shelf::ShelfStore::global(cx).read(cx).shelf().len();
-        rail_button(
-            "rail-shelf",
-            icon(Icon::Shelf, false),
-            &t!("shelf.title"),
-            false,
-            false,
-        )
-        .when(held > 0, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(px(2.))
-                    .right(px(1.))
-                    .min_w(crate::theme::scaled_px(14.))
-                    .h(crate::theme::scaled_px(14.))
-                    .px(crate::theme::scaled_px(3.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(theme::R_FULL)
-                    .bg(theme::wash_strong())
-                    .text_size(theme::fs_11())
-                    .text_color(theme::text_muted())
-                    .child(arke_core::format::format_count(held)),
-            )
-        })
-        .can_drop(|value, _, _| {
-            value
-                .downcast_ref::<DraggedFiles>()
-                .is_none_or(|d| d.shelf.is_none())
-        })
-        .drag_over::<DraggedFiles>(|s, _, _, _| s.bg(theme::signal_wash()))
-        .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::signal_wash()))
-        .on_drop(cx.listener(|this, dragged: &DraggedFiles, _, cx| {
-            let items = dragged
-                .source
-                .upgrade()
-                .map_or_default(|e| e.read(cx).drag_items(dragged.ix));
-            this.add_to_shelf_from_drop(items, cx);
-        }))
-        .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-            // Virtual files aren't anywhere the shelf could point to.
-            if crate::win_virtual_drop::is_virtual(paths.paths()) {
-                return;
-            }
-            let (paths, _) = crate::explorer::hold_temp_drop(paths.paths().to_vec());
-            let items = paths.into_iter().map(|p| (p, false)).collect();
-            this.add_to_shelf_from_drop(items, cx);
-        }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            if !this.shelf_open {
-                this.toggle_shelf(cx);
-            }
-            this.rail_hover += 1;
-            this.rail_peek = true;
-            cx.notify();
-        }))
-        .into_any_element()
     }
 
     /// The drives, local and network, as their letters.
@@ -529,7 +437,7 @@ impl Workspace {
                 .justify_center()
                 .rounded(theme::r_8())
                 .when(enabled, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(theme::wash()))
+                    crate::liquid_glass::hover(d.cursor_pointer(), theme::r_8())
                 })
                 .when_else(enabled,
                     |d| crate::icon_motion::attach(d, glyph, theme::icon(), theme::text_muted(), None),
@@ -567,139 +475,6 @@ impl Workspace {
                 })
                 .on_mouse_down(MouseButton::Right, Self::history_menu_listener(false, cx)),
             )
-    }
-
-    /// The pointer moved anywhere in the window: past the open sidebar's edge it closes after a
-    /// moment; back over it, it stays.
-    pub(super) fn peek_pointer_moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !self.rail_peek {
-            return;
-        }
-        let outside = e.position.x > theme::sidebar_full_width();
-        if !outside {
-            // Cancels a pending close.
-            self.rail_hover += 1;
-            return;
-        }
-        if self.peek_closing {
-            return;
-        }
-        self.peek_closing = true;
-        self.rail_hover += 1;
-        let ticket = self.rail_hover;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PEEK_CLOSE).await;
-            let _ = this.update(cx, |this, cx| {
-                this.peek_closing = false;
-                if this.rail_hover == ticket {
-                    this.rail_peek = false;
-                    this.fade_out_peek(cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// The open sidebar closed because the pointer left: draw it fading out for `motion::EXIT`.
-    fn fade_out_peek(&mut self, cx: &mut Context<Self>) {
-        if !crate::motion::enabled() {
-            return;
-        }
-        let serial = self.sidebar_ui.peek_ghost.unwrap_or(0) + 1;
-        self.sidebar_ui.peek_ghost = Some(serial);
-        self.sidebar_ui.peek_ghost_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::motion::EXIT + Duration::from_millis(20))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.sidebar_ui.peek_ghost == Some(serial) {
-                    this.sidebar_ui.peek_ghost = None;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    /// The full sidebar over the content while the collapsed one is open (painted after the panes,
-    /// so it covers them). It slides in from the column's edge and fades out when the pointer
-    /// leaves, like the other panels over the content.
-    pub(super) fn render_peek(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !theme::sidebar_collapsed() {
-            return None;
-        }
-        let frame = || {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .h_full()
-                .w(theme::sidebar_full_width())
-        };
-        if self.rail_peek {
-            let body = self.peek_body(cx);
-            return Some(
-                deferred(
-                    frame()
-                        .id("sidebar-peek")
-                        .debug_selector(|| "sidebar-peek".to_owned())
-                        .occlude()
-                        // The window's own listener doesn't see moves over this cover: coming back
-                        // here must still cancel a pending close.
-                        .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                            this.peek_pointer_moved(e, cx);
-                        }))
-                        .child(crate::motion::appear(
-                            body,
-                            "sidebar-peek-in",
-                            -crate::motion::SLIDE,
-                            0.,
-                        )),
-                )
-                .with_priority(1)
-                .into_any_element(),
-            );
-        }
-        let serial = self.sidebar_ui.peek_ghost?;
-        let body = self.peek_body(cx);
-        Some(
-            deferred(
-                frame()
-                    .child(gpui::AnimationExt::with_animation(
-                        body,
-                        ElementId::NamedInteger("sidebar-peek-out".into(), serial),
-                        crate::motion::exit(),
-                        |el, t| crate::motion::slide_out(el, t, -crate::motion::SLIDE, 0.),
-                    ))
-                    // Inert while it fades: a cover takes the pointer.
-                    .child(
-                        div()
-                            .id("sidebar-peek-cover")
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .occlude(),
-                    ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
-    }
-
-    fn peek_body(&self, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme::frame_solid())
-            .border_r_1()
-            .border_color(theme::line())
-            .shadow(theme::elev_float())
-            .child(self.render_brand_row(cx))
-            .child(self.render_home_button(cx))
-            .child(self.render_sidebar(cx))
-            .child(self.render_settings_button(cx))
     }
 }
 

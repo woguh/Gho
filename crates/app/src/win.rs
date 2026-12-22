@@ -1068,6 +1068,11 @@ impl Shell for WinShell {
             if is_dir || out.iter().any(|r| r.path == target) {
                 continue;
             }
+            // Deleted or moved since: a click could only do nothing. Asked on this PC's drives
+            // only; a share that is away would keep the list waiting.
+            if crate::win_icons::is_local_disk(&target) && !target.exists() {
+                continue;
+            }
             out.push(crate::home::RecentFile { path: target, used });
         }
         out
@@ -1481,7 +1486,12 @@ impl Shell for WinShell {
         page: u32,
         max: (u32, u32),
     ) -> Result<crate::shell::PdfRender, ShellError> {
-        crate::win_pdf::render_page(path, page, max)
+        match crate::thumb_host::pdf_page(path, page, max) {
+            Ok(Some((pages, png))) => crate::win_pdf::decode_page(pages, &png),
+            Ok(None) => Err(ShellError::Unsupported),
+            // This PC doesn't allow the helper process.
+            Err(_) => crate::win_pdf::render_page(path, page, max),
+        }
     }
 
     fn pdf_thumbnail(

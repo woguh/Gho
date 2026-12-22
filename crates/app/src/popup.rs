@@ -437,7 +437,7 @@ impl PopupState {
         if matches!(*frost, MenuFrost::Off) {
             return;
         }
-        if !crate::liquid_glass::enabled() {
+        if !crate::liquid_glass::enabled_in(crate::liquid_glass::Area::Menus) {
             *frost = MenuFrost::Off;
             return;
         }
@@ -517,7 +517,7 @@ pub(crate) fn open_frosted(
         content,
         dismiss,
         reads_owner,
-        crate::liquid_glass::enabled().then_some(radius),
+        crate::liquid_glass::enabled_in(crate::liquid_glass::Area::Menus).then_some(radius),
         cx,
     )
 }
@@ -695,7 +695,7 @@ impl Single {
             .ok()
             .flatten()
         });
-        self.open_once(anchor, slot, content, true, close, window, cx);
+        self.open_once(anchor, slot, content, true, crate::theme::r_12(), close, window, cx);
     }
 
     /// [`Self::ensure`] for a panel built elsewhere and handed over in `content`, which doesn't
@@ -709,7 +709,7 @@ impl Single {
         window: &mut Window,
         cx: &mut Context<T>,
     ) {
-        self.open_once(anchor, slot, content, false, close, window, cx);
+        self.open_once(anchor, slot, content, false, crate::theme::r_8(), close, window, cx);
     }
 
     /// This menu's number, different for every menu.
@@ -727,6 +727,7 @@ impl Single {
         slot: fn(&mut T) -> Option<&mut Self>,
         content: Content,
         reads_owner: bool,
+        radius: Pixels,
         close: fn(&mut T, &mut Window, &mut Context<T>),
         window: &mut Window,
         cx: &mut Context<T>,
@@ -758,7 +759,7 @@ impl Single {
                 content,
                 dismiss,
                 reads_owner,
-                crate::theme::r_8(),
+                radius,
                 cx,
             );
             let _ = this.update(cx, |owner, cx| {

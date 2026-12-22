@@ -811,9 +811,13 @@ impl Explorer {
     }
 
     pub(super) fn paste_files(&mut self, _: &PasteFiles, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(dest) = self.current_path().map(PathBuf::from) else {
-            return;
-        };
+        if let Some(dest) = self.current_path().map(PathBuf::from) {
+            self.paste_into(dest, cx);
+        }
+    }
+
+    /// Pastes the clipboard's files into the folder `dest`, shown or not.
+    pub(super) fn paste_into(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
         let shell = Arc::clone(&self.services.shell);
         let env = self.job_env(true, cx);
         let tx = self.events_tx.clone();
@@ -1820,8 +1824,6 @@ impl Explorer {
         }
         // Delete, copy and move change free space, so refresh the sidebar capacity bars.
         self.refresh_disk_space();
-        // Shelf items may have been moved or deleted.
-        self.recheck_shelf(cx);
         if let Some(id) = follow.job {
             if let Some(subject) = follow.subject.clone() {
                 crate::op_center::OpCenter::set_subject(cx, id, subject);

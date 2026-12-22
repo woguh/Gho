@@ -43,6 +43,38 @@ pub(crate) struct DirectXDevices {
     pub(crate) device_context: ID3D11DeviceContext,
 }
 
+/// Arke: devices being created on a thread of their own while the platform starts. Loading the GPU
+/// driver is most of a cold start and needs nothing from the UI thread.
+pub(crate) struct EarlyDevices(std::thread::JoinHandle<Result<SendDevices>>);
+
+struct SendDevices(DirectXDevices);
+
+// SAFETY: DXGI factories and adapters and the D3D11 device are free-threaded, and the immediate
+// context is only handed over: the thread that made it is finished before anyone else uses it.
+unsafe impl Send for SendDevices {}
+
+impl EarlyDevices {
+    pub(crate) fn start() -> Option<Self> {
+        std::thread::Builder::new()
+            .name("gpu-start".into())
+            .spawn(|| DirectXDevices::new().map(SendDevices))
+            .ok()
+            .map(Self)
+    }
+
+    /// The devices once ready; `None` if creating them failed (the caller tries again itself).
+    pub(crate) fn finish(self) -> Option<DirectXDevices> {
+        match self.0.join() {
+            Ok(Ok(devices)) => Some(devices.0),
+            Ok(Err(error)) => {
+                log::warn!("creating DirectX devices early failed: {error:#}");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+}
+
 impl DirectXDevices {
     pub(crate) fn new() -> Result<Self> {
         let debug_layer_available = check_debug_layer_available();

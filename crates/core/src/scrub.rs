@@ -78,7 +78,6 @@ const KNOWN: &[&str] = &[
     "known_hosts",
     "search_history.json",
     "settings.json",
-    "shelf.json",
     "workspaces.json",
 ];
 

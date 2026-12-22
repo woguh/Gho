@@ -14,6 +14,9 @@
 //! - Hosts belong to a job object that ends them when Gho ends, even one stuck in a decoder.
 //! - A host with nothing to do for [`IDLE`] exits; the next request starts another.
 //!
+//! PDFs take the same way, thumbnails and preview pages alike: Windows' PDF renderer has crashed on
+//! real files, and in Gho's own process that took every window with it.
+//!
 //! Transport is one JSON message per line over stdin/stdout; the picture comes back compressed
 //! ([`arke_core::thumb_cache::encode`]) as hex. Only Gho's background loader thread talks to it.
 
@@ -36,6 +39,12 @@ pub(crate) const HOST_ARG: &str = "--thumb-host";
 const TIMEOUT: Duration = Duration::from_secs(8);
 #[cfg(test)]
 const TIMEOUT: Duration = Duration::from_millis(1500);
+/// Longest a PDF page for the preview may take. Someone is looking at it, and large drawings are
+/// slow, so it gets more time than a thumbnail.
+#[cfg(not(test))]
+const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const PAGE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The host exits after this long without a request.
 #[cfg(not(test))]
 const IDLE: Duration = Duration::from_secs(60);
@@ -57,6 +66,8 @@ enum Kind {
     Video,
     /// First page of a PDF, from the Windows PDF renderer.
     Pdf,
+    /// One page of a PDF at preview size: the reply has it as PNG, with the page count.
+    PdfPage { page: u32, max_h: u32 },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -73,6 +84,9 @@ struct Reply {
     id: u64,
     /// The compressed picture as hex, `None` when Windows has no thumbnail for the file.
     picture: Option<String>,
+    /// Pages in the document ([`Kind::PdfPage`]).
+    #[serde(default)]
+    pages: u32,
 }
 
 /// Why no answer came about the file itself.
@@ -103,12 +117,17 @@ pub(crate) fn run() {
         });
     let mut out = std::io::stdout().lock();
     while let Ok(request) = rx.recv_timeout(IDLE) {
-        let picture = make(request.kind, &request.path, request.max_side)
-            .and_then(|t| arke_core::thumb_cache::encode(&t))
-            .map(|bytes| to_hex(&bytes));
+        let (pages, picture) = if let Kind::PdfPage { page, max_h } = request.kind {
+            crate::win_pdf::render_png(&request.path, page, (request.max_side, max_h))
+                .map_or((0, None), |(pages, png)| (pages, Some(png)))
+        } else {
+            let made = make(request.kind, &request.path, request.max_side);
+            (0, made.and_then(|t| arke_core::thumb_cache::encode(&t)))
+        };
         let reply = Reply {
             id: request.id,
-            picture,
+            picture: picture.map(|bytes| to_hex(&bytes)),
+            pages,
         };
         let Ok(line) = serde_json::to_string(&reply) else {
             continue;
@@ -123,7 +142,7 @@ pub(crate) fn run() {
 fn make(kind: Kind, path: &Path, max_side: u32) -> Option<Thumbnail> {
     match kind {
         Kind::Video => crate::win_icons::video_thumbnail(path, max_side),
-        Kind::Pdf => crate::win_pdf::render_page(path, 0, (max_side, max_side))
+        Kind::Pdf | Kind::PdfPage { .. } => crate::win_pdf::render_page(path, 0, (max_side, max_side))
             .ok()
             .map(|r| r.image),
     }
@@ -200,24 +219,44 @@ pub(crate) fn video_thumbnail(path: &Path, max_side: u32) -> Result<Option<Thumb
         path,
         max_side,
     )
+    .map(thumbnail)
 }
 
 /// First page of a PDF fitted within `max_side`, rendered in a host process: a malformed file
 /// that stalls or crashes the renderer costs only that file. `Ok(None)` when it has none.
 pub(crate) fn pdf_thumbnail(path: &Path, max_side: u32) -> Result<Option<Thumbnail>, HostError> {
-    // A free host if there is one, else wait for one of them in turn.
+    ask_pdf(Kind::Pdf, path, max_side).map(thumbnail)
+}
+
+/// One page of a PDF fitted within `max`, from a host process, as `(pages, PNG)`. `Ok(None)` when
+/// it can't be rendered.
+pub(crate) fn pdf_page(
+    path: &Path,
+    page: u32,
+    max: (u32, u32),
+) -> Result<Option<(u32, Vec<u8>)>, HostError> {
+    let kind = Kind::PdfPage { page, max_h: max.1 };
+    Ok(ask_pdf(kind, path, max.0)?.and_then(|r| Some((r.pages, from_hex(&r.picture?)?))))
+}
+
+/// Asks a free PDF host if there is one, else waits for one of them in turn.
+fn ask_pdf(kind: Kind, path: &Path, max_side: u32) -> Result<Option<Reply>, HostError> {
     for state in &PDF_STATES {
         if let Some(mut state) = state.get_or_init(Mutex::default).try_lock() {
-            return ask(&mut state, Kind::Pdf, path, max_side);
+            return ask(&mut state, kind, path, max_side);
         }
     }
     let n = PDF_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % PDF_STATES.len();
     ask(
         &mut PDF_STATES[n].get_or_init(Mutex::default).lock(),
-        Kind::Pdf,
+        kind,
         path,
         max_side,
     )
+}
+
+fn thumbnail(reply: Option<Reply>) -> Option<Thumbnail> {
+    arke_core::thumb_cache::decode(&from_hex(&reply?.picture?)?)
 }
 
 fn ask(
@@ -225,7 +264,11 @@ fn ask(
     kind: Kind,
     path: &Path,
     max_side: u32,
-) -> Result<Option<Thumbnail>, HostError> {
+) -> Result<Option<Reply>, HostError> {
+    let timeout = match kind {
+        Kind::PdfPage { .. } => PAGE_TIMEOUT,
+        Kind::Video | Kind::Pdf => TIMEOUT,
+    };
     for attempt in 0..2 {
         if state.host.is_none() {
             if state.blocked_until.is_some_and(|t| Instant::now() < t) {
@@ -264,12 +307,9 @@ fn ask(
             continue;
         }
         loop {
-            match host.replies.recv_timeout(TIMEOUT) {
+            match host.replies.recv_timeout(timeout) {
                 Ok(reply) if reply.id == id => {
-                    return Ok(reply
-                        .picture
-                        .and_then(|hex| from_hex(&hex))
-                        .and_then(|bytes| arke_core::thumb_cache::decode(&bytes)));
+                    return Ok(Some(reply));
                 }
                 // A late answer to a request given up on before.
                 Ok(_) => {}
@@ -277,7 +317,7 @@ fn ask(
                     log::warn!(
                         "thumbnail host: no thumbnail of {} after {} ms, ending it",
                         path.display(),
-                        TIMEOUT.as_millis()
+                        timeout.as_millis()
                     );
                     state.host = None;
                     return Ok(None);
@@ -506,6 +546,24 @@ pub(crate) mod tests {
         assert!(pdf("hang.pdf").unwrap().is_none());
         assert!(ask_for("holiday.mkv").unwrap().is_some());
         assert!(pdf("b.pdf").unwrap().is_some(), "a new PDF host starts");
+    }
+
+    /// A preview page comes back from the host as Windows rendered it, with the page count, and a
+    /// file that isn't a PDF is an answer too, not a reason to render it in Gho's own process.
+    #[test]
+    fn a_pdf_page_comes_from_the_host() {
+        let _serial = SERIAL.lock();
+        let dir = std::env::temp_dir().join(format!("gho-pdf-host-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (good, bad) = (dir.join("two pages.pdf"), dir.join("bad.pdf"));
+        std::fs::write(&good, crate::win_pdf::tests::tiny_pdf()).unwrap();
+        std::fs::write(&bad, b"not a pdf").unwrap();
+        let (pages, png) = pdf_page(&good, 1, (400, 300)).unwrap().expect("a page");
+        let page = crate::win_pdf::decode_page(pages, &png).unwrap();
+        assert_eq!(page.pages, 2);
+        assert_eq!((page.image.width, page.image.height), (150, 300));
+        assert!(pdf_page(&bad, 0, (100, 100)).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A file the decoder crashes on: tried once more in a new host, then it has none; other files

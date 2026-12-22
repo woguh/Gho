@@ -40,6 +40,7 @@ use super::{DragPreview, DraggedFiles, drop_external_into, drop_into};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::media::{MediaKey, MediaPage};
+use crate::part::Part;
 use crate::settings::GlobalSettings;
 use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
@@ -105,6 +106,7 @@ impl Explorer {
         // all of it.
         let summary = !focused && !collapsed && !self.query.is_empty();
         let radius = if collapsed { theme::h_ctl() / 2. } else { theme::r_12() };
+        let panel = self.render_search_panel(focused, width, window, cx);
         let filter_box = div()
             .id("filter-box")
             .debug_selector(|| "filter-box".to_owned())
@@ -139,8 +141,9 @@ impl Explorer {
             })
             .relative()
             .when(!focused, |d| {
-                d.hover(|s| s.border_color(theme::line_strong()))
-                    .children(crate::liquid_glass::search_hover(radius))
+                d.when(!crate::liquid_glass::enabled(), |d| {
+                    d.hover(|s| s.border_color(theme::line_strong()))
+                })
             })
             .map(|d| crate::icon_motion::attach(
                 d, Icon::Search, theme::scaled_px(16.), if focused { theme::signal() } else if active { theme::text_muted() } else { theme::text_subtle() }, None,
@@ -169,8 +172,7 @@ impl Explorer {
                         .mr(theme::s_2())
                         .px(theme::s_6())
                         .rounded(theme::r_4())
-                        .border_1()
-                        .border_color(theme::line_strong())
+                        .bg(theme::wash_strong())
                         .text_size(theme::fs_11())
                         .text_color(theme::text_muted())
                         .child("Ctrl+F"),
@@ -187,14 +189,23 @@ impl Explorer {
             .flex_none()
             .w(width)
             .min_w(theme::h_ctl())
+            // Under the box and as large, so the two share one outline.
+            .when(!focused, |d| {
+                d.child(
+                    div()
+                        .id("search-lens")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .children(crate::liquid_glass::search_hover(radius)),
+                )
+            })
             .child(filter_box)
             // Typing collapses the options into a single row of local completions.
             // Not while the box's edit menu is open (right-click on the empty box): the menu is
             // what was asked for.
-            .when(
-                focused && !self.panel_dismissed && !self.filter_input.read(cx).menu_open(),
-                |d| d.child(self.render_scope_strip(width, window, cx)),
-            )
+            .children(panel)
     }
 
     /// The × in the filter box: clear the text and go back to "this folder".
@@ -589,7 +600,7 @@ impl Explorer {
                     .size(theme::h_ctl_sm())
                     .rounded(theme::r_8())
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::wash()))
+                    .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
                     .map(|d| crate::icon_motion::attach(
                         d, Icon::More, theme::icon(), theme::text_muted(), None,
                     ))
@@ -1515,7 +1526,7 @@ impl Explorer {
         Self::empty_state_with(icon, title, hint, widen)
     }
 
-    pub(super) fn empty_state(icon: AnyElement, title: String, hint: Option<String>) -> AnyElement {
+    pub(crate) fn empty_state(icon: AnyElement, title: String, hint: Option<String>) -> AnyElement {
         Self::empty_state_with(icon, title, hint, None)
     }
 
@@ -1584,10 +1595,21 @@ impl Explorer {
             .gap(theme::s_8())
             .px(theme::s_32())
             .child(
-                svg()
-                    .path(Icon::Close.path())
-                    .size(theme::s_24())
-                    .text_color(theme::danger()),
+                // The same tile as an empty folder's, in the error color.
+                div()
+                    .size(theme::scaled_px(48.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme::r_12())
+                    .bg(theme::danger_surface())
+                    .child(
+                        svg()
+                            .path(Icon::Close.path())
+                            .size(theme::s_24())
+                            .text_color(theme::danger()),
+                    ),
             )
             .child(
                 div()
@@ -1619,7 +1641,7 @@ impl Explorer {
                     .justify_center()
                     .gap(theme::s_8())
                     .mt(theme::s_8())
-                    .child(outline_button(
+                    .child(plain_button(
                         "failed-retry",
                         if login {
                             t!("toast.login")
@@ -1636,13 +1658,13 @@ impl Explorer {
                         }),
                     ))
                     .when(has_parent, |d| {
-                        d.child(outline_button(
+                        d.child(plain_button(
                             "failed-up",
                             t!("nav.up"),
                             cx.listener(|this, _: &ClickEvent, w, cx| this.go_up(&GoUp, w, cx)),
                         ))
                     })
-                    .child(outline_button(
+                    .child(plain_button(
                         "failed-edit",
                         t!("list.failed_edit"),
                         cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1955,7 +1977,7 @@ impl Explorer {
                     t!("list.empty").into_owned(),
                     None,
                     Some(
-                        outline_button(
+                        plain_button(
                             "empty-new-folder",
                             t!("ctx.new_folder"),
                             cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -2225,6 +2247,8 @@ impl Explorer {
                 })),
             ));
         }
+        // Something that was done has a check; the rest just informs.
+        let icon = if actions.is_empty() { Icon::Info } else { Icon::Check };
         actions.push((
             t!("toast.close"),
             Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -2234,7 +2258,7 @@ impl Explorer {
         ));
         let body = toast_body(
             "toast-notice",
-            Icon::ArrowRight,
+            icon,
             notice.to_owned(),
             Tone::Normal,
             Progress::None,
@@ -2413,7 +2437,7 @@ impl Explorer {
         actions.push((t!("toast.close"), noop()));
         let toast = toast_body(
             "toast-notice",
-            Icon::ArrowRight,
+            if *undo { Icon::Check } else { Icon::Info },
             text.clone(),
             Tone::Normal,
             Progress::None,
@@ -2578,11 +2602,14 @@ fn toast_body(
                                 .debug_selector(move || format!("{id}-action-{ix}"))
                                 .a11y_button(label.to_string())
                                 .flex_none()
-                                .px(theme::s_6())
-                                .rounded(theme::r_4())
+                                // Easier to hit, without making the card taller.
+                                .px(theme::s_8())
+                                .py(theme::s_4())
+                                .my(-theme::s_4())
+                                .rounded(theme::r_8())
                                 .cursor_pointer()
                                 .text_size(theme::fs_12())
-                                .text_color(theme::text_muted())
+                                .text_color(if ix == 0 { theme::text() } else { theme::text_muted() })
                                 .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
                                 .child(label.to_string())
                                 .on_click(on_click)
@@ -2604,13 +2631,14 @@ fn toast_body(
                     .rounded(theme::R_FULL)
                     .bg(theme::line())
                     .overflow_hidden()
-                    .child(
+                    .child(crate::motion::eased("toast-bar", fraction, |t| {
                         div()
                             .h_full()
                             .rounded(theme::R_FULL)
                             .bg(theme::signal())
-                            .w(gpui::relative(fraction)),
-                    )
+                            .w(gpui::relative(t))
+                            .into_any_element()
+                    }))
             }),
         )
         .into_any_element()
@@ -2645,12 +2673,11 @@ pub(crate) fn tooltip(
     move |_, cx| cx.new(|_| crate::workspace::Tooltip(text.clone())).into()
 }
 
-fn kbd(text: &'static str) -> impl IntoElement {
+pub(super) fn kbd(text: &'static str) -> impl IntoElement {
     div()
         .px(theme::s_4())
         .rounded(theme::r_4())
-        .border_1()
-        .border_color(theme::line_strong())
+        .bg(theme::wash_strong())
         .text_size(theme::fs_11())
         .text_color(theme::text_subtle())
         .child(text)
@@ -2755,14 +2782,13 @@ fn action_button(
         .cursor_pointer()
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
-        .hover(|s| {
-            let s = s.bg(theme::wash());
+        .map(|d| crate::liquid_glass::hover_with(d, theme::r_8(), |s| {
             if danger {
                 s.text_color(theme::danger())
             } else {
                 s.text_color(theme::text())
             }
-        })
+        }))
         .when_else(
             crate::motion::enabled(),
             |d| crate::icon_motion::attach(d, icon, theme::icon(), theme::text_muted(), Some(if danger { theme::danger() } else { theme::text() })),
@@ -2804,7 +2830,7 @@ fn clear_selection_button(
         .cursor_pointer()
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
-        .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+        .map(|d| crate::liquid_glass::hover_with(d, theme::r_8(), |s| s.text_color(theme::text())))
         .child(
             svg()
                 .path(Icon::Close.path())
@@ -2818,8 +2844,8 @@ fn clear_selection_button(
         .on_click(on_click)
 }
 
-/// Outlined button ("Retry", "Up" on the error screen).
-fn outline_button(
+/// Plain button ("Retry", "Up" on the error screen).
+fn plain_button(
     id: &'static str,
     label: impl std::fmt::Display,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -2833,11 +2859,10 @@ fn outline_button(
         .flex_none()
         .items_center()
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::line_strong())
+        .bg(theme::wash())
         .cursor_pointer()
         .text_size(theme::fs_12())
-        .hover(|s| s.bg(theme::wash()))
+        .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
         .child(label.to_string())
         .on_click(on_click)
 }
@@ -2876,7 +2901,7 @@ fn preview_button(on: bool, cx: &mut Context<Explorer>) -> impl IntoElement + us
         .rounded(theme::r_8())
         .cursor_pointer()
         .when(on, |d| d.bg(theme::wash_strong()))
-        .when(!on, |d| d.hover(|s| s.bg(theme::wash())))
+        .when(!on, |d| crate::liquid_glass::hover(d, theme::r_8()))
         .map(|d| crate::icon_motion::attach(
             d, Icon::Preview, theme::icon(), if on { theme::text() } else { theme::text_subtle() }, None,
         ))
@@ -2911,7 +2936,7 @@ fn split_button(
         .rounded(theme::r_8())
         .cursor_pointer()
         .when(split, |d| d.bg(theme::wash_strong()))
-        .when(!split, |d| d.hover(|s| s.bg(theme::wash())))
+        .when(!split, |d| crate::liquid_glass::hover(d, theme::r_8()))
         .on_click(on_click)
         .map(|d| crate::icon_motion::attach(
             d, Icon::Split, theme::icon(), if split { theme::text() } else { theme::text_subtle() }, None,
@@ -2943,12 +2968,12 @@ fn peer_button(
         .items_center()
         .gap(theme::s_6())
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::signal_line())
+        .bg(theme::signal_wash())
         .cursor_pointer()
         .text_size(theme::fs_12())
         .text_color(theme::text())
-        .hover(|s| s.bg(theme::signal_wash()))
+        .hover(|s| s.bg(theme::selection()))
+        .active(|s| s.opacity(0.8))
         .map(|d| crate::icon_motion::attach(d, icon, theme::icon(), theme::signal(), None))
         .when(show_label, |d| {
             d.child(div().min_w_0().truncate().child(label.to_string()))
@@ -2960,7 +2985,7 @@ fn peer_button(
 }
 
 /// One segment of a segmented toggle.
-fn segment(
+pub(crate) fn segment(
     id: &'static str,
     icon: Icon,
     active: bool,
@@ -2981,7 +3006,7 @@ fn segment(
                 d.bg(theme::segment_thumb()).shadow(theme::elev_thumb())
             })
         })
-        .when(!active, |d| d.hover(|s| s.bg(theme::wash())))
+        .when(!active, |d| crate::liquid_glass::hover(d, theme::r_4()))
         .on_click(on_click)
         .map(|d| crate::icon_motion::attach(
             d, icon, theme::icon(), if active { theme::text() } else { theme::text_subtle() }, None,
@@ -3496,6 +3521,16 @@ impl Explorer {
     }
 }
 
+/// A bar across its container, `height` high.
+pub(crate) fn bar_style(height: Pixels) -> gpui::StyleRefinement {
+    gpui::StyleRefinement::default().flex().flex_col().flex_none().w_full().h(height)
+}
+
+/// `content` in a box laid out as [`bar_style`], which [`Part`] needs it to be.
+pub(crate) fn bar(height: Pixels, content: impl IntoElement) -> AnyElement {
+    div().flex().flex_col().flex_none().w_full().h(height).child(content).into_any_element()
+}
+
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reveal_folder(cx);
@@ -3503,6 +3538,9 @@ impl Render for Explorer {
         self.advance_zoom(window);
         crate::a11y::sync(window);
         self.before_render(window, cx);
+        // The wheel is easing the list: the rest of the pane is as it was ([`crate::part`]).
+        self.glide_tick.read(cx);
+        let still = self.gliding() && Part::reusable(cx);
         let bottom_summary = Self::selection_summary_at_bottom(cx);
         div()
             .id("explorer")
@@ -3534,7 +3572,7 @@ impl Render for Explorer {
                     .rounded(theme::r_12())
                     .bg(theme::paper())
                     .when(!bottom_summary, |d| d.shadow(theme::elev_2()))
-                    .child(self.render_pane_row(window, cx))
+                    .child(Part::element(&self.pane_row, bar_style(theme::h_ctx()), still))
                     .child(
                         div()
                             .flex()
@@ -3555,7 +3593,7 @@ impl Render for Explorer {
                                                 || self.view_mode == ViewMode::Details)
                                             && !(self.search_global
                                                 && self.search_results.is_none()),
-                                        |d| d.child(self.render_header(cx)),
+                                        |d| d.child(Part::element(&self.header, bar_style(theme::h_header()), still)),
                                     )
                                     .child(self.render_list_appearing(window, cx)),
                             )
@@ -3586,6 +3624,19 @@ impl Render for Explorer {
 }
 
 impl Explorer {
+    /// Whether the wheel is easing this pane's list right now.
+    pub(crate) fn gliding(&self) -> bool {
+        self.wheel_scroll.gliding() || self.search_wheel_scroll.gliding()
+    }
+
+    pub(super) fn draw_pane_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        bar(theme::h_ctx(), self.render_pane_row(window, cx))
+    }
+
+    pub(super) fn draw_header(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        bar(theme::h_header(), self.render_header(cx))
+    }
+
     /// The pane's commands, reachable from anywhere in the pane and from its search box (which
     /// is drawn in the title row, outside the pane).
     pub(super) fn root_actions(
@@ -3602,7 +3653,6 @@ impl Explorer {
             .on_action(cx.listener(Self::focus_computer_search))
             .on_action(cx.listener(Self::toggle_search_mode))
             .on_action(cx.listener(Self::copy_as_path))
-            .on_action(cx.listener(Self::add_to_shelf))
             .on_action(cx.listener(Self::toggle_hidden))
             .on_action(cx.listener(Self::copy_files))
             .on_action(cx.listener(Self::cut_files))
@@ -3814,8 +3864,8 @@ impl Explorer {
     }
 
     /// The list. Choosing another layout brightens it in quickly from a dim start (never from
-    /// blank, so no frame shows an empty pane). Folder and tab switches, search and refresh draw it
-    /// at once: they must never wait on an animation.
+    /// blank, so no frame shows an empty pane). Coming to this tab settles it in from the side the tab
+    /// is on. Opening a folder, search and refresh draw it at once.
     fn render_list_appearing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         const FLOOR: f32 = 0.4;
         let list = div()
@@ -3824,6 +3874,7 @@ impl Explorer {
             .flex_1()
             .min_h_0()
             .child(self.render_list(window, cx));
+        let list = self.tab_swap.apply(list, window);
         if !self.view_cue.live_at(std::time::Instant::now()) {
             return list.into_any_element();
         }

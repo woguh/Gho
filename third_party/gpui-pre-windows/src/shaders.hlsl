@@ -1267,8 +1267,16 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     return color;
 }
 
-// A rounded lens bends the already-composited scene. The optical profile follows
-// Liquid Glass UI’s rounded bevel (MIT). Five weighted taps frost that bent image.
+// A rounded pane of glass over the already-composited scene. The bezel's bend, its split
+// colors, the golden-angle frost and the light on the rim follow Liquid Glass UI (MIT),
+// reduced to what small native controls need. A sheet is the same glass on a popup of its
+// own: Windows blurs what is behind that window, so only the light is drawn.
+// The border color carries the settings: s = strength, l = frost + 2 x the shine in percent,
+// a = the element's opacity,
+// h = -476 for a sheet, or where the light is on a lens: -(1000 + x in 1023rds + y).
+static const float GLASS_LENS = -1000.0;
+static const uint GLASS_TAPS = 12;
+
 cbuffer GlassRegion: register(b2) {
     float2 glass_origin;
     float2 glass_extent;
@@ -1283,74 +1291,110 @@ float4 sample_glass(float2 pixel_position, float2 reciprocal_size) {
     return t_sprite.SampleLevel(s_sprite, local * reciprocal_size, 0);
 }
 
-// Squircle bevel and refracted ray adapted from al1h3n/liquid-rust (MIT).
-float glass_bevel_slope(float depth) {
-    float u = 1.0 - depth;
-    float u3 = u * u * u;
-    return u3 * pow(max(1.0 - u3 * u, 0.00001), -0.75);
-}
-
-// tan(theta - asin(sin(theta) / eta)), with slope = tan(theta).
-// Algebraic form of Snell's law avoids trigonometry on every bevel pixel.
-float glass_refraction(float slope) {
-    float slope2 = slope * slope;
-    float transmitted = sqrt(2.25 + 1.25 * slope2);
-    return slope * (transmitted - 1.0) / (transmitted + slope2);
+// The way out of a rounded box, turning smoothly round each corner.
+float2 glass_way(float2 local, float2 half_size, float radius) {
+    float2 q = abs(local) - half_size + radius;
+    float2 way = min(q.x, q.y) > 0.0 ? q * rsqrt(max(dot(q, q), 0.0001))
+                                     : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+    return way * (step(0.0, local) * 2.0 - 1.0);
 }
 
 float4 liquid_glass_fragment(QuadFragmentInput input) : SV_Target {
     Quad quad = quads[input.quad_id];
     float2 pixel_position = input.position.xy;
     float distance = quad_sdf(pixel_position, quad.bounds, quad.corner_radii);
-    float2 gradient = float2(ddx(distance), ddy(distance));
-    float edge_aa = max(abs(gradient.x) + abs(gradient.y), 1.0);
-    float coverage = 1.0 - smoothstep(-edge_aa * 0.5, edge_aa * 0.5, distance);
+    float coverage = saturate(0.5 - distance);
     if (coverage == 0.0) return 0.0;
 
+    bool sheet = quad.border_color.h > GLASS_LENS;
+    float fade = quad.border_color.a;
     float strength = quad.border_color.s;
-    float2 normal = gradient * rsqrt(max(dot(gradient, gradient), 0.0001));
-    float diameter = min(quad.bounds.size.x, quad.bounds.size.y);
-    float thickness = clamp(diameter * 0.32, 3.0, 16.0);
-    float depth = saturate(-distance / thickness);
-    float travel = 0.0;
-    if (depth < 1.0) {
-        travel = glass_refraction(glass_bevel_slope(depth)) * min(diameter * 0.32, 8.0) * strength;
-    }
-    float2 bent = pixel_position - normal * travel;
-    float blur = 5.0 * quad.border_color.l;
-    uint width, height;
-    t_sprite.GetDimensions(width, height);
-    float2 inv_size = rcp(float2(width, height));
-    float4 backdrop = sample_glass(bent, inv_size);
-    // Off-axis bilinear taps soften detail without a cross-shaped echo.
-    [branch] if (blur >= 0.75) {
-        float2 u = float2(0.87, 0.50) * blur;
-        float2 v = float2(-u.y, u.x);
-        float4 soft = (sample_glass(bent + u, inv_size) + sample_glass(bent - u, inv_size)
-                     + sample_glass(bent + v, inv_size) + sample_glass(bent - v, inv_size)) * 0.25;
-        backdrop = lerp(backdrop, soft, 0.62 * smoothstep(0.75, 1.45, blur));
-    }
+    float shine = floor(quad.border_color.l * 0.5) * 0.01;
+    float frost = quad.border_color.l - shine * 200.0;
     float4 tint = input.background_solid;
-    float3 transmitted = backdrop.rgb / max(backdrop.a, 0.001);
-    float3 color = lerp(transmitted, tint.rgb, max(tint.a, 1.0 - backdrop.a));
-    float2 uv = saturate((pixel_position - quad.bounds.origin) / quad.bounds.size);
+    // The whole pane fades below, so its tint keeps its own strength meanwhile.
+    if (!sheet) tint.a = saturate(tint.a / max(fade, 0.001));
+    float2 half_size = quad.bounds.size * 0.5;
+    float2 local = pixel_position - quad.bounds.origin - half_size;
+    float shorter = min(half_size.x, half_size.y);
+    float bezel = clamp(shorter * 0.68, 3.0, 18.0);
+    // The bend turns round corners at least as wide as the bezel, or it would break along
+    // their diagonals. The light follows the real shape.
+    float2 way = glass_way(local, half_size, min(max(quad.corner_radii.top_left, bezel), shorter));
+    float depth = saturate(-distance / bezel);
+
+    float3 color = tint.rgb;
+    float opacity = tint.a;
+    [branch] if (!sheet) {
+        // A quarter-circle bezel: strongest at the very edge, flat where the face begins.
+        float pull = (1.0 - sqrt((2.0 - depth) * depth)) * min(bezel, 12.0) * strength
+                   * lerp(0.4, 1.0, shine);
+        float2 at = pixel_position - way * pull;
+        float2 split = way * pull * 0.12;
+        uint width, height;
+        t_sprite.GetDimensions(width, height);
+        float2 inv_size = rcp(float2(width, height));
+        float sigma = 4.0 * frost;
+        float4 behind;
+        [branch] if (sigma < 0.4 && dot(split, split) < 0.06) {
+            behind = sample_glass(at, inv_size);
+        } else {
+            // One spiral gathers the frost and the split colors: taps further along the bend
+            // count for red, nearer ones for blue.
+            float4 sum = 0.0;
+            float4 total = 0.0;
+            [unroll] for (uint i = 0; i < GLASS_TAPS; i++) {
+                float f = (float(i) + 0.5) / float(GLASS_TAPS);
+                float along = frac(float(i) * 0.61803399 + 0.5) * 2.0 - 1.0;
+                float angle = float(i) * 2.39996323;
+                float2 offset = float2(cos(angle), sin(angle)) * sqrt(f) * 2.0 * sigma;
+                float4 weight = float4(1.0 + along, 1.5 - abs(along), 1.0 - along, 1.0) * exp(-2.0 * f);
+                sum += sample_glass(at + offset + split * along, inv_size) * weight;
+                total += weight;
+            }
+            behind = sum / total;
+        }
+        float3 seen = behind.rgb / max(behind.a, 0.001);
+        // Glass keeps what is behind it lively under the tint.
+        seen = saturate(lerp(dot(seen, float3(0.2126, 0.7152, 0.0722)).xxx, seen, 1.35));
+        color = lerp(seen, tint.rgb, max(tint.a, 1.0 - behind.a));
+        opacity = max(behind.a, tint.a);
+    }
+
+    // The light comes from the upper left. It draws a thin line on the edges that face it and
+    // a softer echo opposite, and lets go round the two corners between.
     float light = dot(tint.rgb, float3(0.2126, 0.7152, 0.0722));
-    // Let a narrow reflection travel across the crown and a softer one return
-    // along the opposite lower edge. Keep the optical center clear for labels.
-    float focus = quad.border_color.a;
-    float dx = (uv.x - focus) * min(quad.bounds.size.x / diameter, 4.0);
-    float glint = rcp(1.0 + 12.0 * dx * dx);
-    float lower = saturate(normal.y * 0.5 + 0.5);
-    float key = saturate(dot(normal, float2(-0.55, -0.83)));
-    float rim = 1.0 - smoothstep(0.0, 1.55 * edge_aa, abs(distance));
-    float cusp = 1.0 - smoothstep(0.0, 0.78, depth);
-    float crown = 1.0 - smoothstep(0.0, 0.48, uv.y);
-    float reflection = rim * (0.09 + 0.32 * key + 0.56 * glint * (1.0 - lower)
-                       + 0.26 * lower * smoothstep(0.3, 0.96, uv.x))
-                     + cusp * (0.038 + 0.07 * glint) + crown * (0.04 + 0.09 * glint);
-    float shade = (0.10 + 0.16 * light) * lower * cusp * (1.0 - rim)
-                + light * (0.055 * uv.y + 0.10 * rim);
-    color *= 1.0 - saturate(strength * shade);
-    color = lerp(color, 1.0, saturate(strength * reflection));
-    return float4(color, coverage * max(backdrop.a, tint.a) * smoothstep(0.0, 0.52, strength));
+    float2 edge_way = glass_way(local, half_size, min(quad.corner_radii.top_left, shorter));
+    float facing = -(edge_way.x + edge_way.y);
+    float lit = pow(min(abs(facing), 1.0), 1.5) * (facing > 0.0 ? 1.0 : 0.5);
+    float inward = saturate(-distance / 1.5);
+    float hairline = 1.0 - inward * sqrt(inward);
+    // A light near the pointer (or at a fixed point) falls on the face, and picks out the rim
+    // around it on whichever side is close.
+    float placed = GLASS_LENS - quad.border_color.h;
+    float2 focus = sheet ? float2(-0.2, -0.5) : float2(floor(placed) / 1023.0, frac(placed)) - 0.5;
+    float reach = sheet ? clamp(max(half_size.x, half_size.y) * 1.4, 24.0, 160.0)
+                        : clamp(shorter * 3.2, 26.0, 92.0);
+    float2 to_focus = (local - focus * quad.bounds.size) / reach;
+    // Wider than tall, as light spreads along a bar.
+    to_focus.x *= sheet ? 1.0 : 0.72;
+    float glow = saturate(1.0 - dot(to_focus, to_focus));
+    glow *= glow;
+    float slope = (1.0 - depth) * (1.0 - depth);
+    float up = saturate(-edge_way.y);
+    float down = saturate(edge_way.y);
+    float crown = 1.0 - smoothstep(0.0, min(quad.bounds.size.y * 0.6, 72.0), local.y + half_size.y);
+    float reflection = hairline * (0.07 + 0.36 * lit + glow * (0.12 + 0.26 * max(up, 0.55 * down)))
+                     + (slope * (0.05 * up + 0.07 * down) + 0.045 * crown + 0.085 * glow) * (1.0 - 0.6 * light);
+    // A darker ring just inside the rim gives the pane its thickness. Pale glass takes less of it,
+    // and a line of shade where white light would not show.
+    float ring = (depth - 0.42) * 3.4;
+    float shade = exp(-ring * ring) * (0.06 - 0.035 * light) * (0.4 + 0.6 * down)
+                + hairline * light * light * (0.10 + 0.10 * down);
+    float amount = min(strength, 1.25) * shine * (sheet ? fade : 1.0);
+    color *= 1.0 - saturate(shade * amount);
+    float white = saturate(reflection * amount);
+    float alpha = white + opacity * (1.0 - white);
+    color = (white + color * opacity * (1.0 - white)) / max(alpha, 0.001);
+    return float4(color, coverage * alpha * smoothstep(0.0, 0.52, strength) * (sheet ? 1.0 : fade));
 }

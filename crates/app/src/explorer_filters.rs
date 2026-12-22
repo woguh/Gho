@@ -41,7 +41,7 @@ const STREAM_EVERY: Duration = Duration::from_millis(80);
 /// the server, not on a disk here.
 const NET_READERS: usize = 8;
 
-/// The dropdown filters, in panel order.
+/// The filters the panel sets, in the order they are cleared.
 pub(crate) const FACETS: [Facet; 3] = [Facet::Type, Facet::Size, Facet::Date];
 
 /// A running content search over the current folder. Dropping it stops the reader thread.
@@ -150,6 +150,19 @@ fn date_label(p: DatePreset) -> Cow<'static, str> {
         DatePreset::ThisWeek => t!("filter.date_week"),
         DatePreset::ThisMonth => t!("filter.date_month"),
         DatePreset::ThisYear => t!("filter.date_year"),
+    }
+}
+
+const fn type_icon(t: TypeFilter) -> Icon {
+    match t {
+        TypeFilter::Folder => Icon::Folder,
+        TypeFilter::Document => Icon::KfDocuments,
+        TypeFilter::Image => Icon::KfPictures,
+        TypeFilter::Audio => Icon::KfMusic,
+        TypeFilter::Video => Icon::KfVideos,
+        TypeFilter::Archive => Icon::Zip,
+        TypeFilter::Code => Icon::Terminal,
+        TypeFilter::Executable => Icon::ViewGrid,
     }
 }
 
@@ -278,6 +291,27 @@ impl Explorer {
         self.write_query(text, None, false, window, cx);
     }
 
+    /// Shows only `kind`, or every type again when it is the one shown.
+    pub(crate) fn toggle_type(
+        &mut self,
+        kind: TypeFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = iq::type_state(&self.query) == FacetState::Preset(kind);
+        self.set_facet(Facet::Type, (!on).then(|| type_term(kind)), window, cx);
+    }
+
+    /// The dropdowns the panel shows. The types have their tiles, so Type is among them only for
+    /// a term typed by hand (`ext:pdf`), which no tile stands for.
+    pub(super) fn panel_facets(&self) -> Vec<Facet> {
+        let typed = matches!(iq::type_state(&self.query), FacetState::Custom(_));
+        FACETS
+            .into_iter()
+            .filter(|f| *f != Facet::Type || typed)
+            .collect()
+    }
+
     pub(crate) fn toggle_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on = !iq::has_content_term(&self.query);
         let text = iq::set_content_search(&self.query, on);
@@ -402,8 +436,9 @@ impl Explorer {
         cx.notify();
     }
 
-    /// The Filters section of the panel: heading (with Clear filters), the three dropdowns and the
-    /// Contents switch. `cursor` is the keyboard position while the panel has focus.
+    /// The Filters section of the panel: a tile for each file type, then the size and date
+    /// dropdowns, the Contents switch and Clear filters. `cursor` is the keyboard position while
+    /// the panel has focus.
     pub(super) fn render_filter_section(
         &self,
         cursor: Option<PanelItem>,
@@ -413,61 +448,116 @@ impl Explorer {
             let at = cursor == Some(PanelItem::ClearFilters);
             div()
                 .id("filter-clear-all")
+                .debug_selector(|| "filter-clear-all".to_owned())
                 .a11y_button(t!("filter.clear_all"))
                 .when(at, gpui::StatefulInteractiveElement::aria_active_descendant)
-                .h(theme::s_24())
+                .ml_auto()
+                .h(theme::h_ctl_md())
                 .px(theme::s_8())
                 .flex()
                 .items_center()
-                .rounded(theme::r_4())
+                .rounded(theme::r_8())
                 .border_1()
-                .border_color(if at {
-                    theme::signal_line()
-                } else {
-                    theme::clear()
-                })
+                .border_color(edge(at))
                 .cursor_pointer()
                 .text_size(theme::fs_12())
                 .text_color(theme::text_muted())
                 .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
-                .child(t!("filter.clear_all").into_owned())
+                .child(t!("filter.clear_short").into_owned())
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.clear_filters(window, cx);
                 }))
                 .into_any_element()
         });
-        let buttons = FACETS.map(|facet| {
-            let at = cursor == Some(PanelItem::Filter(facet));
-            self.filter_button(facet, at, cx)
-        });
+        let tiles = TypeFilter::ALL
+            .map(|kind| self.type_tile(kind, cursor == Some(PanelItem::Kind(kind)), cx));
+        let buttons: Vec<AnyElement> = self
+            .panel_facets()
+            .into_iter()
+            .map(|facet| self.filter_button(facet, cursor == Some(PanelItem::Filter(facet)), cx))
+            .collect();
         div()
+            .id("filter-group")
+            .a11y(gpui::Role::Group, t!("filter.section"))
             .flex()
             .flex_col()
-            .gap(theme::s_8())
-            .children(clear)
+            .gap(theme::s_12())
+            .child(div().flex().gap(theme::s_2()).children(tiles))
             .child(
                 div()
-                    .id("filter-group")
-                    .a11y(gpui::Role::Group, t!("filter.section"))
                     .flex()
                     .flex_wrap()
-                    .gap(theme::s_8())
-                    .children(buttons),
+                    .items_center()
+                    .gap(theme::s_6())
+                    .children(buttons)
+                    .child(self.contents_chip(cursor == Some(PanelItem::Contents), cx))
+                    .children(clear),
             )
-            .child(self.contents_row(cursor == Some(PanelItem::Contents), cx))
             .into_any_element()
     }
 
-    /// A Type / Size / Date dropdown: "Type ⌄" when off; when set, a token "Type: Images ×".
+    /// One file type as a tile with its colored icon; a second click shows every type again.
+    fn type_tile(&self, kind: TypeFilter, at: bool, cx: &mut Context<Self>) -> AnyElement {
+        let on = iq::type_state(&self.query) == FacetState::Preset(kind);
+        let color = theme::search_type_color(kind);
+        let label = type_label(kind).into_owned();
+        // "Documents" is wider than a tile.
+        let short = if kind == TypeFilter::Document {
+            t!("filter.type_document_short").into_owned()
+        } else {
+            label.clone()
+        };
+        div()
+            .id(("filter-kind", kind as usize))
+            .debug_selector(move || format!("filter-kind-{}", kind.keyword()))
+            .a11y_button(label)
+            .aria_toggled(crate::a11y::toggled(on))
+            .when(at, gpui::StatefulInteractiveElement::aria_active_descendant)
+            .flex_1()
+            .min_w_0()
+            .h(theme::scaled_px(54.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(theme::s_6())
+            .rounded(theme::r_8())
+            .border_1()
+            .border_color(edge(at))
+            .cursor_pointer()
+            .text_size(theme::fs_11())
+            .when_else(
+                on,
+                |d| {
+                    d.bg(crate::liquid_glass::tint(color, 0.2))
+                        .text_color(theme::text())
+                        .font_weight(theme::FW_STRONG)
+                },
+                |d| {
+                    d.text_color(theme::text_muted())
+                        .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                },
+            )
+            .active(move |s| s.bg(crate::liquid_glass::tint(color, 0.28)))
+            .map(|d| crate::icon_motion::attach(d, type_icon(kind), theme::scaled_px(18.), color, None))
+            .child(div().max_w_full().truncate().child(short))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.panel_cursor = PanelItem::Kind(kind);
+                this.toggle_type(kind, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// A Size / Date dropdown: "Any size ⌄" when off; when set, its value and an ×.
     fn filter_button(&self, facet: Facet, at: bool, cx: &mut Context<Self>) -> AnyElement {
         let value = self.facet_value(facet);
         let set = value.is_some();
         let open = self.filter_menu == Some(facet);
         let name = facet_name(facet).into_owned();
-        let spoken = value
+        let shown = value
             .clone()
             .unwrap_or_else(|| any_label(facet).into_owned());
-        let remove = value.as_ref().map(|v| {
+        let remove = value.map(|v| {
             let label = t!("filter.remove_named", name = format!("{name}: {v}")).into_owned();
             div()
                 .id(match facet {
@@ -495,63 +585,44 @@ impl Explorer {
                     this.set_facet(facet, None, window, cx);
                 }))
         });
-        div()
-            .id(facet_id(facet))
-            .a11y_combo_named(name.clone(), spoken, open)
+        let icon = match facet {
+            Facet::Size => Icon::Dimensions,
+            Facet::Date => Icon::Calendar,
+            Facet::Type | Facet::Content => Icon::Filter,
+        };
+        chip(facet_id(facet), icon, set, at)
+            .a11y_combo_named(name, shown.clone(), open)
             .when(set, |d| d.aria_keyshortcuts("Delete"))
             .when(
                 at && !open,
                 gpui::StatefulInteractiveElement::aria_active_descendant,
             )
             .relative()
-            .flex_none()
-            .h(theme::h_ctl_md())
-            .pl(theme::s_12())
             .pr(if set { theme::s_2() } else { theme::s_8() })
-            .flex()
-            .items_center()
-            .gap(theme::s_6())
-            .rounded(theme::r_8())
-            .border_1()
             .cursor_pointer()
-            .text_size(theme::fs_12())
-            .text_color(theme::text())
-            .whitespace_nowrap()
-            .border_color(if at {
-                theme::signal_line()
-            } else if set {
-                theme::clear()
-            } else {
-                theme::line_strong()
-            })
-            .when(set, |d| d.bg(theme::signal_wash()))
             .when(!set, |d| {
-                d.bg(if open {
-                    theme::wash_strong()
-                } else {
-                    theme::wash()
-                })
-                .hover(|s| s.bg(theme::wash_strong()))
+                d.when(open, |d| d.bg(theme::wash_strong()))
+                    .hover(|s| s.bg(theme::wash_strong()))
             })
             .child(measure(
                 &self.panel_geometry,
                 Measured::Button(facet_slot(facet)),
             ))
-            .when(matches!(facet, Facet::Type), |d| crate::icon_motion::attach(
-                d, Icon::Filter, theme::icon_sm(), theme::text_muted(), None,
-            ))
-            .child(div().child(if set { format!("{name}:") } else { name }))
-            .when_some(value, |d, v| {
-                d.child(
-                    div()
-                        .min_w_0()
-                        .max_w(theme::filter_value_max_w())
-                        .truncate()
-                        .font_weight(theme::FW_STRONG)
-                        .child(v),
-                )
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(theme::filter_value_max_w())
+                    .truncate()
+                    .child(shown),
+            )
+            .when(!set, |d| {
+                d.child(crate::motion::open_arrow(
+                    facet_id(facet),
+                    open,
+                    theme::icon_sm(),
+                    theme::text_muted(),
+                ))
             })
-            .when(!set, |d| d.child(chevron()))
             .children(remove)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.toggle_filter_menu(facet, e.is_keyboard(), window, cx);
@@ -695,8 +766,6 @@ impl Explorer {
                         .flex_col()
                         .gap(theme::s_2())
                         .rounded(theme::r_8())
-                        .border_1()
-                        .border_color(theme::line())
                         .bg(theme::overlay())
                         .shadow(theme::elev_2())
                         .children(rows)
@@ -710,59 +779,30 @@ impl Explorer {
         )
     }
 
-    /// "Search file contents" switch, with what it does or why it can't be used here.
-    fn contents_row(&self, at: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// "Inside files": also look at what files contain. Its tooltip says what it does, or why it
+    /// can't be used here.
+    fn contents_chip(&self, at: bool, cx: &mut Context<Self>) -> AnyElement {
         let on = iq::has_content_term(&self.query);
         let usable = self.contents_usable();
-        let label = t!("filter.contents_tip").into_owned();
         let detail = self
             .contents_unavailable()
             .unwrap_or_else(|| t!("filter.contents_desc"))
             .into_owned();
-        div()
-            .id("filter-contents")
-            .a11y(gpui::Role::Switch, label.clone())
+        chip("filter-contents", if on { Icon::Check } else { Icon::PageLine }, on, at)
+            .debug_selector(|| "filter-contents".to_owned())
+            .a11y(gpui::Role::Switch, t!("filter.contents_tip"))
             .aria_toggled(crate::a11y::toggled(on))
             .aria_description(detail.clone())
             .tooltip(crate::workspace::tooltip(detail))
             .a11y_disabled(!usable)
             .when(at, gpui::StatefulInteractiveElement::aria_active_descendant)
-            .min_h(theme::h_ctl())
-            // The text lines up with the rest of the panel; hover and focus reach past it.
-            .mx(-theme::s_8())
-            .px(theme::s_8())
-            .py(theme::s_4())
-            .flex()
-            .items_center()
-            .gap(theme::s_12())
-            .rounded(theme::r_8())
-            .border_1()
-            .border_color(if at {
-                theme::signal_line()
-            } else {
-                theme::clear()
-            })
-            .when(usable, |d| {
-                d.cursor_pointer().hover(|s| s.bg(theme::wash()))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(theme::fs_13())
-                            .text_color(if usable {
-                                theme::text()
-                            } else {
-                                theme::text_muted()
-                            })
-                            .child(label),
-                    ),
+            .pr(theme::s_12())
+            .when_else(
+                usable,
+                |d| d.cursor_pointer().when(!on, |d| d.hover(|s| s.bg(theme::wash_strong()))),
+                |d| d.opacity(0.45),
             )
-            .child(switch_look(on, usable))
+            .child(t!("filter.contents_short").into_owned())
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if this.contents_usable() {
                     this.panel_cursor = PanelItem::Contents;
@@ -964,50 +1004,35 @@ const fn type_term(t: TypeFilter) -> &'static str {
     }
 }
 
-/// Down chevron of a closed dropdown.
-fn chevron() -> impl IntoElement {
-    svg()
-        .path(Icon::ChevronRight.path())
-        .flex_none()
-        .size(theme::icon_sm())
-        .text_color(theme::text_muted())
-        .with_transformation(gpui::Transformation::rotate(gpui::radians(
-            std::f32::consts::FRAC_PI_2,
-        )))
+/// The line around a panel control: only the one the keyboard is on shows it.
+fn edge(at: bool) -> gpui::Rgba {
+    if at { theme::signal_line() } else { theme::clear() }
 }
 
-/// A switch drawn like the settings switches; the row around it takes the click.
-fn switch_look(on: bool, usable: bool) -> impl IntoElement {
+/// The look the panel's dropdowns and its Contents switch share: an icon and room for a label,
+/// tinted while `set`.
+fn chip(id: &'static str, icon: Icon, set: bool, at: bool) -> gpui::Stateful<gpui::Div> {
     div()
+        .id(id)
         .flex_none()
-        .w(crate::theme::scaled_px(40.))
-        .h(crate::theme::scaled_px(20.))
+        .h(theme::h_ctl_md())
+        .pl(theme::s_8())
         .flex()
         .items_center()
-        .px(crate::theme::scaled_px(3.))
-        .rounded(theme::R_FULL)
+        .gap(theme::s_6())
+        .rounded(theme::r_8())
         .border_1()
-        .border_color(if on {
-            theme::clear()
-        } else {
-            theme::line_strong()
-        })
-        .bg(if on {
-            theme::signal()
-        } else {
-            theme::wash_strong()
-        })
-        .when(!usable, |d| d.opacity(0.4))
+        .border_color(edge(at))
+        .bg(if set { theme::signal_wash() } else { theme::wash() })
+        .text_size(theme::fs_12())
+        .text_color(theme::text())
+        .whitespace_nowrap()
         .child(
-            div()
-                .size(crate::theme::scaled_px(14.))
-                .rounded(theme::R_FULL)
-                .ml(px(if on { 18. } else { 0. }))
-                .bg(if on {
-                    theme::on_signal()
-                } else {
-                    theme::text_muted()
-                }),
+            svg()
+                .path(icon.path())
+                .flex_none()
+                .size(theme::scaled_px(14.))
+                .text_color(if set { theme::signal() } else { theme::text_muted() }),
         )
 }
 

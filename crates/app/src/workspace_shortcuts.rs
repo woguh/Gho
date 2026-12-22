@@ -150,11 +150,9 @@ fn button(
         .flex_none()
         .items_center()
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::line_strong())
         .cursor_pointer()
         .text_size(theme::fs_12())
-        .hover(|s| s.bg(theme::wash()))
+        .map(theme::soft_button)
         .child(label)
         .on_click(on_click)
 }
@@ -165,7 +163,7 @@ pub(super) fn section(
     page: &Page,
     window: &Window,
     cx: &mut Context<Workspace>,
-) -> Vec<AnyElement> {
+) -> Vec<super::settings_panel::Section> {
     let query = page.search.read(cx).committed_text();
     let shown: Vec<(usize, &'static Command)> = {
         let all: Vec<(usize, &'static Command)> = COMMANDS.iter().enumerate().collect();
@@ -196,7 +194,7 @@ pub(super) fn section(
             d.bg(theme::surface()).border_color(theme::signal_line())
         })
         .when(!focused, |d| {
-            d.bg(theme::wash()).border_color(theme::line())
+            d.bg(theme::wash()).border_color(theme::clear())
         })
         .child(page.search.clone());
     let reset_all = (!overrides.is_empty()).then(|| {
@@ -223,16 +221,13 @@ pub(super) fn section(
     let recording = page.recording.as_ref();
     let rows: Vec<AnyElement> = shown
         .iter()
-        .enumerate()
-        .map(|(row, (ix, command))| command_row(row, *ix, command, overrides, recording, cx))
+        .map(|(ix, command)| command_row(*ix, command, overrides, recording, cx))
         .collect();
     let list = div()
         .flex()
         .flex_col()
-        .rounded(theme::r_8())
+        .rounded(theme::r_12())
         .bg(theme::card())
-        .border_1()
-        .border_color(theme::line())
         .overflow_hidden()
         .when(rows.is_empty(), |d| {
             d.child(
@@ -247,7 +242,17 @@ pub(super) fn section(
         })
         .children(rows.into_iter().map(super::settings_panel::VisibleSetting))
         .into_any_element();
-    vec![bar, list]
+    // One thing: the box searches the list right under it.
+    vec![
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_8())
+            .child(bar)
+            .child(list)
+            .into_any_element()
+            .into(),
+    ]
 }
 
 #[allow(
@@ -255,7 +260,6 @@ pub(super) fn section(
     reason = "one settings row: name, note, key, and the buttons that go with it"
 )]
 fn command_row(
-    row: usize,
     ix: usize,
     command: &'static Command,
     overrides: &Overrides,
@@ -283,8 +287,7 @@ fn command_row(
         div()
             .px(theme::s_6())
             .rounded(theme::r_4())
-            .border_1()
-            .border_color(theme::line_strong())
+            .bg(theme::wash_strong())
             .text_size(theme::fs_12())
             .child(text)
     };
@@ -307,7 +310,7 @@ fn command_row(
                 .bg(theme::signal_wash())
         })
         .when(mine.is_none(), |d| {
-            d.border_color(theme::line()).hover(|s| s.bg(theme::wash()))
+            d.border_color(theme::clear()).hover(|s| s.bg(theme::wash()))
         })
         .when(mine.is_some(), |d| {
             d.child(t!("shortcuts.press").to_string())
@@ -379,7 +382,6 @@ fn command_row(
         .flex()
         .items_center()
         .gap(theme::s_12())
-        .when(row > 0, |d| d.border_t_1().border_color(theme::line()))
         .child(
             div()
                 .flex_1()

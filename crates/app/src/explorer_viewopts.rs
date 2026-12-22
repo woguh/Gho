@@ -86,6 +86,8 @@ impl Explorer {
             .justify_center()
             .gap(theme::s_2())
             .cursor_pointer()
+            .when(open, |d| d.bg(theme::wash_strong()))
+            .when(!open, |d| crate::liquid_glass::hover(d, if in_switcher { theme::r_4() } else { theme::r_8() }))
             .when(in_switcher, |d| {
                 d.w(theme::s_20()).h(segment_h()).rounded(theme::r_4())
             })
@@ -97,8 +99,6 @@ impl Explorer {
                         d, view_icon(self.view_mode), theme::icon(), theme::text_subtle(), None,
                     ))
             })
-            .when(open, |d| d.bg(theme::wash_strong()))
-            .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
             .child(chevron)
             // Opens on press, like a menu; the scrim closes it again.
             .on_mouse_down(
@@ -176,7 +176,20 @@ impl Explorer {
             .gap(theme::s_2())
             .p(theme::s_2())
             .rounded(theme::r_8())
+            .relative()
             .bg(theme::segment_track())
+            .child(crate::motion::segment_pill(
+                "vo-layout-pill",
+                match mode {
+                    ViewMode::Details => 0,
+                    ViewMode::Icons => 1,
+                    ViewMode::Columns => 2,
+                },
+                3,
+                theme::s_2(),
+                theme::s_2(),
+                theme::r_4(),
+            ))
             .child(layout_tile(
                 "vo-details",
                 ViewMode::Details,
@@ -376,9 +389,7 @@ fn layout_tile(
         .cursor_pointer()
         .text_size(theme::fs_12())
         .when(active, |d| {
-            d.bg(theme::segment_thumb())
-                .shadow(theme::elev_thumb())
-                .text_color(theme::text())
+            d.text_color(theme::text())
         })
         .when(!active, |d| {
             d.text_color(theme::text_muted())
@@ -410,9 +421,7 @@ fn density_block(density: Density) -> AnyElement {
             .cursor_pointer()
             .text_size(theme::fs_12())
             .when(active, |d| {
-                d.bg(theme::segment_thumb())
-                    .shadow(theme::elev_thumb())
-                    .text_color(theme::text())
+                d.text_color(theme::text())
             })
             .when(!active, |d| {
                 d.text_color(theme::text_muted())
@@ -438,7 +447,20 @@ fn density_block(density: Density) -> AnyElement {
                 .gap(theme::s_2())
                 .p(theme::s_2())
                 .rounded(theme::r_8())
+                .relative()
                 .bg(theme::segment_track())
+                .child(crate::motion::segment_pill(
+                    "vo-density-pill",
+                    match density {
+                        Density::Compact => 0,
+                        Density::Standard => 1,
+                        Density::Comfortable => 2,
+                    },
+                    3,
+                    theme::s_2(),
+                    theme::s_2(),
+                    theme::r_4(),
+                ))
                 .child(option(Density::Compact, t!("density.compact")))
                 .child(option(Density::Standard, t!("density.standard")))
                 .child(option(Density::Comfortable, t!("density.comfortable"))),

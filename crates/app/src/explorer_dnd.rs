@@ -1,7 +1,6 @@
 //! File drag and drop.
 //!
 //! Drag sources are list rows and grid cells; dragging an unselected item drags only that item.
-//! Shelf items drag out too: they copy unless Shift is held, since the shelf only holds them.
 //! Drop targets are folders, the other pane's list, breadcrumb segments, and sidebar entries.
 //! Files dragged in from Explorer or the desktop arrive as `ExternalPaths`.
 //!
@@ -39,7 +38,8 @@ mod hold;
 use crate::media::MediaKey;
 use crate::shell::{DragImage, DragImageRequest};
 use crate::theme::{self, UiFont as _};
-pub(crate) use hold::{hold_temp_drop, new_drop_folder};
+use hold::hold_temp_drop;
+pub(crate) use hold::new_drop_folder;
 
 /// Longest edge when decoding the drag image ourselves.
 const DRAG_THUMBNAIL: u32 = 96;
@@ -51,33 +51,16 @@ pub(crate) struct DraggedFiles {
     pub(crate) source: WeakEntity<Explorer>,
     /// Index of the item the drag started on.
     pub(crate) ix: usize,
-    /// Dragged from the shelf: these paths, with `source` (the active tab) running the drop.
-    pub(crate) shelf: Option<ShelfDrag>,
-}
-
-/// Shelf items being dragged.
-#[derive(Clone)]
-pub(crate) struct ShelfDrag {
-    pub(crate) paths: Arc<Vec<PathBuf>>,
-    /// Icon for the drag card
-    pub(crate) kind: FileKind,
 }
 
 impl DraggedFiles {
     /// A drag from the list of `source`, starting on item `ix`.
     pub(crate) const fn from_list(source: WeakEntity<Explorer>, ix: usize) -> Self {
-        Self {
-            source,
-            ix,
-            shelf: None,
-        }
+        Self { source, ix }
     }
 
     /// The dragged paths.
     pub(crate) fn paths(&self, cx: &App) -> Vec<PathBuf> {
-        if let Some(shelf) = &self.shelf {
-            return shelf.paths.as_ref().clone();
-        }
         self.source
             .upgrade()
             .map_or_default(|e| e.read(cx).drag_paths(self.ix))
@@ -85,19 +68,7 @@ impl DraggedFiles {
 
     /// The dragged paths if they are all folders (they can go on the sidebar), else `None`.
     pub(crate) fn folders(&self, cx: &App) -> Option<Vec<PathBuf>> {
-        if self.shelf.is_some() {
-            return None;
-        }
         self.source.upgrade()?.read(cx).drag_folders(self.ix)
-    }
-
-    /// Whether a drop moves: shelf items copy unless Shift is held; list items follow
-    /// Explorer's rules ([`drop_is_move`]).
-    pub(crate) fn moves(&self, modifiers: Modifiers, paths: &[PathBuf], dest: &Path) -> bool {
-        if self.shelf.is_some() {
-            return modifiers.shift && !modifiers.control;
-        }
-        drop_is_move(modifiers, paths, dest)
     }
 }
 
@@ -168,8 +139,6 @@ pub(crate) struct DragPreview {
     /// Dragged paths, used to tell whether a target is the same folder or volume.
     paths: Vec<PathBuf>,
     kind: FileKind,
-    /// Dragged from the shelf (copies unless Shift is held).
-    shelf: bool,
     /// Offset of the press from the row's top-left. GPUI draws the drag view at cursor minus this
     /// offset, so without compensating, grabbing a wide row in the middle puts the card far away.
     grab: gpui::Point<gpui::Pixels>,
@@ -189,7 +158,6 @@ impl DragPreview {
         let paths = dragged.paths(cx);
         let id = DRAG_ID.fetch_add(1, Ordering::Relaxed) + 1;
         let count = paths.len();
-        let first = paths.first().cloned();
         if paths.iter().any(|p| arke_core::remote::is_remote(p)) {
             if let Some(source) = dragged.source.upgrade() {
                 Self::stage_remote(paths, id, &source.read(cx).services.clone(), cx);
@@ -201,14 +169,7 @@ impl DragPreview {
                 id,
             });
         }
-        if dragged.shelf.is_some() {
-            // Shelf items: Windows' own icon for the first one, nothing read from disk here.
-            if let (Some(path), Some(source)) = (first, dragged.source.upgrade()) {
-                let is_dir = preview.kind == FileKind::Folder;
-                let job = shelf_image_job(path, is_dir, count);
-                Self::prepare_image(job, id, &source.read(cx).services.clone(), cx);
-            }
-        } else if let Some(source) = dragged.source.upgrade() {
+        if let Some(source) = dragged.source.upgrade() {
             let job = source.update(cx, |e, cx| e.drag_image_job(dragged.ix, count, cx));
             if let Some(job) = job {
                 Self::prepare_image(job, id, &source.read(cx).services.clone(), cx);
@@ -278,16 +239,13 @@ impl DragPreview {
     }
 
     pub(crate) fn new(dragged: &DraggedFiles, cx: &App) -> Self {
-        let (paths, kind) = match &dragged.shelf {
-            Some(shelf) => (shelf.paths.as_ref().clone(), shelf.kind),
-            None => dragged.source.upgrade().map_or_else(
-                || (Vec::new(), FileKind::Other),
-                |e| {
-                    let e = e.read(cx);
-                    (e.drag_paths(dragged.ix), e.drag_kind(dragged.ix))
-                },
-            ),
-        };
+        let (paths, kind) = dragged.source.upgrade().map_or_else(
+            || (Vec::new(), FileKind::Other),
+            |e| {
+                let e = e.read(cx);
+                (e.drag_paths(dragged.ix), e.drag_kind(dragged.ix))
+            },
+        );
         let label = match paths.as_slice() {
             [one] => one
                 .file_name()
@@ -298,26 +256,8 @@ impl DragPreview {
             label: label.into(),
             paths,
             kind,
-            shelf: dragged.shelf.is_some(),
             grab: gpui::Point::default(),
         }
-    }
-}
-
-/// Drag image for shelf items: the shell's icon for the first one.
-fn shelf_image_job(path: PathBuf, is_dir: bool, count: usize) -> DragImageJob {
-    let signal = theme::signal();
-    let channel = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-    DragImageJob {
-        request: DragImageRequest {
-            path,
-            is_dir,
-            own_icon: false,
-            count,
-            badge: [channel(signal.r), channel(signal.g), channel(signal.b)],
-        },
-        ready: None,
-        decode: false,
     }
 }
 
@@ -354,12 +294,7 @@ impl DragPreview {
                     || dest.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                let moves = if self.shelf {
-                    modifiers.shift && !modifiers.control
-                } else {
-                    drop_is_move(modifiers, &self.paths, &dest)
-                };
-                if moves {
+                if drop_is_move(modifiers, &self.paths, &dest) {
                     (
                         Icon::Cut,
                         t!("dnd.menu_move", dest = name).into_owned(),
@@ -552,10 +487,7 @@ pub(crate) fn drop_into(dragged: &DraggedFiles, dest: PathBuf, window: &mut Wind
         source.update(cx, |e, cx| e.open_drop_menu(paths, dest, at, window, cx));
         return;
     }
-    let is_move = dragged.moves(window.modifiers(), &paths, &dest);
-    if is_move && dragged.shelf.is_some() && useful_drop(&paths, &dest) {
-        crate::shelf::ShelfStore::global(cx).update(cx, |s, _| s.note_moving(&paths));
-    }
+    let is_move = drop_is_move(window.modifiers(), &paths, &dest);
     source.update(cx, |e, cx| e.transfer_paths(paths, dest, is_move, cx));
 }
 

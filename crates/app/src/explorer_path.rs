@@ -47,6 +47,14 @@ const MAX_SUGGESTIONS: usize = 8;
 fn popup_w() -> gpui::Pixels {
     crate::theme::scaled_px(260.)
 }
+/// Room for the icon in front of the path.
+fn lead_w() -> gpui::Pixels {
+    theme::icon() + theme::s_12()
+}
+/// Autocomplete never gets wider than this, however wide the bar is.
+fn suggest_w() -> gpui::Pixels {
+    crate::theme::scaled_px(460.)
+}
 fn popup_max_h() -> gpui::Pixels {
     crate::theme::scaled_px(360.)
 }
@@ -103,6 +111,8 @@ pub(crate) struct Dismissed {
 pub(crate) struct Suggest {
     items: Vec<(String, PathBuf)>,
     highlighted: Option<usize>,
+    /// The part of a name typed so far, lit in the names below.
+    prefix: String,
     /// Last listed folder, so typing doesn't reread on every keystroke. Whole entries are kept
     /// (not just names) so the hidden rules are applied at match time and a "Show hidden items"
     /// toggle while typing takes effect without relisting.
@@ -365,6 +375,7 @@ impl Explorer {
                     })
                     .collect();
                 self.suggest.highlighted = None;
+                self.suggest.prefix = prefix;
             }
             _ => {
                 self.suggest.items.clear();
@@ -547,12 +558,12 @@ impl Explorer {
         if compact && crumbs.len() > 1 {
             return Some(0..crumbs.len() - 1);
         }
-        // The bar's padding, the trailing › and the blank area for clicking to edit.
-        let avail = slot - theme::s_4() * 2. - theme::s_20() - path_blank_min();
+        // The bar's padding, the icon in front, the trailing › and the blank area for clicking to edit.
+        let avail = slot - theme::s_4() * 2. - lead_w() - theme::s_20() - path_blank_min();
         let text_w = |text: &str, size: Pixels, weight: gpui::FontWeight| {
             super::top_bar::text_width(text, size, weight, window)
         };
-        let pad = theme::s_8() * 2.;
+        let pad = theme::s_6() * 2.;
         let last = crumbs.len().saturating_sub(1);
         let widths: Vec<Pixels> = crumbs
             .iter()
@@ -639,10 +650,11 @@ impl Explorer {
             .items_center()
             .px(theme::s_4())
             .rounded(theme::r_8())
-            .bg(theme::paper())
+            .bg(theme::wash())
             .border_1()
-            .border_color(theme::line())
-            .child(capture);
+            .border_color(theme::clear())
+            .child(capture)
+            .when(!compact || self.editing_path, |d| d.child(self.path_lead()));
         if self.editing_path {
             return bar
                 .bg(theme::surface())
@@ -659,8 +671,6 @@ impl Explorer {
                         this.stop_edit_path(window, cx);
                     }
                 }))
-                .px(theme::s_8())
-                .border_color(theme::signal_line())
                 .child(div().flex_1().min_w_0().child(self.path_input.clone()))
                 .into_any_element();
         }
@@ -687,7 +697,7 @@ impl Explorer {
             ))
         });
         bar.cursor_text()
-            .hover(|s| s.border_color(theme::line_strong()))
+            .hover(|s| s.border_color(theme::line()))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.start_edit_path(window, cx);
             }))
@@ -696,7 +706,7 @@ impl Explorer {
                 gpui::MouseButton::Right,
                 cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_path_menu(e.position, window, cx);
+                    this.open_path_menu(None, e.position, window, cx);
                 }),
             )
             .child(div().flex().items_center().min_w_0().children(crumbs))
@@ -717,6 +727,30 @@ impl Explorer {
                     }),
             )
             .into_any_element()
+    }
+
+    /// The icon in front of the path, the same while it is typed so nothing jumps: a drive at its
+    /// top level, a folder inside it.
+    fn path_lead(&self) -> gpui::Div {
+        let root = self.display_path().filter(|p| p.parent().is_none());
+        let icon = match root {
+            Some(root) => svg()
+                .path(if root.to_string_lossy().starts_with(r"\\") {
+                    Icon::NetDrive.path()
+                } else {
+                    Icon::Drive.path()
+                })
+                .size(theme::icon())
+                .text_color(theme::text_muted())
+                .into_any_element(),
+            None => kind_icon(FileKind::Folder, theme::icon()).into_any_element(),
+        };
+        div()
+            .flex_none()
+            .w(lead_w())
+            .flex()
+            .justify_center()
+            .child(icon)
     }
 
     /// Path segments, each preceded by ›.
@@ -873,6 +907,7 @@ impl Explorer {
                             name.clone(),
                             popup.keyboard && popup.highlighted == Some(ix),
                             current,
+                            "",
                         )
                         .on_click(crate::popup::listener_in(
                             owner,
@@ -891,7 +926,10 @@ impl Explorer {
             }
         };
         Some(crate::motion::appear(
-            menu_panel("path-popup").w(popup_w()).child(body),
+            menu_panel("path-popup")
+                .relative()
+                .child(crate::liquid_glass::popup_pane(theme::r_12()))
+                .w(popup_w()).child(body),
             "path-popup-appear",
             0.,
             -crate::motion::NUDGE,
@@ -912,6 +950,7 @@ impl Explorer {
                     name.clone(),
                     self.suggest.highlighted == Some(ix),
                     false,
+                    &self.suggest.prefix,
                 )
                 // Navigate on mouse down; on click the input has already lost focus and the list is
                 // gone.
@@ -928,12 +967,32 @@ impl Explorer {
             anchored()
                 .position(point(bar.left(), bar.bottom() + theme::s_4()))
                 .snap_to_window_with_margin(theme::s_8())
-                .child(
+                .child(crate::motion::appear(
                     menu_panel("path-suggest-panel")
-                        .w(bar.size.width.max(popup_w()))
+                        .bg(theme::overlay())
+                        .w(bar.size.width.min(suggest_w()).max(popup_w()))
                         .children(rows)
-                        .child(note(t!("path.suggest_hint").into_owned())),
-                ),
+                        .child(
+                            div()
+                                .mt(theme::s_4())
+                                .mx(theme::s_12())
+                                .pt(theme::s_6())
+                                .pb(theme::s_4())
+                                .border_t_1()
+                                .border_color(theme::line())
+                                .flex()
+                                .items_center()
+                                .gap(theme::s_12())
+                                .text_size(theme::fs_12())
+                                .text_color(theme::text_subtle())
+                                .child(key_hint("↑↓", t!("path.hint_choose")))
+                                .child(key_hint("Tab", t!("path.hint_complete")))
+                                .child(key_hint("Enter", t!("path.hint_go"))),
+                        ),
+                    "path-suggest-appear",
+                    0.,
+                    -crate::motion::NUDGE,
+                )),
         )
         .with_priority(1)
         .into_any_element()
@@ -946,12 +1005,12 @@ fn more_piece(i: usize, hidden: Vec<(String, PathBuf)>, cx: &mut Context<Explore
         .id(("crumb-more", i))
         .a11y_button(t!("a11y.more_folders"))
         .flex_none()
-        .px(theme::s_8())
+        .px(theme::s_6())
         .py(theme::s_2())
         .rounded(theme::r_8())
         .cursor_pointer()
         .text_color(theme::text_subtle())
-        .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+        .map(|d| crate::liquid_glass::hover_with(d, theme::r_8(), |s| s.text_color(theme::text())))
         .child("…")
         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -986,7 +1045,7 @@ fn crumb_piece(
         .id(("crumb", i))
         .a11y_lazy(gpui::Role::Link, || label.clone())
         .relative()
-        .px(theme::s_8())
+        .px(theme::s_6())
         .py(theme::s_2())
         .rounded(theme::r_8())
         .cursor_pointer()
@@ -995,12 +1054,10 @@ fn crumb_piece(
         .min_w_0()
         .truncate()
         .when(is_last, |d| {
-            d.font_weight(theme::FW_STRONG)
-                .bg(theme::wash())
-                .text_color(theme::text())
+            d.font_weight(theme::FW_STRONG).text_color(theme::text())
         })
         .when(!is_last, |d| d.text_color(theme::text_muted()))
-        .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+        .map(|d| crate::liquid_glass::hover_with(d, theme::r_8(), |s| s.text_color(theme::text())))
         .active(|s| s.bg(theme::signal_wash()))
         .can_drop({
             let check = target.clone();
@@ -1032,6 +1089,24 @@ fn crumb_piece(
         })
         .child(label)
         .children(spring_bar)
+        // Middle click opens it in a tab behind this one, right click offers more for it.
+        .on_mouse_down(gpui::MouseButton::Middle, {
+            let path = target.clone();
+            cx.listener(move |_, _: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(super::ExplorerEvent::OpenInNewTab {
+                    path: path.clone(),
+                    activate: false,
+                });
+            })
+        })
+        .on_mouse_down(gpui::MouseButton::Right, {
+            let path = target.clone();
+            cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.open_path_menu(Some(path.clone()), e.position, window, cx);
+            })
+        })
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             this.navigate(target.clone(), NavKind::New, cx);
@@ -1053,7 +1128,7 @@ fn chevron_button(id: impl Into<gpui::ElementId>, open: bool) -> gpui::Stateful<
         .rounded(theme::r_4())
         .cursor_pointer()
         .when(open, |d| d.bg(theme::signal_wash()))
-        .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
+        .when(!open, |d| crate::liquid_glass::hover(d, theme::r_4()))
         .active(|s| s.bg(theme::wash_strong()))
         .child(
             svg()
@@ -1081,7 +1156,6 @@ fn menu_panel(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .flex_col()
         .py(theme::s_4())
         .rounded(theme::r_12())
-        .bg(theme::overlay())
         .shadow(theme::elev_float())
         .ui_font()
         .text_size(theme::fs_14())
@@ -1093,7 +1167,15 @@ fn folder_row(
     name: String,
     highlighted: bool,
     current: bool,
+    typed: &str,
 ) -> gpui::Stateful<gpui::Div> {
+    let lit = typed_part(&name, typed).map(|range| {
+        let style = gpui::HighlightStyle {
+            color: Some(theme::signal().into()),
+            ..gpui::HighlightStyle::default()
+        };
+        (range, style)
+    });
     div()
         .id(id)
         .a11y_lazy(gpui::Role::MenuItem, || name.clone())
@@ -1119,8 +1201,30 @@ fn folder_row(
                 .min_w_0()
                 .truncate()
                 .when(current, |d| d.font_weight(theme::FW_STRONG))
-                .child(SharedString::from(name)),
+                .child(gpui::StyledText::new(name).with_highlights(lit)),
         )
+}
+
+/// Where `typed` is in `name`, ignoring case. None when lowercasing moves the letters around.
+fn typed_part(name: &str, typed: &str) -> Option<std::ops::Range<usize>> {
+    let lower = name.to_lowercase();
+    let typed = typed.to_lowercase();
+    if typed.is_empty() || lower.len() != name.len() {
+        return None;
+    }
+    let at = lower.find(&typed)?;
+    let range = at..at + typed.len();
+    name.get(range.clone()).map(|_| range)
+}
+
+/// A key and what it does, under the suggestions.
+fn key_hint(key: &'static str, does: std::borrow::Cow<'static, str>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(theme::s_4())
+        .child(super::view::kbd(key))
+        .child(SharedString::from(does))
 }
 
 fn note(text: String) -> AnyElement {
@@ -1172,6 +1276,15 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_typed_part_of_a_name_is_found_whatever_its_case() {
+        assert_eq!(super::typed_part("Program Files", "pro"), Some(0..3));
+        assert_eq!(super::typed_part("My Files", "FILE"), Some(3..7));
+        assert_eq!(super::typed_part("Été", "é"), Some(0..2));
+        assert_eq!(super::typed_part("İx", "x"), None);
+        assert_eq!(super::typed_part("Games", ""), None);
+    }
 
     #[test]
     fn splits_typed_paths() {

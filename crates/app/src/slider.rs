@@ -40,9 +40,11 @@ pub(crate) fn slider_with_mark(
     } else {
         0.
     };
+    let area = crate::liquid_glass::Area::current();
     canvas(
         |bounds, _, _| bounds,
         move |_, bounds: Bounds<Pixels>, window, _| {
+            let _area = area.enter();
             let mid = bounds.origin.y + bounds.size.height / 2.;
             let left = bounds.origin.x + px(KNOB / 2.);
             let width = (bounds.size.width - px(KNOB)).max(px(1.));

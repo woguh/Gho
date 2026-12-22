@@ -392,7 +392,7 @@ impl MediaStore {
             // Leave headroom for navigation and file transfers. Big decodes
             // still share the single memory gate in arke_core::thumbs.
             let workers = std::thread::available_parallelism()
-                .map_or(3, |n| (n.get() / 2).clamp(3, 8));
+                .map_or(3, |n| (n.get() * 3 / 4).clamp(3, 12));
             Loader::with_worker_state("thumbnail", workers, move |decoder: &ThumbnailDecoder, key: &MediaKey| {
                 #[cfg(test)]
                 THUMBNAIL_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

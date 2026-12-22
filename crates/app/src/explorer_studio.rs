@@ -1,6 +1,7 @@
 //! On-demand file tools. Nothing is polled while a dialog is closed.
 use super::Explorer;
 use crate::a11y::A11yExt as _;
+use crate::assets::Icon;
 use crate::{
     settings::SettingsStore,
     text_input::{InputEvent, TextInput},
@@ -27,6 +28,10 @@ pub(crate) struct Label {
 }
 const PALETTE: [u32; 8] = [
     0xf87171, 0xfb923c, 0x4ade80, 0x60a5fa, 0xb794f6, 0xfacc15, 0x2dd4bf, 0xf472b6,
+];
+/// What screen readers call the palette's colors.
+const COLOR_NAMES: [&str; 8] = [
+    "Red", "Orange", "Green", "Blue", "Purple", "Yellow", "Teal", "Pink",
 ];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -78,6 +83,13 @@ pub(crate) fn change_labels(cx: &mut App, f: impl FnOnce(&mut Labels)) {
     });
 }
 impl Labels {
+    /// The color a new tag starts with: the first one no tag has yet.
+    fn next_color(&self) -> u32 {
+        PALETTE
+            .into_iter()
+            .find(|c| self.list.iter().all(|l| l.color != *c))
+            .unwrap_or(PALETTE[self.list.len() % PALETTE.len()])
+    }
     fn remap(&mut self, old: &Path, new: &Path) {
         // BTreeMap groups paths by component. Visit only this subtree.
         let moved: Vec<_> = self
@@ -125,7 +137,9 @@ impl Labels {
         }
     }
 }
+/// Items were renamed or moved (`reverse`: put back): their tags and sidebar pins go with them.
 pub(super) fn follow_changes(items: &[crate::shell::PutBack], reverse: bool, cx: &mut App) {
+    follow_pins(items, reverse, cx);
     let Some(book) = labels(cx).filter(|b| !b.files.is_empty()) else {
         return;
     };
@@ -154,6 +168,47 @@ pub(super) fn follow_changes(items: &[crate::shell::PutBack], reverse: bool, cx:
             }
         });
     }
+}
+
+/// Folders in the sidebar's favorites keep working when they, or a folder they are in, are renamed
+/// or moved. Not into the Recycle Bin: put back from there, they are where the pin says.
+fn follow_pins(items: &[crate::shell::PutBack], reverse: bool, cx: &mut App) {
+    let Some(store) = SettingsStore::try_global(cx) else {
+        return;
+    };
+    let in_bin = |p: &Path| {
+        p.components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
+    };
+    let moves: Vec<(PathBuf, PathBuf)> = items
+        .iter()
+        .map(|i| (i.parent.join(&i.name), PathBuf::from(&i.now)))
+        .filter(|(_, now)| now.is_absolute() && !in_bin(now))
+        .map(|(was, now)| if reverse { (now, was) } else { (was, now) })
+        .collect();
+    let moved = |pin: &Path| {
+        moves.iter().find_map(|(old, new)| {
+            let rest = pin.strip_prefix(old).ok()?;
+            Some(if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) })
+        })
+    };
+    let settings = &store.read(cx).settings;
+    let pins = settings.pinned.iter().chain(settings.favorites.iter().flatten());
+    if !pins.clone().any(|pin| moved(pin).is_some()) {
+        return;
+    }
+    store.update(cx, |store, cx| {
+        store.update(
+            |st| {
+                for pin in st.pinned.iter_mut().chain(st.favorites.iter_mut().flatten()) {
+                    if let Some(now) = moved(pin) {
+                        *pin = now;
+                    }
+                }
+            },
+            cx,
+        );
+    });
 }
 
 pub(super) struct TagMarks {
@@ -398,7 +453,7 @@ pub(super) struct Panel {
 fn dot(color: u32) -> gpui::Div {
     div()
         .flex_none()
-        .size(theme::s_8())
+        .size(theme::scaled_px(10.))
         .rounded(theme::R_FULL)
         .bg(gpui::rgb(color))
 }
@@ -421,8 +476,8 @@ fn button(
         .cursor_pointer()
         .when_else(
             active,
-            |d| d.bg(theme::signal()).text_color(theme::on_signal()),
-            |d| d.bg(theme::wash()).hover(|s| s.bg(theme::wash_strong())),
+            |d| theme::solid_button(d, theme::signal()),
+            theme::soft_button,
         )
 }
 fn field(p: &Panel, i: usize) -> gpui::Div {
@@ -453,7 +508,7 @@ impl Explorer {
                     i
                 });
                 cx.subscribe_in(&input, w, |this, _, ev: &InputEvent, w, cx| match ev {
-                    InputEvent::Cancel => this.dismiss_panel(w, cx),
+                    InputEvent::Cancel => this.cancel_panel(w, cx),
                     InputEvent::Changed => this.update_plan(cx),
                     InputEvent::Confirm => this.submit_panel(w, cx),
                 })
@@ -480,17 +535,54 @@ impl Explorer {
         w.focus(&self.list_focus, cx);
         cx.notify();
     }
+    /// Escape: leaves the tag being changed first, then the dialog.
+    fn cancel_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Panel {
+            kind: Kind::Tags {
+                editing: Some(_), ..
+            },
+            ..
+        }) = self.studio.as_deref()
+        {
+            self.stop_tag_edit(cx);
+        } else {
+            self.dismiss_panel(w, cx);
+        }
+    }
+    /// Back to the empty "New tag" field.
+    fn stop_tag_edit(&mut self, cx: &mut Context<Self>) {
+        let next = labels(cx).map_or(PALETTE[0], |b| b.next_color());
+        if let Some(Panel {
+            kind:
+                Kind::Tags {
+                    editing,
+                    color,
+                    deleting,
+                    ..
+                },
+            fields,
+            ..
+        }) = self.studio.as_deref_mut()
+        {
+            *editing = None;
+            *color = next;
+            *deleting = false;
+            fields[0].update(cx, |f, cx| f.set_text("", cx));
+        }
+        cx.notify();
+    }
     pub(super) fn open_tags(
         &mut self,
         paths: Vec<PathBuf>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let color = labels(cx).map_or(PALETTE[0], |b| b.next_color());
         self.show_panel(
             Kind::Tags {
                 paths,
                 editing: None,
-                color: PALETTE[0],
+                color,
                 deleting: false,
             },
             &[("New tag", "")],
@@ -629,9 +721,14 @@ impl Explorer {
                 editing,
                 color,
                 paths,
-                deleting,
+                ..
             } => {
                 let name = p.fields[0].read(cx).text().trim().to_owned();
+                // Nothing being typed: Enter is done with the dialog.
+                if name.is_empty() && editing.is_none() {
+                    self.dismiss_panel(w, cx);
+                    return;
+                }
                 if !valid_label(&name, *editing, cx) {
                     return;
                 }
@@ -660,9 +757,7 @@ impl Explorer {
                         book.toggle(paths, id);
                     }
                 });
-                *editing = None;
-                *deleting = false;
-                p.fields[0].update(cx, |i, cx| i.set_text("", cx));
+                self.stop_tag_edit(cx);
                 self.refresh_tag_query(cx);
             }
         }
@@ -686,10 +781,23 @@ impl Explorer {
                 deleting,
             } => (
                 "Tags",
-                420.,
+                340.,
                 tags_view(p, paths, *editing, *color, *deleting, cx),
             ),
             Kind::Rename(r) => ("Smart rename", 640., rename_view(p, r, cx)),
+        };
+        // What the tags are for, under the title.
+        let subject = match &p.kind {
+            Kind::Tags { paths, .. } => Some(match &paths[..] {
+                [] => "Click a tag to show only its files".to_owned(),
+                [one] => one
+                    .file_name()
+                    .unwrap_or(one.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+                more => format!("{} items", more.len()),
+            }),
+            Kind::Rename(_) => None,
         };
         let fields = p.fields.clone();
         let dialog = div()
@@ -710,10 +818,21 @@ impl Explorer {
             .ui_font()
             .text_color(theme::text())
             .text_size(theme::fs_12())
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                // The tags card has one field: it stays ready for typing after any click.
+                if let Some(Panel {
+                    kind: Kind::Tags { .. },
+                    fields,
+                    ..
+                }) = this.studio.as_deref()
+                {
+                    w.focus(&fields[0].read(cx).focus_handle(cx), cx);
+                }
+            }))
             .on_key_down(cx.listener(move |this, e: &gpui::KeyDownEvent, w, cx| {
                 match e.keystroke.key.as_str() {
-                    "escape" => this.dismiss_panel(w, cx),
+                    "escape" => this.cancel_panel(w, cx),
                     "tab" if !fields.is_empty() => {
                         let at = fields
                             .iter()
@@ -738,20 +857,22 @@ impl Explorer {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(theme::fs_14())
-                            .font_weight(theme::FW_STRONG)
-                            .child(title),
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(theme::fs_14())
+                                    .font_weight(theme::FW_STRONG)
+                                    .child(title),
+                            )
+                            .children(subject.map(|s| caption(s).truncate())),
                     )
                     .child(
-                        button(
-                            "studio-close",
-                            if matches!(p.kind, Kind::Rename(_)) {
-                                "Cancel"
-                            } else {
-                                "Done"
-                            },
-                            false,
-                        )
+                        if matches!(p.kind, Kind::Rename(_)) {
+                            button("studio-close", "Cancel", false)
+                        } else {
+                            icon_button("studio-close", Icon::Close, "Close")
+                        }
                         .on_click(cx.listener(|this, _, w, cx| this.dismiss_panel(w, cx))),
                     ),
             )
@@ -892,6 +1013,143 @@ fn valid_label(name: &str, editing: Option<u32>, cx: &App) -> bool {
                 .any(|l| Some(l.id) != editing && l.name.eq_ignore_ascii_case(name))
         })
 }
+/// A small button showing only an icon.
+fn icon_button(
+    id: impl Into<gpui::ElementId>,
+    icon: Icon,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .a11y_button(label)
+        .flex_none()
+        .size(theme::s_24())
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::r_8())
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::wash_strong()))
+        .active(|s| s.opacity(0.8))
+        .child(glyph(icon, theme::text_muted()))
+}
+fn glyph(icon: Icon, color: gpui::Rgba) -> gpui::Svg {
+    gpui::svg()
+        .path(icon.path())
+        .flex_none()
+        .size(theme::icon_sm())
+        .text_color(color)
+}
+
+/// The tag being made or changed: its color, and what to do with it.
+fn tag_editor(
+    p: &Panel,
+    editing: Option<u32>,
+    color: u32,
+    deleting: bool,
+    cx: &mut Context<Explorer>,
+) -> gpui::Div {
+    let text = p.fields[0].read(cx).text().trim().to_owned();
+    let ok = valid_label(&text, editing, cx);
+    let taken = !ok
+        && labels(cx).is_some_and(|b| b.list.iter().any(|l| l.name.eq_ignore_ascii_case(&text)));
+    let swatches = PALETTE.iter().zip(COLOR_NAMES).enumerate().map(|(i, (&c, name))| {
+        div()
+            .id(("color", i))
+            .a11y_button(name)
+            .aria_selected(color == c)
+            .flex_none()
+            .size(theme::s_24())
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::R_FULL)
+            .border_2()
+            .border_color(if color == c { gpui::rgb(c) } else { theme::clear() })
+            .cursor_pointer()
+            .child(
+                div()
+                    .size(theme::s_16())
+                    .rounded(theme::R_FULL)
+                    .bg(gpui::rgb(c)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Panel {
+                    kind: Kind::Tags { color, .. },
+                    ..
+                }) = this.studio.as_deref_mut()
+                {
+                    *color = c;
+                    cx.notify();
+                }
+            }))
+    });
+    stack()
+        .p(theme::s_8())
+        .rounded(theme::r_8())
+        .bg(theme::wash())
+        .child(
+            row()
+                .h(theme::h_ctl_sm())
+                .px(theme::s_4())
+                .child(dot(color))
+                .child(div().flex_1().min_w_0().child(p.fields[0].clone())),
+        )
+        .child(row().justify_between().gap(theme::s_2()).children(swatches))
+        .when(!ok && !text.is_empty(), |d| {
+            d.child(caption(if taken {
+                "You already have a tag with this name."
+            } else {
+                "Use up to 40 characters, without quotes."
+            }))
+        })
+        .child(
+            row()
+                .when_some(editing, |d, id| {
+                    d.child(
+                        button(
+                            "remove-label",
+                            if deleting { "Delete for good?" } else { "Delete" },
+                            false,
+                        )
+                        .text_color(theme::danger())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Panel {
+                                kind: Kind::Tags { deleting, .. },
+                                ..
+                            }) = this.studio.as_deref_mut()
+                            {
+                                if !*deleting {
+                                    *deleting = true;
+                                    cx.notify();
+                                    return;
+                                }
+                                change_labels(cx, |b| b.remove(id));
+                                this.stop_tag_edit(cx);
+                                this.refresh_tag_query(cx);
+                            }
+                        })),
+                    )
+                })
+                .child(div().flex_1())
+                .child(
+                    button("cancel-label", "Cancel", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_tag_edit(cx))),
+                )
+                .child(
+                    button(
+                        "save-label",
+                        if editing.is_some() { "Save" } else { "Add tag" },
+                        ok,
+                    )
+                    .when(!ok, |d| d.opacity(0.5))
+                    .when(ok, |d| {
+                        d.on_click(cx.listener(|this, _, w, cx| this.submit_panel(w, cx)))
+                    }),
+                ),
+        )
+}
+
 fn tags_view(
     p: &Panel,
     paths: &[PathBuf],
@@ -903,56 +1161,54 @@ fn tags_view(
     let Some(book) = labels(cx).cloned() else {
         return div().into_any_element();
     };
-    let mut body = stack().child(caption(if paths.is_empty() {
-        "Click a tag to filter this folder.".into()
-    } else {
-        format!("Assign to {} selected · Search with tag:Work", paths.len())
-    }));
+    let mut list = div()
+        .id("tag-list")
+        .flex()
+        .flex_col()
+        .gap(theme::s_2())
+        .max_h(theme::scaled_px(320.))
+        .overflow_y_scroll();
     for l in &book.list {
         let id = l.id;
+        if editing == Some(id) {
+            list = list.child(tag_editor(p, editing, color, deleting, cx));
+            continue;
+        }
         let n = paths
             .iter()
             .filter(|p| book.files.get(*p).is_some_and(|v| v.contains(&id)))
             .count();
+        let all = n > 0 && n == paths.len();
         let name = l.name.clone();
         let hue = l.color;
         let title = name.clone();
-        body = body.child(
+        let group = SharedString::from(format!("tag-row-{id}"));
+        list = list.child(
             row()
+                .id(("label", id as usize))
+                .group(group.clone())
+                .a11y_button(name.clone())
+                .aria_selected(all)
+                .flex_none()
+                .rounded(theme::r_8())
+                .cursor_pointer()
+                .h(theme::s_32())
+                .pl(theme::s_12())
+                .pr(theme::s_4())
+                // On every selected item: the row takes the tag's color.
+                .when(all, |d| {
+                    d.bg(crate::liquid_glass::tint(gpui::rgb(hue), 0.16))
+                        .hover(move |s| s.bg(crate::liquid_glass::tint(gpui::rgb(hue), 0.24)))
+                })
+                .when(!all, |d| d.hover(|s| s.bg(theme::wash())))
+                .child(dot(hue))
+                .child(div().truncate().flex_1().child(name.clone()))
                 .child(
-                    row()
-                        .id(("label", id as usize))
-                        .rounded(theme::r_8())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::wash()))
-                        .flex_1()
-                        .min_w_0()
-                        .h(theme::h_ctl_sm())
-                        .px(theme::s_6())
-                        .child(dot(hue))
-                        .child(div().truncate().flex_1().child(name.clone()))
-                        .when(n > 0, |d| {
-                            d.child(caption(if n == paths.len() { "✓" } else { "–" }))
-                        })
+                    icon_button(("edit", id as usize), Icon::Rename, format!("Edit {title}"))
+                        .invisible()
+                        .group_hover(group, |s| s.visible())
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            if let Some(Panel {
-                                kind: Kind::Tags { paths, .. },
-                                ..
-                            }) = this.studio.as_deref()
-                            {
-                                if paths.is_empty() {
-                                    this.dismiss_panel(w, cx);
-                                    this.filter_label(&name, cx);
-                                } else {
-                                    change_labels(cx, |b| b.toggle(paths, id));
-                                    this.refresh_tag_query(cx);
-                                }
-                            }
-                        })),
-                )
-                .child(
-                    button(("edit", id as usize), "Edit", editing == Some(id)).on_click(
-                        cx.listener(move |this, _, w, cx| {
+                            cx.stop_propagation();
                             if let Some(Panel {
                                 kind:
                                     Kind::Tags {
@@ -975,103 +1231,118 @@ fn tags_view(
                                 w.focus(&fields[0].read(cx).focus_handle(cx), cx);
                                 cx.notify();
                             }
-                        }),
-                    ),
-                ),
-        );
-    }
-    let text = p.fields[0].read(cx).text().trim();
-    let ok = valid_label(text, editing, cx);
-    body = body.child(
-        row()
-            .child(field(p, 0))
-            .child(
-                button(
-                    "save-label",
-                    if editing.is_some() { "Save" } else { "Add" },
-                    ok,
+                        })),
                 )
-                .when(ok, |d| {
-                    d.on_click(cx.listener(|this, _, w, cx| this.submit_panel(w, cx)))
-                }),
-            )
-            .when_some(editing, |d, id| {
-                d.child(
-                    button(
-                        "remove-label",
-                        if deleting {
-                            "Confirm removal"
+                // A fixed place for the mark, so the names and pencils line up.
+                .child(
+                    div()
+                        .flex_none()
+                        .size(theme::s_24())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(all, |d| d.child(glyph(Icon::Check, theme::text())))
+                        // Only on some of the selected items.
+                        .when(n > 0 && !all, |d| d.child(caption("–"))),
+                )
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if let Some(Panel {
+                        kind: Kind::Tags { paths, .. },
+                        ..
+                    }) = this.studio.as_deref()
+                    {
+                        if paths.is_empty() {
+                            this.dismiss_panel(w, cx);
+                            this.filter_label(&name, cx);
                         } else {
-                            "Delete"
-                        },
-                        false,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(Panel {
-                            kind:
-                                Kind::Tags {
-                                    editing, deleting, ..
-                                },
-                            fields,
-                            ..
-                        }) = this.studio.as_deref_mut()
-                        {
-                            if !*deleting {
-                                *deleting = true;
-                                cx.notify();
-                                return;
-                            }
-                            change_labels(cx, |b| b.remove(id));
-                            *editing = None;
-                            *deleting = false;
-                            fields[0].update(cx, |f, cx| f.set_text("", cx));
+                            change_labels(cx, |b| b.toggle(paths, id));
                             this.refresh_tag_query(cx);
                         }
-                    })),
-                )
-            }),
-    );
-    body.when(!text.is_empty() && !ok, |d| {
-        d.child(caption(
-            "Choose a unique name up to 40 characters without quotes.",
-        ))
-    })
-    .child(row().children(PALETTE.iter().enumerate().map(|(i, &c)| {
-        div()
-            .id(("color", i))
-            .size(theme::s_20())
-            .rounded(theme::R_FULL)
-            .bg(gpui::rgb(c))
-            .cursor_pointer()
-            .when(color == c, |d| d.border_2().border_color(theme::text()))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(Panel {
-                    kind: Kind::Tags { color, .. },
-                    ..
-                }) = this.studio.as_deref_mut()
-                {
-                    *color = c;
-                    cx.notify();
-                }
-            }))
-    })))
-    .child(
+                    }
+                })),
+        );
+    }
+    let typing = !p.fields[0].read(cx).text().is_empty();
+    let option = |title: &'static str, control: AnyElement| {
         row()
-            .child(
-                button("tag-sidebar", "Sidebar", book.sidebar).on_click(
-                    cx.listener(|_, _, _, cx| change_labels(cx, |b| b.sidebar = !b.sidebar)),
-                ),
+            .h(theme::h_ctl_sm())
+            .px(theme::s_4())
+            .child(caption(title).flex_1())
+            .child(control)
+    };
+    stack()
+        .child(list)
+        .when(editing.is_none() && typing, |d| {
+            d.child(tag_editor(p, None, color, false, cx))
+        })
+        .when(editing.is_none() && !typing, |d| {
+            d.child(
+                row()
+                    .h(theme::s_32())
+                    .px(theme::s_12())
+                    .rounded(theme::r_8())
+                    .bg(theme::wash())
+                    .child(glyph(Icon::Plus, theme::text_muted()))
+                    .child(div().flex_1().min_w_0().child(p.fields[0].clone())),
             )
-            .child(button("tag-dots", "Show dots", !book.hide_marks).on_click(
-                cx.listener(|_, _, _, cx| change_labels(cx, |b| b.hide_marks = !b.hide_marks)),
-            )),
-    )
-    .into_any_element()
+        })
+        .child(div().h(gpui::px(1.)).bg(theme::line()))
+        .child(option(
+            "Show colored dots on files",
+            crate::workspace::switch("tag-dots", !book.hide_marks, |st| {
+                let book = Arc::make_mut(&mut st.labels);
+                book.hide_marks = !book.hide_marks;
+            }),
+        ))
+        .child(option(
+            "Show tags in the sidebar",
+            crate::workspace::switch("tag-sidebar", book.sidebar, |st| {
+                let book = Arc::make_mut(&mut st.labels);
+                book.sidebar = !book.sidebar;
+            }),
+        ))
+        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    fn sidebar_pins_follow_renamed_folders(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::init(None, cx);
+            let set = |cx: &mut App, pin: &str| {
+                store.update(cx, |s, cx| s.update(|st| st.pinned = vec![pin.into()], cx));
+            };
+            let pins = |cx: &App| store.read(cx).settings.pinned.clone();
+            let moved = |now: &str| {
+                [crate::shell::PutBack {
+                    now: now.into(),
+                    parent: r"C:\w".into(),
+                    name: "old".into(),
+                }]
+            };
+            set(cx, r"C:\w\old\sub");
+            follow_changes(&moved(r"C:\w\new"), false, cx);
+            assert_eq!(pins(cx), [PathBuf::from(r"C:\w\new\sub")]);
+            follow_changes(&moved(r"C:\w\new"), true, cx);
+            assert_eq!(pins(cx), [PathBuf::from(r"C:\w\old\sub")]);
+            // Deleted: the pin stays for when it is put back.
+            follow_changes(&moved(r"C:\$Recycle.Bin\S-1\$RABC"), false, cx);
+            assert_eq!(pins(cx), [PathBuf::from(r"C:\w\old\sub")]);
+        });
+    }
+
+    #[test]
+    fn a_new_tag_starts_with_an_unused_color() {
+        let mut book = Labels::default();
+        assert_eq!(book.next_color(), PALETTE[6]);
+        book.remove(2);
+        assert_eq!(book.next_color(), PALETTE[2]);
+        book.list.clear();
+        assert_eq!(book.next_color(), PALETTE[0]);
+    }
+
     #[test]
     fn rename_keeps_extensions_and_rejects_conflicts() {
         let items: Vec<_> = ["a.jpg", "b.png", "taken.jpg"]

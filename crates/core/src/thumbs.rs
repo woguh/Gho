@@ -3,6 +3,7 @@
 //! Local disks only; the caller decides.
 
 use std::io::Cursor;
+use std::ops::Range;
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -204,6 +205,11 @@ fn decode(bytes: &[u8], max_side: u32, capture_info: bool) -> Result<Photo, Deco
         && (raw_width > max_side || raw_height > max_side))
         .then(|| jpeg_scaled(bytes, raw_width, raw_height, max_side))
         .flatten();
+    let scaled = scaled.or_else(|| {
+        (format == Some(ImageFormat::Png) && decoder.total_bytes() <= MAX_DECODE_ALLOC)
+            .then(|| png_scaled(bytes, max_side))
+            .flatten()
+    });
     let mut small = if let Some(image) = scaled {
         fit(image, max_side)
     } else {
@@ -241,9 +247,7 @@ fn fit(image: DynamicImage, max_side: u32) -> DynamicImage {
     // The common RGB(A) case can average contiguous rows directly. Leave
     // wide-gamut, grayscale and unusual dimensions on image's general path.
     if max_side > 0 && w.min(h) > 0 && w.max(h) <= 65_535 {
-        let scale = f64::from(max_side) / f64::from(w.max(h));
-        let scaled = |n: u32| (f64::from(n) * scale).round().max(1.) as u32;
-        let (tw, th) = (scaled(w), scaled(h));
+        let (tw, th) = fitted(w, h, max_side);
         let reduced = match &image {
             DynamicImage::ImageRgb8(src) => shrink::<3>(src, w, h, tw, th)
                 .and_then(|data| image::RgbImage::from_raw(tw, th, data))
@@ -260,41 +264,132 @@ fn fit(image: DynamicImage, max_side: u32) -> DynamicImage {
     image.thumbnail(max_side, max_side)
 }
 
-// Use the same cell boundaries and round-to-nearest rule as image::thumbnail.
-// Summing packed bytes avoids a pixel lookup and conversion for every sample.
-fn shrink<const C: usize>(src: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Option<Vec<u8>> {
-    let cells = |n: u32, out: u32| {
-        let step = n as f32 / out as f32;
-        (0..out).map(move |i| {
-            let start = i as f32 * step;
-            let end = (start + step).ceil().min(n as f32);
-            start.ceil() as usize..end as usize
-        })
-    };
-    let columns: Vec<_> = cells(w, tw).collect();
-    let pixels = src.as_chunks::<C>().0;
-    let mut output = Vec::with_capacity(tw as usize * th as usize * C);
-    let stride = w as usize;
-    for rows in cells(h, th) {
-        let block = &pixels[rows.start * stride..rows.end * stride];
-        for col in &columns {
-            let count = (rows.len() * col.len()) as u32;
-            // Allow for both the sum and the rounding bias, including thin panoramas.
-            if count == 0 || count > u32::MAX / 256 {
-                return None;
-            }
-            let mut sum = [count / 2; C];
-            for row in block.chunks_exact(stride) {
-                for pixel in &row[col.clone()] {
-                    for i in 0..C {
-                        sum[i] += u32::from(pixel[i]);
+/// `w` × `h` fitted in `max_side`, rounded like `image::thumbnail`.
+fn fitted(w: u32, h: u32, max_side: u32) -> (u32, u32) {
+    let scale = f64::from(max_side) / f64::from(w.max(h));
+    let scaled = |n: u32| (f64::from(n) * scale).round().max(1.) as u32;
+    (scaled(w), scaled(h))
+}
+
+/// Averages an image down to `tw` × `th` as its rows arrive, so the whole of it is never needed.
+/// Same cell boundaries and round-to-nearest rule as `image::thumbnail`; summing packed bytes
+/// avoids a pixel lookup and conversion for every sample.
+struct Shrink<const C: usize> {
+    columns: Vec<Range<usize>>,
+    rows: Vec<Range<usize>>,
+    /// The row expected next, and the first output row that still takes any.
+    row: usize,
+    open: usize,
+    /// Sums of the open output row and the next: rounding can let their cells share a source row.
+    sums: [Vec<[u32; C]>; 2],
+    output: Vec<u8>,
+}
+
+impl<const C: usize> Shrink<C> {
+    /// `None` for a shape whose sums could overflow or whose cells could be empty.
+    fn new(w: u32, h: u32, tw: u32, th: u32) -> Option<Self> {
+        let cells = |n: u32, out: u32| -> Vec<Range<usize>> {
+            let step = n as f32 / out as f32;
+            (0..out)
+                .map(|i| {
+                    let start = i as f32 * step;
+                    let end = (start + step).ceil().min(n as f32);
+                    start.ceil() as usize..end as usize
+                })
+                .collect()
+        };
+        let (columns, rows) = (cells(w, tw), cells(h, th));
+        let widest = |cells: &[Range<usize>]| cells.iter().map(ExactSizeIterator::len).max().unwrap_or(0);
+        let empty = columns.iter().chain(&rows).any(Range::is_empty);
+        // Allow for both the sum and the rounding bias, including thin panoramas.
+        if empty || (widest(&columns) * widest(&rows)) as u64 > u64::from(u32::MAX / 256) {
+            return None;
+        }
+        let sums = std::array::from_fn(|_| vec![[0; C]; columns.len()]);
+        let output = Vec::with_capacity(tw as usize * th as usize * C);
+        Some(Self { columns, rows, row: 0, open: 0, sums, output })
+    }
+
+    fn push(&mut self, pixels: &[[u8; C]]) {
+        for (at, rows) in self.rows.iter().enumerate().skip(self.open).take(2) {
+            if rows.contains(&self.row) {
+                for (sum, columns) in self.sums[at % 2].iter_mut().zip(&self.columns) {
+                    // Kept in registers while a cell is summed.
+                    let mut cell = *sum;
+                    for pixel in &pixels[columns.clone()] {
+                        for i in 0..C {
+                            cell[i] += u32::from(pixel[i]);
+                        }
                     }
+                    *sum = cell;
                 }
             }
-            output.extend_from_slice(&sum.map(|v| (v / count) as u8));
+        }
+        self.row += 1;
+        while let Some(rows) = self.rows.get(self.open).filter(|rows| rows.end <= self.row) {
+            let height = rows.len();
+            for (sum, columns) in self.sums[self.open % 2].iter_mut().zip(&self.columns) {
+                let count = (height * columns.len()) as u32;
+                self.output.extend_from_slice(&sum.map(|v| ((v + count / 2) / count) as u8));
+                *sum = [0; C];
+            }
+            self.open += 1;
         }
     }
-    Some(output)
+
+    /// The small image, once every row has come.
+    fn finish(self) -> Option<Vec<u8>> {
+        (self.open == self.rows.len()).then_some(self.output)
+    }
+}
+
+fn shrink<const C: usize>(src: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Option<Vec<u8>> {
+    let mut small = Shrink::<C>::new(w, h, tw, th)?;
+    for row in src.as_chunks::<C>().0.chunks_exact(w as usize) {
+        small.push(row);
+    }
+    small.finish()
+}
+
+/// A PNG shrunk while it is read, holding a few rows instead of the whole picture (33 MB for a 4K
+/// screenshot), so several can be read at once. `None` for what needs all of it (interlaced), other
+/// pixel types and broken files; the usual decoder takes those.
+fn png_scaled(bytes: &[u8], max_side: u32) -> Option<DynamicImage> {
+    let limits = png::Limits { bytes: MAX_DECODE_ALLOC as usize };
+    let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), limits);
+    // Text and color profiles are not used here.
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().ok()?;
+    let (w, h) = reader.info().size();
+    let longest = w.max(h);
+    if reader.info().interlaced || max_side == 0 || longest <= max_side || longest > 65_535 {
+        return None;
+    }
+    let (tw, th) = fitted(w, h, max_side);
+    match reader.output_color_type() {
+        (png::ColorType::Rgb, png::BitDepth::Eight) => {
+            let data = png_rows::<3>(&mut reader, w, h, tw, th)?;
+            image::RgbImage::from_raw(tw, th, data).map(DynamicImage::ImageRgb8)
+        }
+        (png::ColorType::Rgba, png::BitDepth::Eight) => {
+            let data = png_rows::<4>(&mut reader, w, h, tw, th)?;
+            image::RgbaImage::from_raw(tw, th, data).map(DynamicImage::ImageRgba8)
+        }
+        _ => None,
+    }
+}
+
+fn png_rows<const C: usize>(
+    reader: &mut png::Reader<Cursor<&[u8]>>, w: u32, h: u32, tw: u32, th: u32,
+) -> Option<Vec<u8>> {
+    let mut small = Shrink::<C>::new(w, h, tw, th)?;
+    for _ in 0..h {
+        let row = reader.next_row().ok()??;
+        small.push(row.data().as_chunks::<C>().0.get(..w as usize)?);
+    }
+    small.finish()
 }
 
 /// An orientation that swaps width and height.
@@ -631,11 +726,48 @@ mod tests {
         assert!(px[0] > 200 && px[2] < 60, "top-left is red: {px:?}");
     }
 
+    /// Shrinking a PNG while it is read gives the very pixels of decoding it whole first.
+    #[test]
+    fn streamed_png_matches_decoding_it_whole() {
+        let noise = |x: u32, y: u32| (x.wrapping_mul(31) ^ y.wrapping_mul(17)) as u8;
+        for (w, h, side) in [(800, 600, 192), (613, 977, 256), (1999, 37, 96), (193, 192, 192)] {
+            let rgba = RgbaImage::from_fn(w, h, |x, y| {
+                Rgba([noise(x, y), x as u8, y as u8, noise(y, x)])
+            });
+            let rgba = DynamicImage::ImageRgba8(rgba);
+            for whole in [DynamicImage::ImageRgb8(rgba.to_rgb8()), rgba] {
+                let mut bytes = Cursor::new(Vec::new());
+                whole.write_to(&mut bytes, ImageFormat::Png).unwrap();
+                let bytes = bytes.into_inner();
+                let streamed = png_scaled(&bytes, side).expect("a plain PNG is streamed");
+                assert_eq!(streamed, fit(whole, side), "{w}x{h} at {side}");
+                assert!(png_scaled(&bytes[..bytes.len() / 2], side).is_none(), "cut short");
+                assert!(decode_thumbnail(&bytes[..bytes.len() / 2], side).is_err());
+            }
+        }
+        assert!(png_scaled(&png_bytes(100, 80), 192).is_none(), "small enough already");
+    }
+
+    /// A 4K screenshot is never held whole, so several can be read side by side.
+    #[test]
+    fn a_large_png_takes_little_memory() {
+        let _turn = BIG.lock();
+        let bytes = png_bytes(3840, 2160);
+        let (thumb, peak) = crate::alloc_peak::during(|| decode_thumbnail(&bytes, 192).unwrap());
+        assert_eq!((thumb.width, thumb.height), (192, 108));
+        let whole = 3840 * 2160 * 4;
+        assert!(peak < whole / 4, "peak {} KB of {}", peak >> 10, whole >> 10);
+    }
+
     /// Big images that must be decoded at full size take turns instead of all being held at once.
     #[test]
     fn large_images_decode_one_at_a_time() {
         let _turn = BIG.lock();
-        let bytes = png_bytes(3000, 2500);
+        // 16-bit pixels are not shrunk while they are read.
+        let img = image::ImageBuffer::from_pixel(2000, 2000, Rgba([9u16, 90, 900, 9000]));
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba16(img).write_to(&mut bytes, ImageFormat::Png).unwrap();
+        let bytes = bytes.into_inner();
         let start = std::sync::Barrier::new(3);
         std::thread::scope(|scope| {
             for _ in 0..3 {

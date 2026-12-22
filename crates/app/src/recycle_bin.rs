@@ -145,6 +145,8 @@ pub(crate) struct RecycleBin {
     items: Vec<RecycledItem>,
     /// First load done (don't say "empty" before that)
     loaded: bool,
+    /// "Empty Recycle Bin" was picked before the items were read: ask as soon as they are.
+    empty_when_loaded: bool,
     error: Option<SharedString>,
     selected: BTreeSet<usize>,
     /// Last clicked row: anchor for Shift ranges and arrow keys
@@ -210,6 +212,7 @@ impl RecycleBin {
             owner: Explorer::owner_from(window),
             items: Vec::new(),
             loaded: false,
+            empty_when_loaded: false,
             error: None,
             selected: BTreeSet::new(),
             cursor: None,
@@ -269,6 +272,9 @@ impl RecycleBin {
                     Ok(items) => {
                         this.error = None;
                         this.replace_items(items);
+                        if std::mem::take(&mut this.empty_when_loaded) {
+                            this.ask_empty(cx);
+                        }
                     }
                     Err(why) => this.error = Some(why.into()),
                 }
@@ -347,6 +353,25 @@ impl RecycleBin {
             self.selected = BTreeSet::from([ix]);
             self.cursor = Some(ix);
         }
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Asks to empty the bin, once its items are read if the page only just opened.
+    pub(crate) fn ask_empty(&mut self, cx: &mut Context<Self>) {
+        self.empty_when_loaded = !self.loaded;
+        if self.loaded {
+            self.ask(Job::Purge, self.items.clone(), true, cx);
+        }
+    }
+
+    /// Right click beside the items: the menu for the whole bin.
+    fn open_blank_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if Self::busy(cx).is_some() || self.items.is_empty() {
+            return;
+        }
+        self.selected.clear();
+        self.menu = Some((position, crate::popup::Single::new()));
         self.notice = None;
         cx.notify();
     }
@@ -652,6 +677,12 @@ impl Render for RecycleBin {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.open_blank_menu(event.position, cx);
+                    }),
+                )
                 .child(self.wheel.attach(
                     list,
                     self.scroll.0.borrow().base_handle.clone(),
@@ -845,19 +876,7 @@ impl RecycleBin {
                     }))
                 }),
             )
-            .children([
-                (false, "recycle-details", Icon::ViewList, t!("settings.view_details")),
-                (true, "recycle-large-icons", Icon::ViewGrid, t!("settings.view_icons")),
-            ].map(|(large, id, icon, title)| {
-                let active = self.large_icons == large;
-                command(id, icon, title, true, false)
-                    .aria_selected(active)
-                    .when(active, |d| d.bg(theme::selection()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        window.focus(&this.focus, cx);
-                        this.set_large_icons(large, cx);
-                    }))
-            }))
+            .child(self.layout_switch(cx))
     }
 
     fn render_header(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -905,19 +924,14 @@ impl RecycleBin {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.sort.0 == column;
+        // Turns over when the order does.
         let arrow = active.then(|| {
-            svg()
-                .path(Icon::ChevronRight.path())
-                .size(theme::icon_sm())
-                .flex_none()
-                .text_color(theme::text_muted())
-                .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                    if self.sort.1 {
-                        -std::f32::consts::FRAC_PI_2
-                    } else {
-                        std::f32::consts::FRAC_PI_2
-                    },
-                )))
+            crate::motion::open_arrow(
+                "recycle-sort-arrow",
+                self.sort.1,
+                theme::icon_sm(),
+                theme::text_muted(),
+            )
         });
         let label: SharedString = label.to_string().into();
         let cell = div()
@@ -1097,6 +1111,7 @@ impl RecycleBin {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
                             this.open_menu(ix, event.position, cx);
                         }),
                     );
@@ -1162,7 +1177,14 @@ impl RecycleBin {
     /// The context menu's rows, drawn in its own window.
     fn menu_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let one = self.selected.len() == 1;
-        div()
+        let line = || {
+            div()
+                .h(px(1.))
+                .mx(theme::s_4())
+                .my(theme::s_2())
+                .bg(theme::line())
+        };
+        let panel = div()
             .id("recycle-menu")
             .role(gpui::Role::Menu)
             .occlude()
@@ -1171,10 +1193,45 @@ impl RecycleBin {
             .flex()
             .flex_col()
             .gap(theme::s_2())
-            .rounded(theme::r_8())
-            .bg(theme::overlay())
-            .shadow(theme::elev_float())
-            .child(
+            .rounded(theme::r_12())
+            .shadow(theme::elev_1())
+            .relative()
+            .child(crate::liquid_glass::popup_pane(theme::r_12()));
+        // Nothing selected: opened beside the items, for all of them.
+        let panel = if self.selected.is_empty() {
+            panel
+                .child(
+                    menu_row("recycle-menu-select-all", Icon::Check, t!("menu.select_all"), false)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.menu = None;
+                            this.select_all(cx);
+                        })),
+                )
+                .child(
+                    menu_row("recycle-menu-refresh", Icon::Refresh, t!("menu.refresh"), false)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.menu = None;
+                            this.reload(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(line())
+                .child(
+                    menu_row("recycle-menu-restore-all", Icon::Restore, t!("recycle.restore_all"), false)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.menu = None;
+                            this.ask(Job::Restore, this.items.clone(), true, cx);
+                        })),
+                )
+                .child(
+                    menu_row("recycle-menu-empty", Icon::Trash, t!("recycle.empty_bin"), true)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.menu = None;
+                            this.ask_empty(cx);
+                        })),
+                )
+        } else {
+            panel.child(
                 menu_row(
                     "recycle-menu-restore",
                     Icon::Restore,
@@ -1194,23 +1251,62 @@ impl RecycleBin {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_origin(cx))),
                 )
             })
-            .child(
-                div()
-                    .h(px(1.))
-                    .mx(theme::s_4())
-                    .my(theme::s_2())
-                    .bg(theme::line()),
-            )
+            .child(line())
             .child(
                 menu_row("recycle-menu-purge", Icon::Trash, t!("recycle.purge"), true)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask_purge_chosen(cx))),
             )
+        };
+        panel
             .with_animation(
                 "recycle-menu-appear",
                 crate::motion::menu_enter(),
                 crate::motion::fade_in,
             )
             .into_any_element()
+    }
+
+    /// Details or large icons, the same switch as over a folder's list.
+    fn layout_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let glass = crate::liquid_glass::enabled();
+        div()
+            // Stands apart from the Empty button beside it.
+            .ml(theme::s_8())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_2())
+            .p(theme::s_2())
+            .rounded(theme::r_8())
+            .bg(theme::segment_track())
+            .when(glass, |d| {
+                d.children(crate::liquid_glass::selection(
+                    usize::from(self.large_icons),
+                    theme::scaled_px(28.),
+                    theme::s_2(),
+                    theme::s_2(),
+                    theme::r_4(),
+                ))
+            })
+            .children(
+                [
+                    (false, "recycle-details", Icon::ViewList, t!("settings.view_details")),
+                    (true, "recycle-large-icons", Icon::ViewGrid, t!("settings.view_icons")),
+                ]
+                .map(|(large, id, icon, title)| {
+                    crate::explorer::segment(
+                        id,
+                        icon,
+                        self.large_icons == large,
+                        title,
+                        cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.set_large_icons(large, cx);
+                        }),
+                    )
+                }),
+            )
     }
 
     /// Confirmation dialog over the page: Enter confirms, Esc or clicking outside cancels.
@@ -1233,7 +1329,7 @@ impl RecycleBin {
                         this.ask = None;
                         cx.notify();
                     }))
-                    .child(
+                    .child(crate::motion::appear(
                         div()
                             .id("recycle-ask")
                             .a11y(gpui::Role::AlertDialog, title.clone())
@@ -1280,8 +1376,11 @@ impl RecycleBin {
                                             )),
                                     ),
                             ),
-                    )
-                    // The veil and the dialog fade in together.
+                        "recycle-ask-rise",
+                        0.,
+                        crate::motion::SLIDE,
+                    ))
+                    // The veil only fades in.
                     .with_animation("recycle-ask-appear", crate::motion::enter(), |el, t| {
                         crate::motion::slide_in(el, t, 0., 0.)
                     }),
@@ -1298,34 +1397,14 @@ fn item_a11y_label(item: &RecycledItem, deleted: &str, size: &str) -> String {
     crate::a11y::item_label(&item.name, &[from.as_str(), deleted, size])
 }
 
-/// Centered message (loading, empty, unreadable).
+/// Centered message (loading, empty, unreadable), the same as an empty folder's.
 fn message(icon: Icon, title: SharedString, hint: Option<SharedString>) -> AnyElement {
-    div()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(theme::s_8())
-        .child(
-            svg()
-                .path(icon.path())
-                .size(crate::theme::scaled_px(40.))
-                .text_color(theme::text_disabled()),
-        )
-        .child(
-            div()
-                .text_size(theme::fs_15())
-                .text_color(theme::text_muted())
-                .child(title),
-        )
-        .children(hint.map(|hint| {
-            div()
-                .text_size(theme::fs_12())
-                .text_color(theme::text_subtle())
-                .child(hint)
-        }))
-        .into_any_element()
+    let icon = svg()
+        .path(icon.path())
+        .size(theme::s_24())
+        .text_color(theme::text_muted())
+        .into_any_element();
+    Explorer::empty_state(icon, title.to_string(), hint.map(|h| h.to_string()))
 }
 
 /// Command bar button: icon plus label, dimmed when disabled.
@@ -1354,7 +1433,7 @@ fn command(
         .rounded(theme::r_8())
         .text_color(color)
         .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::wash_strong()))
+            crate::liquid_glass::hover(d.cursor_pointer(), theme::r_8())
         })
         .when_else(
             enabled && matches!(icon, Icon::Trash | Icon::ViewList | Icon::ViewGrid),
@@ -1388,10 +1467,10 @@ fn menu_row(
         .flex()
         .items_center()
         .gap(theme::s_8())
-        .rounded(theme::r_4())
+        .rounded(theme::r_8())
         .cursor_pointer()
         .text_color(color)
-        .hover(|s| s.bg(theme::wash_strong()))
+        .hover(|s| s.bg(theme::wash()))
         .child(
             svg()
                 .path(icon.path())
@@ -1421,15 +1500,13 @@ fn dialog_button(
         .rounded(theme::r_8())
         .cursor_pointer()
         .when(primary && danger, |d| {
-            d.bg(theme::danger()).text_color(theme::on_signal())
+            theme::solid_button(d, theme::danger())
         })
         .when(primary && !danger, |d| {
-            d.bg(theme::signal()).text_color(theme::on_signal())
+            theme::solid_button(d, theme::signal())
         })
         .when(!primary, |d| {
-            d.border_1()
-                .border_color(theme::line_strong())
-                .hover(|s| s.bg(theme::wash()))
+            theme::soft_button(d)
         })
         .child(label)
 }

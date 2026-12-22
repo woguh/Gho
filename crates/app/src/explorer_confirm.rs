@@ -335,7 +335,9 @@ impl Explorer {
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.confirm_cancel(&ConfirmCancel, window, cx);
                 }))
-                .child(
+                // The dialog rises a little as it opens, while the veil only fades.
+                .child(dialog_rise(
+                    !out,
                     div()
                         .id("confirm")
                         .a11y(gpui::Role::AlertDialog, confirm.title.clone())
@@ -412,7 +414,7 @@ impl Explorer {
                                     )),
                                 ),
                         ),
-                )
+                ))
                 .with_animation(
                     leaving.unwrap_or_else(|| gpui::ElementId::Name("confirm-appear".into())),
                     if out {
@@ -434,7 +436,15 @@ impl Explorer {
     }
 }
 
-/// Dialog button: primary uses the accent color (danger for delete), the other is outlined.
+fn dialog_rise(opening: bool, dialog: gpui::Stateful<gpui::Div>) -> gpui::AnyElement {
+    if opening {
+        crate::motion::appear(dialog, "confirm-rise", 0., crate::motion::SLIDE)
+    } else {
+        dialog.into_any_element()
+    }
+}
+
+/// Dialog button: primary uses the accent color (danger for delete), the other a soft fill.
 fn dialog_button(
     id: &'static str,
     label: SharedString,
@@ -451,15 +461,13 @@ fn dialog_button(
         .rounded(theme::r_8())
         .cursor_pointer()
         .when(primary && danger, |d| {
-            d.bg(theme::danger()).text_color(theme::on_signal())
+            theme::solid_button(d, theme::danger())
         })
         .when(primary && !danger, |d| {
-            d.bg(theme::signal()).text_color(theme::on_signal())
+            theme::solid_button(d, theme::signal())
         })
         .when(!primary, |d| {
-            d.border_1()
-                .border_color(theme::line_strong())
-                .hover(|s| s.bg(theme::wash()))
+            theme::soft_button(d)
         })
         .child(label)
 }

@@ -193,17 +193,20 @@ impl WhatsNewPage {
             .gap(theme::s_8())
             .cursor_pointer()
             .hover(|s| s.bg(theme::wash()))
-            .child(
-                svg()
-                    .path(Icon::ChevronRight.path())
-                    .size(theme::icon_sm())
-                    .text_color(theme::text_muted())
-                    .when(open, |s| {
-                        s.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                            std::f32::consts::FRAC_PI_2,
+            .child(crate::motion::eased(
+                ("whats-new-arrow", ix),
+                if open { 1. } else { 0. },
+                |t| {
+                    svg()
+                        .path(Icon::ChevronRight.path())
+                        .size(theme::icon_sm())
+                        .text_color(theme::text_muted())
+                        .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            std::f32::consts::FRAC_PI_2 * t,
                         )))
-                    }),
-            )
+                        .into_any_element()
+                },
+            ))
             .child(
                 div()
                     .font_weight(theme::FW_STRONG)
@@ -247,11 +250,13 @@ impl WhatsNewPage {
         });
         div()
             .rounded(theme::r_8())
-            .border_1()
-            .border_color(theme::line())
+            .bg(theme::tile())
             .overflow_hidden()
             .child(header)
-            .children(body)
+            .child(crate::motion::smooth_height(
+                ("whats-new-body", ix),
+                div().w_full().children(body),
+            ))
             .into_any_element()
     }
 }
@@ -542,25 +547,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(theme::s_2())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(theme::s_8())
-                    .px(theme::s_8())
-                    .child(
-                        svg()
-                            .path(Icon::Bolt.path())
-                            .size(theme::icon())
-                            .text_color(theme::text_muted()),
-                    )
-                    .child(
-                        div()
-                            .font_weight(theme::FW_STRONG)
-                            .child(t!("whats_new.title").into_owned()),
-                    ),
-            )
+            // The tab names the page, as in Settings.
             .child(self.render_tab_strip(window, cx))
             .child(crate::explorer::caption_buttons(window));
         Some(

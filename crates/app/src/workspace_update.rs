@@ -10,7 +10,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::Workspace;
-use super::settings_panel::{expander, set};
+use super::settings_panel::{card, row, segmented_with, set};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::build_info;
@@ -18,85 +18,30 @@ use crate::settings::{Settings, UpdateCheckSchedule};
 use crate::theme;
 use crate::update::{self, UpdateState};
 
-/// Summary text on the right side of the card: the update status. The version itself is shown
-/// once, in the About header.
-fn summary(state: &UpdateState) -> String {
-    match state {
-        UpdateState::Idle => t!("update.never_checked").into_owned(),
-        UpdateState::Checking => t!("update.checking").into_owned(),
-        UpdateState::UpToDate => t!("update.up_to_date").into_owned(),
-        UpdateState::Available(r) => t!("update.available", version = r.version).into_owned(),
-        UpdateState::Downloading(..) => t!("update.downloading_short").into_owned(),
-        UpdateState::Ready(..) => t!("update.ready_short").into_owned(),
-        UpdateState::Canceled(..) => t!("update.canceled_short").into_owned(),
-        UpdateState::Failed(_) => t!("update.failed_short").into_owned(),
-    }
-}
-
-pub(super) fn update_card(
-    s: &Settings,
-    open: bool,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let state = UpdateState::get(cx);
-    let summary = div()
-        .text_size(theme::fs_12())
-        .text_color(if UpdateState::has_news(cx) {
-            theme::signal()
-        } else {
-            theme::text_muted()
-        })
-        .child(summary(&state))
-        .into_any_element();
-    expander(
-        "update",
-        Icon::Update,
-        t!("update.title"),
-        t!("update.desc_short"),
-        summary,
-        open,
-        body(s, &state, cx.weak_entity()),
-        cx,
-    )
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "One arm per update state, kept in order so they are easy to compare"
-)]
-fn body(
-    s: &Settings,
-    state: &UpdateState,
-    workspace: gpui::WeakEntity<Workspace>,
-) -> AnyElement {
+/// The rows of the Updates card: where things stand with the next step, and how often to look.
+pub(super) fn update_rows(s: &Settings, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
+    let muted = theme::text_subtle();
     // Scoop or winget owns the exe: channels and checks don't apply, point at its command instead.
     if let Some(manager) = update::package_manager() {
-        return div()
-            .child(status_line(
-                Icon::Info,
-                theme::text_muted(),
-                t!(
-                    "update.managed",
-                    manager = manager.name(),
-                    command = manager.update_command()
-                )
-                .into_owned(),
-                None,
-            ))
-            .into_any_element();
+        let text = t!(
+            "update.managed",
+            manager = manager.name(),
+            command = manager.update_command()
+        );
+        return vec![status_row(text.into_owned(), muted, None)];
     }
-    let no_source = build_info::RELEASES_REPO.is_empty();
-    let automatic = div()
-        .flex()
-        .flex_wrap()
-        .gap(theme::s_8())
-        .children([
-            ("update-daily", t!("update.daily"), UpdateCheckSchedule::Daily),
-            ("update-weekly", t!("update.weekly"), UpdateCheckSchedule::Weekly),
-            ("update-off", t!("update.off"), UpdateCheckSchedule::Off),
-        ].map(|(id, label, schedule)| {
-            let selected = s.update_schedule() == schedule;
-            button(id, label, selected, move |_, _, cx| {
+    let frequency = card(
+        t!("update.frequency"),
+        None,
+        segmented_with(
+            "update-schedule",
+            &[
+                (UpdateCheckSchedule::Daily, t!("update.daily")),
+                (UpdateCheckSchedule::Weekly, t!("update.weekly")),
+                (UpdateCheckSchedule::Off, t!("update.off")),
+            ],
+            s.update_schedule(),
+            |schedule, cx| {
                 set(cx, |st| {
                     st.update_auto = false;
                     st.update_check_schedule = Some(schedule);
@@ -104,65 +49,48 @@ fn body(
                 if schedule != UpdateCheckSchedule::Off {
                     update::auto_check(cx);
                 }
-            })
-        }));
-    let mut out = div()
-        .flex()
-        .flex_col()
-        .gap(theme::s_12())
-        .child(row(t!("update.frequency"), None, automatic.into_any_element()));
-    if no_source {
-        return out
-            .child(status_line(
-                Icon::Info,
-                theme::text_muted(),
-                t!("update.no_source").into_owned(),
-                None,
-            ))
-            .into_any_element();
-    }
-    let channel = s.update_channel();
-    let line = match state.clone() {
-        UpdateState::Idle | UpdateState::UpToDate | UpdateState::Failed(_) => {
-            let (icon, color, text) = match state {
-                UpdateState::UpToDate => (
-                    Icon::Check,
-                    theme::signal(),
-                    t!("update.up_to_date").into_owned(),
-                ),
-                UpdateState::Failed(e) => (
-                    Icon::Close,
-                    theme::danger(),
-                    t!("update.failed", error = e).into_owned(),
-                ),
-                _ => (
-                    Icon::Info,
-                    theme::text_muted(),
-                    t!("update.never_checked").into_owned(),
-                ),
-            };
-            status_line(
-                icon,
-                color,
-                text,
-                Some(button(
-                    "update-check",
-                    t!("update.check"),
-                    true,
-                    move |_, _, cx| {
-                        update::start_check(channel, cx);
-                    },
-                )),
-            )
-        }
-        UpdateState::Checking => status_line(
-            Icon::Refresh,
-            theme::text_muted(),
-            t!("update.checking").into_owned(),
-            None,
+            },
         ),
+    );
+    if build_info::RELEASES_REPO.is_empty() {
+        return vec![
+            status_row(t!("update.no_source").into_owned(), muted, None),
+            frequency,
+        ];
+    }
+    vec![status(s, UpdateState::get(cx), cx.weak_entity()), frequency]
+}
+
+/// Where the update stands, with the button for the next step.
+fn status(s: &Settings, state: UpdateState, workspace: gpui::WeakEntity<Workspace>) -> AnyElement {
+    let muted = theme::text_subtle();
+    let channel = s.update_channel();
+    let check = || {
+        Some(button(
+            "update-check",
+            t!("update.check"),
+            true,
+            move |_, _, cx| {
+                update::start_check(channel, cx);
+            },
+        ))
+    };
+    match state {
+        UpdateState::Idle => status_row(t!("update.never_checked").into_owned(), muted, check()),
+        UpdateState::UpToDate => status_row(
+            t!("update.up_to_date").into_owned(),
+            theme::signal(),
+            check(),
+        ),
+        UpdateState::Failed(e) => status_row(
+            t!("update.failed", error = e).into_owned(),
+            theme::danger(),
+            check(),
+        ),
+        UpdateState::Checking => status_row(t!("update.checking").into_owned(), muted, None),
         UpdateState::Available(release) => {
             let notes = release.clone();
+            let text = t!("update.available", version = release.version).into_owned();
             let actions = div()
                 .flex()
                 .gap(theme::s_8())
@@ -190,23 +118,14 @@ fn body(
                     },
                 ))
                 .into_any_element();
-            status_line(
-                Icon::Bolt,
-                theme::signal(),
-                t!("update.available", version = release_version(state)).into_owned(),
-                Some(actions),
-            )
+            status_row(text, theme::signal(), Some(actions))
         }
-        UpdateState::Downloading(release, got, total) => status_line(
-            Icon::Refresh,
-            theme::text_muted(),
-            downloading_text(&release.version, got, total),
-            None,
-        ),
-        UpdateState::Ready(release, exe) => status_line(
-            Icon::Check,
-            theme::signal(),
+        UpdateState::Downloading(release, got, total) => {
+            status_row(downloading_text(&release.version, got, total), muted, None)
+        }
+        UpdateState::Ready(release, exe) => status_row(
             t!("update.ready", version = release.version).into_owned(),
+            theme::signal(),
             Some(button(
                 "update-restart",
                 t!("update.restart"),
@@ -216,10 +135,9 @@ fn body(
                 },
             )),
         ),
-        UpdateState::Canceled(release, exe) => status_line(
-            Icon::Close,
-            theme::danger(),
+        UpdateState::Canceled(release, exe) => status_row(
             t!("update.canceled", version = release.version).into_owned(),
+            theme::danger(),
             Some(button(
                 "update-retry",
                 t!("update.retry"),
@@ -229,9 +147,22 @@ fn body(
                 },
             )),
         ),
-    };
-    out = out.child(line);
-    out.into_any_element()
+    }
+}
+
+fn status_row(text: String, color: gpui::Rgba, action: Option<AnyElement>) -> AnyElement {
+    let text = div()
+        .font_weight(gpui::FontWeight::NORMAL)
+        .text_size(theme::fs_12())
+        .text_color(color)
+        .child(SharedString::from(text))
+        .into_any_element();
+    row(
+        None,
+        t!("update.title").into_owned().into(),
+        Some(text),
+        action.unwrap_or_else(|| div().into_any_element()),
+    )
 }
 
 /// "Downloading 0.4.0: 12.3 / 35.2 MB".
@@ -246,16 +177,6 @@ pub(super) fn downloading_text(version: &str, got: u64, total: u64) -> String {
     .into_owned()
 }
 
-fn release_version(state: &UpdateState) -> String {
-    match state {
-        UpdateState::Available(r)
-        | UpdateState::Downloading(r, ..)
-        | UpdateState::Ready(r, _)
-        | UpdateState::Canceled(r, _) => r.version.clone(),
-        _ => String::new(),
-    }
-}
-
 /// Opens a URL in the default browser on a background thread.
 pub(crate) fn open_url(url: &str, cx: &mut App) {
     if url.is_empty() {
@@ -268,67 +189,6 @@ pub(crate) fn open_url(url: &str, cx: &mut App) {
             .args(["url.dll,FileProtocolHandler", &url])
             .spawn();
     });
-}
-
-fn row(
-    title: Cow<'static, str>,
-    desc: Option<Cow<'static, str>>,
-    control: AnyElement,
-) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(theme::s_12())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(theme::s_2())
-                .child(div().text_size(theme::fs_13()).child(title.into_owned()))
-                .children(desc.map(|d| {
-                    div()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(d.into_owned())
-                })),
-        )
-        .child(div().flex_none().child(control))
-        .into_any_element()
-}
-
-fn status_line(
-    icon: Icon,
-    color: gpui::Rgba,
-    text: String,
-    action: Option<AnyElement>,
-) -> AnyElement {
-    div()
-        .min_h(crate::theme::scaled_px(40.))
-        .px(theme::s_12())
-        .py(theme::s_8())
-        .flex()
-        .items_center()
-        .gap(theme::s_8())
-        .rounded(theme::r_8())
-        .bg(theme::wash())
-        .child(
-            svg()
-                .path(icon.path())
-                .flex_none()
-                .size(theme::icon_sm())
-                .text_color(color),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(theme::fs_12())
-                .child(SharedString::from(text)),
-        )
-        .children(action)
-        .into_any_element()
 }
 
 pub(super) fn button(
@@ -350,18 +210,30 @@ pub(super) fn button(
         .cursor_pointer()
         .text_size(theme::fs_12())
         .when(primary, |d| {
-            d.bg(theme::signal())
-                .text_color(theme::on_signal())
-                .hover(|s| s.opacity(0.9))
+            theme::solid_button(d, theme::signal())
         })
         .when(!primary, |d| {
-            d.border_1()
-                .border_color(theme::line_strong())
-                .hover(|s| s.bg(theme::wash()))
+            theme::soft_button(d)
         })
         .child(label.into_owned())
         .on_click(on_click)
         .into_any_element()
+}
+
+/// Where the update stands in a few words, and whether there is something to do about it.
+pub(super) fn short_status(cx: &App) -> (String, bool) {
+    let text = match UpdateState::get(cx) {
+        UpdateState::Idle | UpdateState::Failed(_) | UpdateState::Canceled(..) => {
+            t!("update.title").into_owned()
+        }
+        UpdateState::Checking => t!("update.checking").into_owned(),
+        UpdateState::UpToDate => t!("update.up_to_date").into_owned(),
+        UpdateState::Available(release) | UpdateState::Downloading(release, ..) => {
+            t!("update.available", version = release.version).into_owned()
+        }
+        UpdateState::Ready(..) => t!("update.ready_short").into_owned(),
+    };
+    (text, UpdateState::has_news(cx))
 }
 
 /// "Update available" badge next to the sidebar Settings entry. For an update downloaded in the

@@ -1392,7 +1392,7 @@ fn change(cx: &mut VisualTestContext, f: impl FnOnce(&mut crate::settings::Setti
     cx.run_until_parked();
 }
 
-/// #122: collapsed, the column also has the pinned folders, the Recycle Bin, the Shelf and the
+/// #122: collapsed, the column also has the pinned folders, the Recycle Bin and the
 /// drives (as their letters).
 #[gpui::test]
 fn the_collapsed_sidebar_has_pins_and_drives(cx: &mut TestAppContext) {
@@ -1451,7 +1451,7 @@ fn the_collapsed_sidebar_stays_closed_on_hover(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert!(settings(cx).sidebar_collapsed);
-    assert!(cx.debug_bounds("sidebar-peek").is_none());
+    assert_eq!(cx.debug_bounds("sidebar-rail").unwrap().center(), rail);
 }
 
 /// A tab in the background keeps following its folder (its watcher sleeps until a change instead
@@ -2721,4 +2721,38 @@ fn restored_pinned_tabs_are_locked(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(ws.update(cx, |ws, _| ws.pinned_for_test()), [true, false]);
     assert_eq!(locks(cx), [true, false]);
+}
+
+/// Enter with several items selected opens them all: files in their programs, folders in tabs
+/// behind this one, in the order shown.
+#[gpui::test]
+fn enter_opens_every_selected_folder_in_a_tab(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![dir("one"), dir("two")]);
+    fs.insert_many(r"C:\m\one", 1);
+    fs.insert_many(r"C:\m\two", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\m");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.simulate_keystrokes("home ctrl-a enter");
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        assert_eq!(
+            tab_paths(ws, cx),
+            [Some(p(r"C:\m")), Some(p(r"C:\m\one")), Some(p(r"C:\m\two"))]
+        );
+        assert_eq!(ws.active, 0);
+    });
+
+    // The first tab's menu closes what is to its right.
+    ws.update_in(cx, |ws, window, cx| {
+        let label = t!("sidebar.close_tabs_right").into_owned();
+        ws.run_tab_menu_for_test(0, &label, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tab_count(&ws, cx), 1);
+
+    // The menu key opens the same menu as Shift+F10.
+    cx.simulate_keystrokes("home menu");
+    assert!(view.update(cx, |v, _| v.context_menu.is_some()));
 }

@@ -459,6 +459,13 @@ impl Explorer {
         }
     }
 
+    /// Gho regained focus: the dates of folders inside expanded ones may have changed.
+    pub(super) fn tree_recheck(&self) {
+        for node in self.tree.nodes.values() {
+            node.service.recheck();
+        }
+    }
+
     /// The sort changed: expanded folders follow.
     pub(super) fn tree_resort(&mut self) {
         let opts = self.tree_list_options();
@@ -516,7 +523,12 @@ impl Explorer {
                     .map(|name| core_tree::join(Some(rel), name))
                     .collect();
                 self.selection.remove_names(&removed);
-                node.model.apply_delta(delta) == DeltaOutcome::NeedsRescan
+                let path = node.model.path.clone();
+                let relist = node.model.apply_delta(delta) == DeltaOutcome::NeedsRescan;
+                // Its own row is in the list above it, where its new date isn't reported.
+                let parent = core_tree::parent(rel).and_then(|up| self.tree.nodes.get(up));
+                parent.map_or(&self.dir_service, |up| &up.service).touch(path);
+                relist
             }
             IoEvent::NeedsRescan { generation } if generation == current => true,
             IoEvent::ListFailed {

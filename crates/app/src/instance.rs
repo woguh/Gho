@@ -300,11 +300,18 @@ pub(crate) fn serve(listener: Listener, handler: impl Fn(Request) -> bool + Send
     }
 }
 
+/// A buffer Windows writes to. The `windows` crate passes it on as if it were only read, so the
+/// optimizer may go on using what was in it before the call: depending on the build, a delivered
+/// request looked refused.
+fn filled_by_system(buf: &mut [u8]) -> &mut [u8] {
+    std::hint::black_box(buf)
+}
+
 fn handle_connection(pipe: &Pipe, handler: &impl Fn(Request) -> bool) {
     let mut buf = vec![0u8; MAX_MESSAGE_BYTES];
     let mut read = 0u32;
     // SAFETY: buf is valid and writable for the call; read is a valid out pointer.
-    let ok = unsafe { ReadFile(pipe.0, Some(&mut buf), Some(&raw mut read), None) };
+    let ok = unsafe { ReadFile(pipe.0, Some(filled_by_system(&mut buf)), Some(&raw mut read), None) };
     let status = if let Err(err) = ok {
         log::warn!("resident pipe read failed: {err}");
         false
@@ -424,7 +431,7 @@ fn talk(pipe: &Pipe, message: &[u8]) -> SendOutcome {
     let mut reply = [0u8; 1];
     let mut read = 0u32;
     // SAFETY: reply is valid and writable for the call; read is a valid out pointer.
-    match unsafe { ReadFile(pipe.0, Some(&mut reply), Some(&raw mut read), None) } {
+    match unsafe { ReadFile(pipe.0, Some(filled_by_system(&mut reply)), Some(&raw mut read), None) } {
         Ok(()) if read == 1 && reply[0] == 1 => SendOutcome::Delivered,
         _ => SendOutcome::Failed,
     }

@@ -318,9 +318,6 @@ impl LocationPalette {
             .gap(theme::s_12())
             .rounded(theme::r_8())
             .cursor_pointer()
-            // The panel owns the keyboard, so the highlighted row looks like a focused list's
-            // selection: the accent wash.
-            .when(on, |d| d.bg(theme::list_selection(true)))
             .when(!on, |d| d.hover(|s| s.bg(theme::wash())))
             .child(icon)
             .child(
@@ -379,8 +376,7 @@ impl LocationPalette {
                     div()
                         .px(theme::s_4())
                         .rounded(theme::r_4())
-                        .border_1()
-                        .border_color(theme::line_strong())
+                        .bg(theme::wash_strong())
                         .child(key),
                 )
                 .child(text)
@@ -509,6 +505,7 @@ impl Render for LocationPalette {
             .map(|(ix, row)| self.render_row(ix, row, cx).into_any_element())
             .collect();
         let count = self.rows.len();
+        let highlighted = self.highlighted;
         div()
             .id("location-palette")
             .a11y(gpui::Role::Dialog, t!("palette.placeholder"))
@@ -554,6 +551,27 @@ impl Render for LocationPalette {
                     .py(theme::s_4())
                     .flex()
                     .flex_col()
+                    .relative()
+                    // The panel owns the keyboard, so the highlighted row looks like a focused list's
+                    // selection: the accent wash. It glides from row to row, under them all.
+                    .when(!rows.is_empty(), |d| {
+                        let row = theme::s_32() + theme::s_4();
+                        d.child(crate::motion::eased(
+                            "palette-highlight",
+                            highlighted as f32,
+                            move |at| {
+                                div()
+                                    .absolute()
+                                    .top(theme::s_4() + row * at)
+                                    .left(theme::s_4())
+                                    .right(theme::s_4())
+                                    .h(row)
+                                    .rounded(theme::r_8())
+                                    .bg(theme::list_selection(true))
+                                    .into_any_element()
+                            },
+                        ))
+                    })
                     .when(rows.is_empty(), |d| {
                         d.child(
                             div()

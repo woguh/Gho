@@ -15,7 +15,6 @@ use rust_i18n::t;
 use super::Workspace;
 use super::settings_panel::card;
 use crate::a11y::A11yExt as _;
-use crate::assets::Icon;
 use crate::theme::{self, UiFont as _};
 use crate::uninstall::{self, Step};
 
@@ -54,8 +53,7 @@ fn danger_button(
         .flex()
         .items_center()
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::danger())
+        .bg(theme::wash())
         .text_color(theme::danger())
         .cursor_pointer()
         .text_size(theme::fs_12())
@@ -68,7 +66,6 @@ fn danger_button(
 /// Settings > About row.
 pub(super) fn uninstall_card(cx: &mut Context<Workspace>) -> gpui::AnyElement {
     card(
-        Icon::Trash,
         t!("uninstall.title"),
         Some(t!("uninstall.desc")),
         danger_button(
@@ -79,7 +76,7 @@ pub(super) fn uninstall_card(cx: &mut Context<Workspace>) -> gpui::AnyElement {
     )
 }
 
-/// Dialog button: the primary one is filled in the danger color, the other outlined.
+/// Dialog button: the primary one is filled in the danger color, the other a soft fill.
 fn dialog_button(
     id: &'static str,
     label: Cow<'static, str>,
@@ -97,14 +94,10 @@ fn dialog_button(
         .rounded(theme::r_8())
         .cursor_pointer()
         .when(primary, |d| {
-            d.bg(theme::danger())
-                .text_color(theme::on_signal())
-                .hover(|s| s.opacity(0.9))
+            theme::solid_button(d, theme::danger())
         })
         .when(!primary, |d| {
-            d.border_1()
-                .border_color(theme::line_strong())
-                .hover(|s| s.bg(theme::wash()))
+            theme::soft_button(d)
         })
         .child(label)
 }
@@ -356,7 +349,7 @@ impl Workspace {
                         this.cancel_uninstall(&CancelUninstall, window, cx);
                     }),
                 )
-                .child(panel)
+                .child(crate::motion::appear(panel, "workspace-uninstall-rise", 0., crate::motion::SLIDE))
                 .with_animation("uninstall-appear", crate::motion::enter(), |el, t| {
                     crate::motion::slide_in(el, t, 0., 0.)
                 })

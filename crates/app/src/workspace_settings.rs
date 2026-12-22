@@ -1,9 +1,11 @@
 //! Settings page (Ctrl+,, the sidebar Settings entry, or the title bar context menu).
 //!
 //! Like Files and Windows 11 Settings it lives in the content area with the sidebar still visible.
-//! Section links on the left, with all settings in one scrollable page on the right. Each setting is a card
-//! (icon, name and description, control on the right). Controls are a switch, a dropdown, or an
-//! expander for choices that need a preview.
+//! Categories (and the search box) on the left, the chosen category on the right; only that one is
+//! built, so the page costs the same however many settings there are. A category is a few titled
+//! sections, all of them in sight and listed at the top of the page. Each setting is a row (name and
+//! description, control on the right): a switch, segments for a few short options, a dropdown for
+//! more, or swatches and pictures for looks.
 //!
 //! Every change applies immediately and autosaves (`SettingsStore`); there is no Apply button.
 //! Toggles found elsewhere (density, preview pane, whole-PC search) are mirrored here.
@@ -29,8 +31,8 @@ use crate::assets::Icon;
 use crate::explorer::ViewMode;
 use crate::scrollbar::ScrollbarDrag;
 use crate::settings::{
-    Accent, DarkShade, Density, FolderOrder, NavScope, NewTabAction, Settings, SettingsStore,
-    SortBy, StartLocation, ThemeMode, Tint,
+    Accent, DarkShade, Density, FolderOrder, GlassLevels, NavScope, NewTabAction, Settings,
+    SettingsStore, SortBy, StartLocation, ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
@@ -56,16 +58,12 @@ actions!(
 /// Max width of the card column, centered in the content area so wide windows don't leave one
 /// side empty.
 fn page_max_w() -> gpui::Pixels {
-    crate::theme::scaled_px(1000.)
+    crate::theme::scaled_px(900.)
 }
 /// Minimum row height on every settings page (one or two lines of text), matching Windows 11
 /// Settings.
 pub(super) fn card_min_h() -> gpui::Pixels {
-    crate::theme::scaled_px(50.)
-}
-/// Width of the icon column at the start of each row, so titles line up whatever the icon.
-pub(super) fn icon_col() -> gpui::Pixels {
-    crate::theme::scaled_px(20.)
+    crate::theme::scaled_px(46.)
 }
 
 pub(super) fn bind_keys(cx: &mut App) {
@@ -84,6 +82,9 @@ pub(super) struct SettingsPage {
     /// Settings is a tab, as in Files; this is the owning tab.
     pub(super) owner: super::pages::Owner,
     scroll: ScrollHandle,
+    /// Where the shown category's sections start, and the one last picked at the top.
+    section_tops: SectionTops,
+    section_picked: Option<usize>,
     scrollbar_drag: ScrollbarDrag,
     wheel: WheelScroll,
     /// The report text box in About › Report a problem, which scrolls inside the page.
@@ -108,7 +109,6 @@ pub(super) struct SettingsPage {
     browsing_fonts: bool,
     /// Selected category index.
     pub(super) category: usize,
-    show_advanced: bool,
     search: Entity<TextInput>,
     _search: Subscription,
     search_scroll: ScrollHandle,
@@ -133,28 +133,63 @@ pub(super) struct SettingsPage {
     /// Where each dropdown's button is in the window.
     dropdown_buttons:
         Rc<std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
+    /// Slides from one category to the next.
+    nav_highlight: super::sidebar::SidebarHighlight,
     icon_drag: std::rc::Rc<std::cell::Cell<bool>>,
     transparency_drag: Rc<std::cell::Cell<bool>>,
     blur_drag: Rc<std::cell::Cell<bool>>,
+    glass_drag: [Rc<std::cell::Cell<bool>>; crate::liquid_glass::Area::ALL.len()],
     /// "Remove Gho from this PC" confirmation, when open.
     pub(super) uninstall: Option<super::uninstall_page::UninstallAsk>,
 }
 
-const BASIC_SETTINGS_SECTIONS: usize = 4;
+/// Categories in the order listed, by index (`setting_search::category_name`), each with the place
+/// whose color its icon has. Three groups a little apart: how Gho looks, files, and the app itself.
+const NAV: [(usize, Icon, Icon); 9] = [
+    (APPEARANCE, Icon::Theme, Icon::KfPictures),
+    (LAYOUT, Icon::Sidebar, Icon::KfUser),
+    (FILES, Icon::Folder, Icon::KfHome),
+    (SORTING, Icon::Sort, Icon::KfDocuments),
+    (SEARCH, Icon::Search, Icon::KfDesktop),
+    (MENU, Icon::Menu, Icon::KfMusic),
+    (SHORTCUTS, Icon::Bolt, Icon::KfVideos),
+    (STARTUP, Icon::Power, Icon::KfDownload),
+    (ABOUT, Icon::Info, Icon::Cloud),
+];
+const APPEARANCE: usize = 0;
+const FILES: usize = 1;
+const STARTUP: usize = 2;
+/// The "Import Gho settings" context menu opens it directly.
+pub(super) const ABOUT: usize = 3;
+const SORTING: usize = 4;
+const SEARCH: usize = 5;
+const MENU: usize = 6;
+const SHORTCUTS: usize = 7;
+const LAYOUT: usize = 8;
 
 impl SettingsPage {
-    pub(super) fn scroll_to_category(&mut self, category: usize) {
-        self.select_category(category);
-        self.scroll.scroll_to_top_of_item(category);
-    }
-
-    fn select_category(&mut self, category: usize) {
+    /// Shows a category from its top.
+    pub(super) fn show_category(&mut self, category: usize) {
         self.wheel.cancel();
         self.category = category;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.section_tops.borrow_mut().clear();
+        self.section_picked = None;
         self.search_jump = None;
         self.dropdown = None;
         self.font_picker_open = false;
         LAST_TOGGLE.set(None);
+    }
+
+    /// Brings section `ix` of the shown category to the top of the page.
+    fn show_section(&mut self, ix: usize, owner: gpui::EntityId, window: &Window) {
+        let Some(top) = self.section_tops.borrow().get(ix).copied() else {
+            return;
+        };
+        self.search_jump = None;
+        self.section_picked = Some(ix);
+        self.wheel
+            .reveal(&self.scroll, -section_offset(top), owner, window);
     }
 }
 
@@ -303,7 +338,15 @@ fn nav_compact_below() -> gpui::Pixels {
     crate::theme::scaled_px(1040.)
 }
 fn nav_w() -> gpui::Pixels {
-    crate::theme::scaled_px(228.)
+    crate::theme::scaled_px(240.)
+}
+/// Height of a category in the list.
+fn nav_row_h() -> gpui::Pixels {
+    crate::theme::scaled_px(38.)
+}
+/// In a window lower than this the list has no room to spare for Gho's version under it.
+fn nav_footer_from() -> gpui::Pixels {
+    crate::theme::scaled_px(640.)
 }
 fn nav_w_compact() -> gpui::Pixels {
     crate::theme::scaled_px(56.)
@@ -355,9 +398,6 @@ const HUE_STEPS: usize = 36;
 fn accent_color(accent: Accent) -> u32 {
     chosen_accent(accent).unwrap_or(theme::GHO_ACCENT)
 }
-
-/// Index of the About category; the "Import Gho settings" context menu opens it directly.
-pub(super) const ABOUT: usize = 3;
 
 /// Changes a setting: applies now, saves in the background shortly after.
 pub(super) fn set(cx: &mut App, f: impl FnOnce(&mut Settings)) {
@@ -459,6 +499,8 @@ impl Workspace {
             focus,
             owner,
             scroll: ScrollHandle::new(),
+            section_tops: Rc::default(),
+            section_picked: None,
             scrollbar_drag: ScrollbarDrag::default(),
             wheel: WheelScroll::default(),
             report_scroll: ScrollHandle::new(),
@@ -476,10 +518,8 @@ impl Workspace {
             font_scrollbar: ScrollbarDrag::default(),
             font_picker_open: false,
             browsing_fonts: false,
-            // Keep the common controls visible when Settings opens.
             expanded: HashSet::new(),
             category: 0,
-            show_advanced: false,
             search,
             _search: search_sub,
             search_scroll: ScrollHandle::new(),
@@ -495,9 +535,11 @@ impl Workspace {
             dropdown_panel: Rc::default(),
             dropdown_shown: Rc::default(),
             dropdown_buttons: Rc::default(),
+            nav_highlight: super::sidebar::SidebarHighlight::default(),
             icon_drag: std::rc::Rc::default(),
             transparency_drag: Rc::default(),
             blur_drag: Rc::default(),
+            glass_drag: Default::default(),
             uninstall: None,
         });
         cx.notify();
@@ -636,32 +678,11 @@ impl Workspace {
     /// Shows a category by its title.
     #[cfg(test)]
     pub(crate) fn settings_category_for_test(&mut self, title: &str, cx: &mut Context<Self>) {
-        let titles = [
-            t!("settings.appearance"),
-            t!("settings.files"),
-            t!("settings.startup"),
-            t!("settings.about"),
-            t!("settings.sorting"),
-            t!("settings.search"),
-            t!("settings.context_menu"),
-            t!("settings.shortcuts"),
-        ];
-        let ix = titles
-            .iter()
-            .position(|t| t == title)
+        let ix = (0..NAV.len())
+            .find(|&ix| setting_search::category_name(ix) == title)
             .expect("no such settings category");
         if let Some(page) = &mut self.settings_panel {
-            page.show_advanced = true;
-            page.expanded.extend([
-                "more-sidebar",
-                "more-visibility",
-                "more-navigation",
-                "more-transfers",
-                "more-startup",
-                "more-maintenance",
-                "more-details",
-            ]);
-            page.scroll_to_category(ix);
+            page.show_category(ix);
         }
         cx.notify();
     }
@@ -955,6 +976,7 @@ impl Workspace {
             .settings_panel
             .as_ref()
             .filter(|p| self.shows(&p.owner))?;
+        let _area = crate::liquid_glass::Area::Settings.enter();
         let s = SettingsStore::global(cx).read(cx).settings.clone();
         let top_bar = self.render_settings_top_bar(window, page, cx);
         let compact = self.last_viewport_width < nav_compact_below();
@@ -965,22 +987,106 @@ impl Workspace {
         };
         let query = page.search.read(cx).text().trim().to_owned();
         let searching = !query.is_empty();
-        let (categories, results) =
-            setting_search::collect(searching, page.search_jump.as_ref(), || {
-                Self::settings_sections(&s, page, searching, window, cx)
-            });
-        let selected = page.category.min(categories.len().saturating_sub(1));
-        let advanced = page.show_advanced;
-        let advanced_label = if advanced {
-            t!("settings.advanced_hide")
-        } else {
-            t!("settings.advanced")
-        };
-        let category_buttons = categories
+        page.nav_highlight.begin_frame();
+        let selected = page.category;
+        let (cards, results) = setting_search::collect(searching, page.search_jump.as_ref(), || {
+            let mut build = |category| {
+                setting_search::category(category);
+                Self::category_cards(category, &s, page, window, cx)
+            };
+            if searching {
+                // Only recorded for the results; nothing of it is drawn.
+                for (category, ..) in NAV {
+                    build(category);
+                }
+                Vec::new()
+            } else {
+                build(selected)
+            }
+        });
+        // Sections without a name (the first card of a category) are its top.
+        let named: Vec<(usize, SharedString)> = cards
             .iter()
             .enumerate()
-            .map(|(ix, (title, icon, _))| {
-                let on = ix == selected;
+            .filter_map(|(ix, section)| Some((ix, section.title.clone()?)))
+            .collect();
+        let at = section_at(&page.section_tops.borrow(), &page.scroll, page.section_picked);
+        let links = (named.len() > 1).then(|| {
+            let current = named
+                .iter()
+                .rfind(|(ix, _)| *ix <= at)
+                .or(named.first())
+                .map(|(ix, _)| *ix);
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(theme::s_2())
+                .children(named.into_iter().map(|(ix, title)| {
+                    let on = current == Some(ix);
+                    div()
+                        .id(("settings-section-link", ix))
+                        .debug_selector(move || format!("settings-section:{ix}"))
+                        .a11y_button(title.clone())
+                        .h(theme::h_ctl_sm())
+                        .px(theme::s_12())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .rounded(theme::R_FULL)
+                        .cursor_pointer()
+                        .text_size(theme::fs_13())
+                        .when(on, |d| d.bg(theme::signal_wash()).text_color(theme::text()))
+                        .when(!on, |d| {
+                            d.text_color(theme::text_muted())
+                                .hover(|d| d.bg(theme::wash()).text_color(theme::text()))
+                        })
+                        .child(title)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let owner = cx.entity_id();
+                            if let Some(page) = &mut this.settings_panel {
+                                page.show_section(ix, owner, window);
+                            }
+                            cx.notify();
+                        }))
+                }))
+        });
+        // Stays put while the page scrolls under it.
+        let header = div()
+            .flex_none()
+            .px(section_padding)
+            .pt(theme::s_16())
+            .pb(theme::s_12())
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(page_max_w())
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s_12())
+                    .child(
+                        div()
+                            .px(theme::s_4())
+                            .text_size(theme::fs_20())
+                            .font_weight(theme::FW_STRONG)
+                            .child(setting_search::category_name(selected).into_owned()),
+                    )
+                    .children(links),
+            );
+        let category_buttons = NAV
+            .into_iter()
+            .map(|(ix, icon, tint)| {
+                let title = setting_search::category_name(ix);
+                let on = ix == selected && !searching;
+                let color = theme::place_tint(tint).map_or_else(theme::text_muted, |(line, _)| line);
+                let group = match ix {
+                    APPEARANCE => Some(t!("settings.nav_look")),
+                    FILES => Some(t!("settings.nav_files")),
+                    SHORTCUTS => Some(t!("settings.nav_app")),
+                    _ => None,
+                };
                 let button = div()
                     .id(("settings-category", ix))
                     .debug_selector(move || format!("settings-category:{ix}"))
@@ -988,26 +1094,24 @@ impl Workspace {
                     .a11y_lazy(gpui::Role::Tab, || title.to_string())
                     .aria_selected(on)
                     .relative()
-                    .h(theme::h_row())
+                    .h(nav_row_h())
                     .px(theme::s_12())
                     .flex()
                     .items_center()
                     .gap(theme::s_12())
                     .rounded(theme::r_8())
                     .cursor_pointer()
+                    .when(compact && matches!(ix, FILES | SHORTCUTS), |d| d.mt(theme::s_12()))
                     .when(on, |d| {
-                        d.bg(theme::signal_wash()).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(theme::s_8())
-                                .bottom(theme::s_8())
-                                .w(theme::s_2())
-                                .rounded(theme::R_FULL)
-                                .bg(theme::signal()),
-                        )
+                        // Without a hover style GPUI stops tracking the mouse here, and the label
+                        // would stay bright after leaving for another category.
+                        d.hover(|s| s).child(page.nav_highlight.draw(
+                            std::path::Path::new(&*title),
+                            theme::signal_wash(),
+                            Some(theme::signal()),
+                            true,
+                        ))
                     })
-                    .when(ix == BASIC_SETTINGS_SECTIONS, |d| d.mt(theme::s_12()))
                     .when(!on, |d| {
                         d.text_color(theme::text_muted()).hover(|s| {
                             let s = s.text_color(theme::text());
@@ -1019,60 +1123,66 @@ impl Workspace {
                         })
                     })
                     .when(crate::liquid_glass::enabled(), |d| {
-                        d.relative()
-                            .children(crate::liquid_glass::button(theme::r_8()))
+                        d.children(crate::liquid_glass::button(theme::r_8()))
                     })
                     .when(compact, |d| d.tooltip(super::tooltip(title.to_string())))
                     .map(|d| crate::icon_motion::attach(
-                        d, *icon, theme::icon(), if on { theme::text() } else { theme::text_subtle() }, None,
+                        d, icon, theme::icon(), color, None,
                     ))
                     .when(!compact, |d| {
                         d.child(
                             div()
                                 .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
+                                .truncate()
                                 .text_size(theme::fs_14())
                                 .font_weight(theme::FW_STRONG)
-                                .child(title.to_string()),
+                                .child(title.into_owned()),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings_panel {
                             page.search.update(cx, |input, cx| input.set_text("", cx));
-                            if searching {
-                                page.show_advanced |= ix >= BASIC_SETTINGS_SECTIONS;
-                                page.scroll_to_category(ix);
-                            } else {
-                                page.select_category(ix);
-                                page.wheel
-                                    .reveal_section(&page.scroll, ix, cx.entity_id(), window);
-                            }
+                            page.show_category(ix);
                         }
                         cx.notify();
                     }));
-                if ix >= BASIC_SETTINGS_SECTIONS {
-                    button
-                        .with_animation(("advanced-nav", ix), anim(), |el, t| {
-                            crate::motion::slide_in(el, t, 0., -ANIM_SLIDE)
-                        })
-                        .into_any_element()
-                } else {
-                    button.into_any_element()
-                }
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .when_some(group.filter(|_| !compact), |d, group| {
+                        d.child(
+                            div()
+                                .px(theme::s_12())
+                                .pt(if ix == APPEARANCE { theme::s_4() } else { theme::s_16() })
+                                .pb(theme::s_6())
+                                .text_size(theme::fs_12())
+                                .font_weight(theme::FW_STRONG)
+                                .text_color(theme::text_subtle())
+                                .child(group.into_owned()),
+                        )
+                    })
+                    .child(button)
+                    .into_any_element()
             })
             .collect::<Vec<_>>();
+        let footer = (!compact && window.viewport_size().height >= nav_footer_from())
+            .then(|| nav_footer(cx));
         let nav = div()
             .id("settings-nav")
             .a11y(gpui::Role::TabList, t!("settings.title"))
             .flex_none()
             .w(if compact { nav_w_compact() } else { nav_w() })
-            .h_full()
+            // A panel of its own down the whole page, so the list never ends in nothing.
+            .my(theme::s_8())
+            .ml(theme::s_8())
             .p(theme::s_8())
             .flex()
             .flex_col()
-            .gap(theme::s_2())
+            .gap(theme::s_12())
+            .rounded(theme::r_8())
+            .bg(theme::tile())
+            .when(!compact, |d| d.child(setting_search::bar(page, searching, cx)))
             .child(
                 div()
                     .id("settings-categories")
@@ -1085,151 +1195,58 @@ impl Workspace {
                     .gap(theme::s_2())
                     .children(category_buttons),
             )
+            .children(footer);
+        let workspace = cx.entity().downgrade();
+        let body = div()
+            .id("settings-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&page.scroll)
+            .px(section_padding)
+            .pt(theme::s_8())
+            .pb(theme::s_32())
+            .flex()
+            .flex_col()
+            .items_center()
             .child(
                 div()
-                    .id("settings-advanced")
-                    .debug_selector(|| "settings-advanced".to_owned())
-                    .a11y_button(advanced_label.clone())
-                    .aria_toggled(crate::a11y::toggled(advanced))
-                    .h(theme::h_row())
                     .flex_none()
+                    .w_full()
+                    .max_w(page_max_w())
                     .flex()
-                    .items_center()
-                    .when(compact, gpui::Styled::justify_center)
-                    .when(!compact, |d| d.px(theme::s_8()).gap(theme::s_8()))
-                    .text_size(theme::fs_13())
-                    .rounded(theme::r_8())
-                    .cursor_pointer()
-                    .text_color(theme::text_muted())
-                    .relative()
-                    .children(crate::liquid_glass::soft_hover(theme::r_8()))
-                    .hover(|s| s.text_color(theme::text()))
-                    .tooltip(super::tooltip(advanced_label.to_string()))
-                    .child(
-                        svg()
-                            .path(Icon::Settings.path())
-                            .size(theme::icon())
-                            .flex_none(),
-                    )
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(advanced_label.into_owned()),
-                        )
-                    })
-                    .when(!compact, |d| {
-                        d.child(
-                            svg()
-                                .path(Icon::ChevronRight.path())
-                                .size(theme::icon_sm())
-                                .flex_none()
-                                .when(advanced, |d| {
-                                    d.with_transformation(gpui::Transformation::rotate(
-                                        gpui::radians(90_f32.to_radians()),
-                                    ))
-                                }),
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(page) = &mut this.settings_panel {
-                            page.wheel.cancel();
-                            page.dropdown = None;
-                            page.search_jump = None;
-                            page.show_advanced = !page.show_advanced;
-                            if !page.show_advanced && page.category >= BASIC_SETTINGS_SECTIONS {
-                                page.scroll_to_category(0);
-                            }
-                            cx.notify();
-                        }
-                    })),
+                    .flex_col()
+                    .gap(theme::s_24())
+                    .children(cards.into_iter().enumerate().map(|(ix, section)| {
+                        div()
+                            .relative()
+                            .child(section_mark(
+                                ix,
+                                Rc::clone(&page.section_tops),
+                                page.scroll.clone(),
+                            ))
+                            .child(VisibleSetting(section.body))
+                    }))
+                    // Keyed by category: a new one eases in, changing a setting doesn't.
+                    .with_animation(("settings-section", selected), anim(), |el, t| {
+                        crate::motion::slide_in(el, t, 0., ANIM_SLIDE)
+                    }),
             );
-        let last = categories.len().saturating_sub(1);
-        let scroll = page.scroll.clone();
-        let workspace = cx.entity().downgrade();
-        let body =
-            div()
-                .id("settings-scroll")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&page.scroll)
-                .flex()
-                .flex_col()
-                .children(
-                    categories
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (title, _, cards))| {
-                            VisibleSetting(
-                                div()
-                                    .id(("settings-section", index))
-                                    .flex_none()
-                                    .w_full()
-                                    .when(index == last, |d| d.min_h_full())
-                                    .px(section_padding)
-                                    .pt(theme::s_16())
-                                    .pb(theme::s_24())
-                                    .flex()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .max_w(page_max_w())
-                                            .flex()
-                                            .flex_col()
-                                            .gap(theme::s_4())
-                                            .child(
-                                                div()
-                                                    .pb(theme::s_8())
-                                                    .text_size(theme::fs_24())
-                                                    .font_weight(theme::FW_STRONG)
-                                                    .child(title.into_owned()),
-                                            )
-                                            .child(
-                                                div().flex().flex_col().gap(theme::s_8()).children(
-                                                    cards.into_iter().map(VisibleSetting),
-                                                ),
-                                            ),
-                                    )
-                                    .into_any_element(),
-                            )
-                        }),
-                );
         let body = page.wheel.attach(body, page.scroll.clone());
         let body = if searching {
             setting_search::results(page, &query, results, section_padding, cx)
         } else {
-            body.into_any_element()
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(body)
+                .into_any_element()
         };
         let jump = page
             .search_jump
             .as_ref()
             .map(|jump| jump.marker(page.scroll.clone(), workspace.clone()));
-        let follow_scroll = gpui::canvas(
-            move |_, _, cx| {
-                let section = scroll.top_item().min(last);
-                if section != selected {
-                    let workspace = workspace.clone();
-                    cx.defer(move |cx| {
-                        let _ = workspace.update(cx, |this, cx| {
-                            if let Some(page) = &mut this.settings_panel
-                                && !page.wheel.revealing()
-                                && page.scroll.top_item().min(last) == section
-                                && page.category != section
-                            {
-                                page.category = section;
-                                cx.notify();
-                            }
-                        });
-                    });
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .size_0();
         Some(
             div()
                 .id("settings-page")
@@ -1268,12 +1285,15 @@ impl Workspace {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .child(setting_search::bar(
-                                        page,
-                                        searching,
-                                        section_padding,
-                                        cx,
-                                    ))
+                                    .when(compact, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .px(section_padding)
+                                                .pt(theme::s_12())
+                                                .child(setting_search::bar(page, searching, cx)),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .flex()
@@ -1293,7 +1313,7 @@ impl Workspace {
                             },
                             Rc::clone(&page.scrollbar_drag),
                         ))
-                        .when(!searching, |d| d.child(follow_scroll).children(jump))
+                        .when(!searching, |d| d.children(jump))
                         .children(self.render_uninstall_dialog(cx)),
                 )
                 .into_any_element(),
@@ -1340,18 +1360,18 @@ impl Workspace {
             .child(crate::explorer::caption_buttons(window))
     }
 
-    /// Each category (name, icon) and its cards.
+    /// The sections of one category.
     #[allow(
         clippy::too_many_lines,
-        reason = "each category and its cards, in the order shown"
+        reason = "each category and its settings, in the order shown"
     )]
-    fn settings_sections(
+    fn category_cards(
+        category: usize,
         s: &Settings,
         page: &SettingsPage,
-        searching: bool,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Vec<(Cow<'static, str>, Icon, Vec<AnyElement>)> {
+    ) -> Vec<Section> {
         let ui = Ui {
             open: page
                 .dropdown
@@ -1364,117 +1384,15 @@ impl Workspace {
             buttons: Rc::clone(&page.dropdown_buttons),
         };
         let ui = &ui;
-        setting_search::category(0);
-        let mut appearance = vec![expander(
-            "theme",
-            Icon::Theme,
-            t!("settings.theme"),
-            t!("settings.theme_desc"),
-            div()
-                .flex()
-                .items_center()
-                .gap(theme::s_12())
-                .when(window.viewport_size().width > theme::scaled_px(920.), |d| {
-                    d.child(
-                        div()
-                            .h(theme::scaled_px(48.))
-                            .rounded(theme::r_8())
-                            .overflow_hidden()
-                            .bg(theme::wash_strong())
-                            .child(mini_window(
-                                TileLook::current(
-                                    (theme::frame(), theme::paper()),
-                                    theme::signal(),
-                                ),
-                                108.,
-                            )),
-                    )
-                })
-                .child(text_summary(theme_label(s.theme, s.dark_shade)))
-                .into_any_element(),
-            page.expanded.contains("theme"),
-            if page.expanded.contains("theme") {
-                theme_body(s, page, window, cx)
-            } else {
-                div().into_any_element()
-            },
-            cx,
-        )];
-        let mut frame = vec![card(
-            Icon::Window,
-            t!("settings.blur_enabled"),
-            Some(t!("settings.blur_enabled_desc")),
-            switch("blur-enabled", s.blur_enabled, |s| {
-                s.blur_enabled = !s.blur_enabled
-            }),
-        )];
-        if s.blur_enabled {
-            frame.push(frame_slider(s, page, false, window));
-            frame.push(frame_slider(s, page, true, window));
-            let (color, label) = s.window_blur_color.map_or_else(
-                || (theme::frame_solid(), t!("tint.none").into_owned()),
-                |rgb| (theme::accent_preview(rgb), color_label(rgb)),
-            );
-            frame.push(expander(
-                "blur-color",
-                Icon::Accent,
-                t!("settings.blur_color"),
-                t!("settings.blur_color_desc"),
-                look_summary(color, label),
-                page.expanded.contains("blur-color"),
-                if page.expanded.contains("blur-color") {
-                    blur_color_body(s)
-                } else {
-                    div().into_any_element()
-                },
-                cx,
-            ));
-        }
-        appearance.extend([
-            font_card(s, page, ui, cx),
-            expander(
-                "accent",
-                Icon::Accent,
-                t!("settings.accent"),
-                t!("settings.accent_desc"),
-                look_summary(theme::signal(), accent_label(s.accent)),
-                page.expanded.contains("accent"),
-                if page.expanded.contains("accent") {
-                    accent_body(s, &page.accent_input, window, cx)
-                } else {
-                    div().into_any_element()
-                },
-                cx,
-            ),
-        ]);
-        let appearance = vec![
-            group(None, appearance),
-            group(Some(t!("settings.group_frame")), {
-                frame.push(expander(
-                    "tint",
-                    Icon::Theme,
-                    t!("settings.tint"),
-                    t!("settings.tint_desc"),
-                    look_summary(theme::tint_preview(tint_color(s)), tint_label(s.tint)),
-                    page.expanded.contains("tint"),
-                    if page.expanded.contains("tint") {
-                        tint_body(s)
-                    } else {
-                        div().into_any_element()
-                    },
-                    cx,
-                ));
-                frame
-            }),
-            group(
-                Some(t!("settings.group_layout")),
-                vec![
-                    // One card, each choice on a row of its own with its name (#230).
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(card(
-                            Icon::Density,
+        match category {
+            APPEARANCE => vec![
+                theme_section(s, page, window, cx),
+                group(Some(t!("settings.group_colors")), color_rows(s, page, window, cx)),
+                group(
+                    Some(t!("settings.group_text")),
+                    vec![
+                        font_card(s, page, ui, cx),
+                        card(
                             t!("settings.ui_scale"),
                             None,
                             choice(
@@ -1484,10 +1402,11 @@ impl Workspace {
                                 |st, v: u32| st.ui_scale = v,
                                 ui,
                             ),
-                        ))
-                        .child(sub_row(
+                        ),
+                        card(
                             t!("settings.list_density"),
-                            choice(
+                            None,
+                            segmented(
                                 "density",
                                 &[
                                     (Density::Compact, t!("density.compact")),
@@ -1496,171 +1415,84 @@ impl Workspace {
                                 ],
                                 s.density,
                                 |st, v| st.density = v,
+                            ),
+                        ),
+                    ],
+                ),
+                group(Some(t!("settings.group_frame")), {
+                    let mut rows = vec![toggle(
+                        "blur-enabled",
+                        t!("settings.blur_enabled"),
+                        Some(t!("settings.blur_enabled_desc")),
+                        s.blur_enabled,
+                        |st| st.blur_enabled = !st.blur_enabled,
+                    )];
+                    if s.blur_enabled {
+                        rows.push(frame_slider(s, page, false, window));
+                        rows.push(frame_slider(s, page, true, window));
+                        rows.push(blur_color_row(s));
+                    }
+                    rows
+                }),
+                group_with(
+                    Some(t!("settings.glass")),
+                    Some(t!("settings.glass_desc")),
+                    glass_rows(&s.glass, page, window),
+                ),
+            ],
+            LAYOUT => vec![
+                group(
+                    Some(t!("settings.group_sidebar")),
+                    vec![
+                        sidebar_icons(s, page, window),
+                        toggle(
+                            "show-workspaces",
+                            t!("settings.show_workspaces"),
+                            None,
+                            s.show_workspaces,
+                            |st| st.show_workspaces = !st.show_workspaces,
+                        ),
+                        toggle(
+                            "show-network-sidebar",
+                            t!("settings.show_network_sidebar"),
+                            None,
+                            s.show_network_sidebar,
+                            |st| st.show_network_sidebar = !st.show_network_sidebar,
+                        ),
+                    ],
+                ),
+                group(
+                    Some(t!("settings.group_tabs")),
+                    vec![
+                        card(
+                            t!("settings.new_tab"),
+                            None,
+                            choice(
+                                "new-tab",
+                                &[
+                                    (NewTabAction::GoToFolder, t!("settings.new_tab_box")),
+                                    (NewTabAction::Home, t!("settings.new_tab_home")),
+                                    (NewTabAction::CurrentFolder, t!("settings.new_tab_here")),
+                                ],
+                                s.new_tab,
+                                |st, v| st.new_tab = v,
                                 ui,
                             ),
-                        ))
-                        .into_any_element(),
-                ],
-            ),
-            disclosure(
-                page,
-                cx,
-                searching,
-                "more-sidebar",
-                "Sidebar and tabs",
-                |_| vec![
-                    sidebar_icons(s, page, window),
-                    card(
-                        Icon::Globe,
-                        t!("settings.show_network_sidebar"),
-                        None,
-                        switch("show-network-sidebar", s.show_network_sidebar, |s| {
-                            s.show_network_sidebar = !s.show_network_sidebar;
-                        }),
-                    ),
-                    card(
-                        Icon::TabOpen,
-                        t!("settings.show_workspaces"),
-                        None,
-                        switch("show-workspaces", s.show_workspaces, |s| {
-                            s.show_workspaces = !s.show_workspaces;
-                        }),
-                    ),
-                    tabs_card(s, ui),
-                ],
-            ),
-        ];
-
-        setting_search::category(1);
-        let files = vec![
-            group(
-                Some(t!("settings.essentials")),
-                vec![
-                    card(
-                        Icon::Trash,
-                        t!("settings.confirm_recycle"),
-                        Some(t!("settings.confirm_recycle_desc")),
-                        switch("confirm-recycle", s.confirm_recycle, |st| {
-                            st.confirm_recycle = !st.confirm_recycle;
-                        }),
-                    ),
-                    card(
-                        Icon::EyeOff,
-                        t!("settings.show_hidden"),
-                        None,
-                        switch("show-hidden", s.show_hidden, |st| {
-                            st.show_hidden = !st.show_hidden;
-                        }),
-                    ),
-                    card(
-                        Icon::FileExt,
-                        t!("settings.show_extensions"),
-                        None,
-                        switch("show-extensions", s.show_extensions, |st| {
-                            st.show_extensions = !st.show_extensions;
-                        }),
-                    ),
-                ],
-            ),
-            group(
-                Some(t!("settings.browsing")),
-                vec![
-                    card(
-                        Icon::Image,
-                        t!("settings.show_thumbnails"),
-                        None,
-                        switch("show-thumbnails", s.show_thumbnails, |st| {
-                            st.show_thumbnails = !st.show_thumbnails;
-                        }),
-                    ),
-                    card(
-                        Icon::Preview,
-                        t!("settings.preview"),
-                        Some(t!("settings.preview_desc")),
-                        preview_controls(s),
-                    ),
-                ],
-            ),
-            disclosure(
-                page,
-                cx,
-                searching,
-                "more-visibility",
-                "Visibility and folder sizes",
-                |_| {
-                    vec![
-                        card(
-                            Icon::EyeOff,
-                            t!("settings.hide_dotfiles"),
-                            Some(t!("settings.hide_dotfiles_desc")),
-                            switch("hide-dotfiles", s.hide_dotfiles, |st| {
-                                st.hide_dotfiles = !st.hide_dotfiles;
-                            }),
+                        ),
+                        toggle(
+                            "one-tab-per-folder",
+                            t!("settings.one_tab_per_folder"),
+                            Some(t!("settings.one_tab_per_folder_desc")),
+                            s.one_tab_per_folder,
+                            |st| st.one_tab_per_folder = !st.one_tab_per_folder,
                         ),
                         card(
-                            Icon::EyeOff,
-                            t!("settings.show_protected"),
-                            Some(t!("settings.show_protected_desc")),
-                            switch("show-protected", s.show_protected, |st| {
-                                st.show_protected = !st.show_protected;
-                            }),
-                        ),
-                        card(
-                            Icon::NetDrive,
-                            t!("settings.network_thumbnails"),
-                            Some(t!("settings.network_thumbnails_desc")),
-                            switch("network-thumbnails", s.network_thumbnails, |st| {
-                                st.network_thumbnails = !st.network_thumbnails;
-                            }),
-                        ),
-                        card(
-                            Icon::Drive,
-                            t!("settings.folder_sizes"),
-                            Some(t!("settings.folder_sizes_desc")),
-                            switch("folder-sizes", s.folder_sizes, |st| {
-                                st.folder_sizes = !st.folder_sizes;
-                            }),
-                        ),
-                    ]
-                },
-            ),
-            disclosure(
-                page,
-                cx,
-                searching,
-                "more-navigation",
-                "Clicking and navigation",
-                |_| {
-                    vec![
-                        card(
-                            Icon::ArrowRight,
-                            t!("settings.single_click"),
-                            Some(t!("settings.single_click_desc")),
-                            switch("single-click", s.single_click, |st| {
-                                st.single_click = !st.single_click;
-                            }),
-                        ),
-                        card(
-                            Icon::Check,
-                            t!("settings.checkboxes"),
-                            Some(t!("settings.checkboxes_desc")),
-                            switch("show-checkboxes", s.show_checkboxes, |st| {
-                                st.show_checkboxes = !st.show_checkboxes;
-                            }),
-                        ),
-                        card(
-                            Icon::ArrowUp,
-                            t!("settings.double_click_up"),
-                            None,
-                            switch("double-click-up", s.double_click_up, |st| {
-                                st.double_click_up = !st.double_click_up;
-                            }),
-                        ),
-                        card(
-                            Icon::ArrowLeft,
                             t!("settings.nav_scope"),
-                            Some(t!("settings.nav_scope_desc")),
-                            choice(
+                            Some(match s.nav_scope {
+                                NavScope::AcrossTabs => t!("settings.nav_scope_desc"),
+                                NavScope::WithinTab => t!("settings.nav_scope_within_desc"),
+                            }),
+                            segmented(
                                 "nav-scope",
                                 &[
                                     (NavScope::AcrossTabs, t!("settings.nav_scope_across")),
@@ -1668,201 +1500,260 @@ impl Workspace {
                                 ],
                                 s.nav_scope,
                                 |st, v| st.nav_scope = v,
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+            FILES => vec![
+                group(
+                    Some(t!("settings.group_shown")),
+                    vec![
+                        toggle(
+                            "show-extensions",
+                            t!("settings.show_extensions"),
+                            None,
+                            s.show_extensions,
+                            |st| st.show_extensions = !st.show_extensions,
+                        ),
+                        toggle(
+                            "show-hidden",
+                            t!("settings.show_hidden"),
+                            None,
+                            s.show_hidden,
+                            |st| st.show_hidden = !st.show_hidden,
+                        ),
+                        toggle(
+                            "hide-dotfiles",
+                            t!("settings.hide_dotfiles"),
+                            Some(t!("settings.hide_dotfiles_desc")),
+                            s.hide_dotfiles,
+                            |st| st.hide_dotfiles = !st.hide_dotfiles,
+                        ),
+                        toggle(
+                            "show-protected",
+                            t!("settings.show_protected"),
+                            Some(t!("settings.show_protected_desc")),
+                            s.show_protected,
+                            |st| st.show_protected = !st.show_protected,
+                        ),
+                        toggle(
+                            "folder-sizes",
+                            t!("settings.folder_sizes"),
+                            Some(t!("settings.folder_sizes_desc")),
+                            s.folder_sizes,
+                            |st| st.folder_sizes = !st.folder_sizes,
+                        ),
+                    ],
+                ),
+                group(
+                    Some(t!("settings.browsing")),
+                    vec![
+                        toggle(
+                            "show-thumbnails",
+                            t!("settings.show_thumbnails"),
+                            None,
+                            s.show_thumbnails,
+                            |st| st.show_thumbnails = !st.show_thumbnails,
+                        ),
+                        toggle(
+                            "network-thumbnails",
+                            t!("settings.network_thumbnails"),
+                            Some(t!("settings.network_thumbnails_desc")),
+                            s.network_thumbnails,
+                            |st| st.network_thumbnails = !st.network_thumbnails,
+                        ),
+                        preview_row(s),
+                    ],
+                ),
+                group(
+                    Some(t!("settings.group_opening")),
+                    vec![
+                        toggle(
+                            "single-click",
+                            t!("settings.single_click"),
+                            Some(t!("settings.single_click_desc")),
+                            s.single_click,
+                            |st| st.single_click = !st.single_click,
+                        ),
+                        toggle(
+                            "show-checkboxes",
+                            t!("settings.checkboxes"),
+                            Some(t!("settings.checkboxes_desc")),
+                            s.show_checkboxes,
+                            |st| st.show_checkboxes = !st.show_checkboxes,
+                        ),
+                        toggle(
+                            "double-click-up",
+                            t!("settings.double_click_up"),
+                            None,
+                            s.double_click_up,
+                            |st| st.double_click_up = !st.double_click_up,
+                        ),
+                        toggle(
+                            "swipe-nav",
+                            t!("settings.swipe_nav"),
+                            Some(t!("settings.swipe_nav_desc")),
+                            s.swipe_nav,
+                            |st| st.swipe_nav = !st.swipe_nav,
+                        ),
+                    ],
+                ),
+                group(Some(t!("settings.group_transfers")), file_ops_rows(s)),
+                group(
+                    Some(t!("settings.group_deleting")),
+                    vec![
+                        toggle(
+                            "confirm-recycle",
+                            t!("settings.confirm_recycle"),
+                            Some(t!("settings.confirm_recycle_desc")),
+                            s.confirm_recycle,
+                            |st| st.confirm_recycle = !st.confirm_recycle,
+                        ),
+                        toggle(
+                            "fast-recycle",
+                            t!("settings.fast_recycle"),
+                            Some(t!("settings.fast_recycle_desc")),
+                            s.fast_recycle,
+                            |st| st.fast_recycle = !st.fast_recycle,
+                        ),
+                        toggle(
+                            "warn-extension",
+                            t!("settings.warn_extension"),
+                            None,
+                            s.warn_extension_change,
+                            |st| st.warn_extension_change = !st.warn_extension_change,
+                        ),
+                    ],
+                ),
+            ],
+            STARTUP => vec![
+                group(
+                    Some(t!("settings.integration")),
+                    vec![
+                        toggle(
+                            "takeover",
+                            t!("settings.takeover"),
+                            Some(t!("settings.takeover_desc")),
+                            s.open_folders_in_arke,
+                            |st| st.open_folders_in_arke = !st.open_folders_in_arke,
+                        ),
+                        needs(
+                            s.open_folders_in_arke,
+                            toggle(
+                                "win-e",
+                                t!("settings.win_e"),
+                                Some(t!("settings.win_e_desc")),
+                                s.win_e_opens_arke,
+                                |st| st.win_e_opens_arke = !st.win_e_opens_arke,
+                            ),
+                        ),
+                    ],
+                ),
+                group(
+                    Some(t!("settings.launch")),
+                    vec![
+                        card(
+                            t!("settings.start"),
+                            None,
+                            choice(
+                                "start",
+                                &[
+                                    (StartLocation::HomePage, t!("home.title")),
+                                    (StartLocation::Home, t!("settings.start_home")),
+                                    (StartLocation::Desktop, t!("place.desktop")),
+                                    (StartLocation::LastFolder, t!("settings.start_last")),
+                                    (StartLocation::LastSession, t!("settings.start_session")),
+                                ],
+                                s.start_location,
+                                |st, v| st.start_location = v,
                                 ui,
                             ),
                         ),
-                        card(
-                            Icon::ArrowRight,
-                            t!("settings.swipe_nav"),
-                            Some(t!("settings.swipe_nav_desc")),
-                            switch("swipe-nav", s.swipe_nav, |st| {
-                                st.swipe_nav = !st.swipe_nav;
-                            }),
-                        ),
-                    ]
-                },
-            ),
-            disclosure(
-                page,
-                cx,
-                searching,
-                "more-transfers",
-                "Copy, move and delete",
-                |_| {
-                    let mut rows = file_ops_rows(s);
-                    rows.extend([
-                        card(
-                            Icon::Trash,
-                            t!("settings.fast_recycle"),
-                            Some(t!("settings.fast_recycle_desc")),
-                            switch("fast-recycle", s.fast_recycle, |st| {
-                                st.fast_recycle = !st.fast_recycle;
-                            }),
-                        ),
-                        card(
-                            Icon::Rename,
-                            t!("settings.warn_extension"),
-                            None,
-                            switch("warn-extension", s.warn_extension_change, |st| {
-                                st.warn_extension_change = !st.warn_extension_change;
-                            }),
-                        ),
-                    ]);
-                    rows
-                },
-            ),
-        ];
-
-        setting_search::category(2);
-        let startup = vec![
-            group(
-                Some(t!("settings.integration")),
-                vec![
-                    div()
-                        .rounded(theme::r_12())
-                        .bg(theme::signal_wash())
-                        .child(card(
-                            Icon::Folder,
-                            t!("settings.takeover"),
-                            Some(t!("settings.takeover_desc")),
-                            switch("takeover", s.open_folders_in_arke, |st| {
-                                st.open_folders_in_arke = !st.open_folders_in_arke;
-                            }),
-                        ))
-                        .into_any_element(),
-                    card(
-                        Icon::Power,
-                        t!("settings.keep_running"),
-                        Some(t!("settings.keep_running_desc")),
-                        switch("keep-running", s.keep_running, |st| {
-                            st.keep_running = !st.keep_running;
-                        }),
-                    ),
-                ],
-            ),
-            group(
-                Some(t!("settings.launch")),
-                vec![
-                    card(
-                        Icon::WindowStart,
-                        t!("settings.start"),
-                        None,
-                        choice(
-                            "start",
-                            &[
-                                (StartLocation::HomePage, t!("home.title")),
-                                (StartLocation::Home, t!("settings.start_home")),
-                                (StartLocation::Desktop, t!("place.desktop")),
-                                (StartLocation::LastFolder, t!("settings.start_last")),
-                                (StartLocation::LastSession, t!("settings.start_session")),
-                            ],
-                            s.start_location,
-                            |st, v| st.start_location = v,
-                            ui,
-                        ),
-                    ),
-                ],
-            ),
-            disclosure(
-                page,
-                cx,
-                searching,
-                "more-startup",
-                "Sign-in, tray, windows and shortcuts",
-                |_| {
-                    let mut rows = vec![
-                        needs(
-                            s.open_folders_in_arke,
-                            card(
-                                Icon::Explorer,
-                                t!("settings.win_e"),
-                                Some(t!("settings.win_e_desc")),
-                                switch("win-e", s.win_e_opens_arke, |st| {
-                                    st.win_e_opens_arke = !st.win_e_opens_arke;
-                                }),
-                            ),
-                        ),
-                        card(
-                            Icon::TabOpen,
+                        toggle(
+                            "single-window",
                             t!("settings.single_window"),
                             Some(t!("settings.single_window_desc")),
-                            switch("single-window", s.single_window, |st| {
-                                st.single_window = !st.single_window;
-                            }),
+                            s.single_window,
+                            |st| st.single_window = !st.single_window,
                         ),
-                        card(
-                            Icon::Bolt,
+                    ],
+                ),
+                group(Some(t!("settings.group_background")), {
+                    let mut rows = vec![
+                        toggle(
+                            "keep-running",
+                            t!("settings.keep_running"),
+                            Some(t!("settings.keep_running_desc")),
+                            s.keep_running,
+                            |st| st.keep_running = !st.keep_running,
+                        ),
+                        toggle(
+                            "autostart",
                             t!("settings.autostart"),
                             Some(t!("settings.autostart_desc")),
-                            switch("autostart", s.autostart, |st| {
-                                st.autostart = !st.autostart;
-                            }),
+                            s.autostart,
+                            |st| st.autostart = !st.autostart,
                         ),
-                        card(
-                            Icon::Tray,
+                        toggle(
+                            "tray-icon",
                             t!("settings.tray"),
                             None,
-                            switch("tray-icon", s.tray_icon, |st| {
-                                st.tray_icon = !st.tray_icon;
-                            }),
+                            s.tray_icon,
+                            |st| st.tray_icon = !st.tray_icon,
                         ),
                     ];
                     if !crate::update::installed_by_setup() {
-                        rows.push(card(
-                            Icon::WindowStart,
+                        rows.push(toggle(
+                            "start-menu",
                             t!("settings.start_menu"),
                             Some(t!("settings.start_menu_desc")),
-                            switch("start-menu", s.start_menu, |st| {
+                            s.start_menu,
+                            |st| {
                                 st.start_menu = !st.start_menu;
                                 st.start_menu_offered = true;
-                            }),
+                            },
                         ));
                     }
                     rows
-                },
-            ),
-        ];
-
-        setting_search::category(ABOUT);
-        let about = vec![
-            about_header(),
-            group(
-                None,
-                vec![
-                    super::update_page::update_card(s, page.expanded.contains("update"), cx),
-                    card(
-                        Icon::Bolt,
-                        t!("whats_new.title"),
-                        Some(t!("whats_new.desc")),
-                        text_button(
-                            "whats-new-show",
-                            t!("whats_new.open"),
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.open_whats_new(
-                                    super::whats_new_page::Mode::Browse,
-                                    window,
-                                    cx,
-                                );
-                            }),
+                }),
+            ],
+            ABOUT => vec![
+                about_header().into(),
+                group(
+                    Some(t!("settings.group_updates")),
+                    {
+                        let mut rows = super::update_page::update_rows(s, cx);
+                        rows.extend([
+                        card(
+                            t!("whats_new.title"),
+                            Some(t!("whats_new.desc")),
+                            text_button(
+                                "whats-new-show",
+                                t!("whats_new.open"),
+                                cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.open_whats_new(
+                                        super::whats_new_page::Mode::Browse,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
                         ),
-                    ),
-                ],
-            ),
-            disclosure(
-                page,
-                cx,
-                searching,
-                "more-maintenance",
-                "Backup and maintenance",
-                |cx| {
-                    let report = super::report_page::report_card(
-                        page.expanded.contains("report"),
-                        &page.report_scroll,
-                        &page.report_scrollbar,
-                        cx,
-                    );
-                    let backup_open = page.expanded.contains("backup");
-                    let backup = if backup_open {
+                        toggle(
+                            "whats-new-auto",
+                            t!("whats_new.auto"),
+                            Some(t!("whats_new.auto_desc")),
+                            s.whats_new_auto,
+                            |st| st.whats_new_auto = !st.whats_new_auto,
+                        ),
+                        ]);
+                        rows
+                    },
+                ),
+                group(Some(t!("settings.group_your_settings")), {
+                    let open = page.expanded.contains("backup");
+                    let body = if open {
                         super::backup::backup_body(
                             page.backup.as_ref(),
                             &page.import_input,
@@ -1873,19 +1764,24 @@ impl Workspace {
                         div().into_any_element()
                     };
                     vec![
-                        card(
-                            Icon::Bolt,
-                            t!("whats_new.auto"),
-                            Some(t!("whats_new.auto_desc")),
-                            switch("whats-new-auto", s.whats_new_auto, |st| {
-                                st.whats_new_auto = !st.whats_new_auto;
-                            }),
+                        expander(
+                            "backup",
+                            t!("backup.title"),
+                            t!("backup.desc"),
+                            super::backup::backup_summary(),
+                            open,
+                            body,
+                            cx,
                         ),
-                        card(
-                            Icon::FileExt,
-                            t!("settings.settings_file"),
-                            crate::settings::default_path()
-                                .map(|p| Cow::Owned(p.display().to_string())),
+                        row(
+                            None,
+                            t!("settings.settings_file").into_owned().into(),
+                            crate::settings::default_path().map(|p| {
+                                div()
+                                    .truncate()
+                                    .child(row_desc(p.display().to_string().into()))
+                                    .into_any_element()
+                            }),
                             text_button(
                                 "reveal-settings",
                                 t!("settings.open_folder"),
@@ -1894,222 +1790,175 @@ impl Workspace {
                                 }),
                             ),
                         ),
-                        report,
-                        expander(
-                            "backup",
-                            Icon::Restore,
-                            t!("backup.title"),
-                            t!("backup.desc"),
-                            super::backup::backup_summary(),
-                            backup_open,
-                            backup,
+                    ]
+                }),
+                group(
+                    Some(t!("settings.group_help")),
+                    vec![
+                        super::report_page::report_card(
+                            page.expanded.contains("report"),
+                            &page.report_scroll,
+                            &page.report_scrollbar,
                             cx,
                         ),
                         super::uninstall_page::uninstall_card(cx),
-                    ]
-                },
-            ),
-        ];
-        let mut sections = vec![
-            (t!("settings.appearance"), Icon::Theme, appearance),
-            (t!("settings.files"), Icon::FileExt, files),
-            (t!("settings.startup"), Icon::Power, startup),
-            (t!("settings.about"), Icon::Info, about),
-        ];
-        debug_assert_eq!(sections.len(), BASIC_SETTINGS_SECTIONS);
-        if page.show_advanced || searching {
-            setting_search::category(4);
-            sections.extend([
-                (
-                    t!("settings.sorting"),
-                    Icon::Sort,
+                    ],
+                ),
+            ],
+            SORTING => vec![
+                group(
+                    Some(t!("settings.group_new_tabs")),
                     vec![
-                        group(
-                            Some(t!("settings.group_new_tabs")),
-                            vec![
-                                card(
-                                    Icon::ViewList,
-                                    t!("settings.default_view"),
-                                    None,
-                                    choice(
-                                        "default-view",
-                                        &[
-                                            (ViewMode::Details, t!("settings.view_details")),
-                                            (ViewMode::Icons, t!("settings.view_icons")),
-                                            (ViewMode::Columns, t!("settings.view_columns")),
-                                        ],
-                                        s.default_view,
-                                        |st, v| st.default_view = v,
-                                        ui,
-                                    ),
-                                ),
-                                card(
-                                    Icon::Sort,
-                                    t!("settings.sort_by"),
-                                    // With per-folder memory on, the default reaches folders, not tabs
-                                    Some(if s.remember_folder_views {
-                                        t!("settings.sort_by_desc_folders")
-                                    } else {
-                                        t!("settings.sort_by_desc")
-                                    }),
-                                    choice(
-                                        "sort-by",
-                                        &[
-                                            (SortBy::Name, t!("col.name")),
-                                            (SortBy::Modified, t!("col.modified")),
-                                            (SortBy::Type, t!("col.type")),
-                                            (SortBy::Size, t!("col.size")),
-                                            (SortBy::Created, t!("col.created")),
-                                        ],
-                                        s.sort_by,
-                                        |st, v| st.sort_by = v,
-                                        ui,
-                                    ),
-                                ),
-                                card(
-                                    Icon::ArrowUp,
-                                    t!("settings.sort_direction"),
-                                    None,
-                                    choice(
-                                        "sort-direction",
-                                        &[
-                                            (false, t!("settings.ascending")),
-                                            (true, t!("settings.descending")),
-                                        ],
-                                        s.sort_descending,
-                                        |st, v| st.sort_descending = v,
-                                        ui,
-                                    ),
-                                ),
-                                card(
-                                    Icon::Subfolders,
-                                    t!("settings.folders"),
-                                    None,
-                                    choice(
-                                        "folders",
-                                        &[
-                                            (FolderOrder::First, t!("settings.folders_first")),
-                                            (FolderOrder::Mixed, t!("settings.folders_mixed")),
-                                        ],
-                                        s.folders,
-                                        |st, v| st.folders = v,
-                                        ui,
-                                    ),
-                                ),
-                            ],
+                        card(
+                            t!("settings.default_view"),
+                            None,
+                            segmented(
+                                "default-view",
+                                &[
+                                    (ViewMode::Details, t!("settings.view_details")),
+                                    (ViewMode::Icons, t!("settings.view_icons")),
+                                    (ViewMode::Columns, t!("settings.view_columns")),
+                                ],
+                                s.default_view,
+                                |st, v| st.default_view = v,
+                            ),
                         ),
-                        group(
-                            Some(t!("settings.group_folder_views")),
-                            vec![folder_views_card(s, cx)],
+                        card(
+                            t!("settings.sort_by"),
+                            // With per-folder memory on, the default reaches folders, not tabs
+                            Some(if s.remember_folder_views {
+                                t!("settings.sort_by_desc_folders")
+                            } else {
+                                t!("settings.sort_by_desc")
+                            }),
+                            choice(
+                                "sort-by",
+                                &[
+                                    (SortBy::Name, t!("col.name")),
+                                    (SortBy::Modified, t!("col.modified")),
+                                    (SortBy::Type, t!("col.type")),
+                                    (SortBy::Size, t!("col.size")),
+                                    (SortBy::Created, t!("col.created")),
+                                ],
+                                s.sort_by,
+                                |st, v| st.sort_by = v,
+                                ui,
+                            ),
                         ),
-                        group(
-                            Some(t!("settings.grouping")),
-                            vec![
-                                card(
-                                    Icon::Folder,
-                                    t!("settings.group_downloads"),
-                                    None,
-                                    switch("group-downloads", s.group_downloads, |st| {
-                                        st.group_downloads = !st.group_downloads;
-                                    }),
-                                ),
-                                card(
-                                    Icon::ViewList,
-                                    t!("settings.group_rows"),
-                                    Some(t!("settings.group_rows_desc")),
-                                    switch("group-rows", s.group_rows, |st| {
-                                        st.group_rows = !st.group_rows;
-                                    }),
-                                ),
-                            ],
+                        card(
+                            t!("settings.sort_direction"),
+                            None,
+                            segmented(
+                                "sort-direction",
+                                &[
+                                    (false, t!("settings.ascending")),
+                                    (true, t!("settings.descending")),
+                                ],
+                                s.sort_descending,
+                                |st, v| st.sort_descending = v,
+                            ),
                         ),
-                        disclosure(
-                            page,
-                            cx,
-                            searching,
-                            "more-details",
-                            "Columns, dates and units",
-                            |_| {
-                                vec![
-                                    card(
-                                        Icon::Info,
-                                        t!("settings.selection_summary"),
-                                        None,
-                                        choice(
-                                            "selection-summary-location",
-                                            &[
-                                                (false, t!("settings.selection_top")),
-                                                (true, t!("settings.selection_bottom")),
-                                            ],
-                                            s.selection_bottom_right,
-                                            |st, value| st.selection_bottom_right = value,
-                                            ui,
-                                        ),
-                                    ),
-                                    card(
-                                        Icon::ViewColumns,
-                                        t!("settings.columns"),
-                                        Some(t!("settings.columns_desc")),
-                                        column_toggles(s),
-                                    ),
-                                    card(
-                                        Icon::Info,
-                                        t!("settings.dates"),
-                                        None,
-                                        choice(
-                                            "dates",
-                                            &[
-                                                (false, t!("settings.dates_short")),
-                                                (true, t!("settings.dates_full")),
-                                            ],
-                                            s.full_dates,
-                                            |st, v| st.full_dates = v,
-                                            ui,
-                                        ),
-                                    ),
-                                    card(
-                                        Icon::Drive,
-                                        t!("settings.size_units"),
-                                        None,
-                                        choice(
-                                            "size-units",
-                                            &[
-                                                (false, t!("settings.size_units_binary")),
-                                                (true, t!("settings.size_units_decimal")),
-                                            ],
-                                            s.decimal_sizes,
-                                            |st, v| st.decimal_sizes = v,
-                                            ui,
-                                        ),
-                                    ),
-                                    card(
-                                        Icon::Subfolders,
-                                        t!("settings.details_tree"),
-                                        Some(t!("settings.details_tree_desc")),
-                                        switch("details-tree", s.details_tree, |st| {
-                                            st.details_tree = !st.details_tree;
-                                        }),
-                                    ),
-                                ]
-                            },
+                        card(
+                            t!("settings.folders"),
+                            None,
+                            segmented(
+                                "folders",
+                                &[
+                                    (FolderOrder::First, t!("settings.folders_first")),
+                                    (FolderOrder::Mixed, t!("settings.folders_mixed")),
+                                ],
+                                s.folders,
+                                |st, v| st.folders = v,
+                            ),
+                        ),
+                        folder_views_card(s, cx),
+                    ],
+                ),
+                group(
+                    Some(t!("settings.grouping")),
+                    vec![
+                        toggle(
+                            "group-downloads",
+                            t!("settings.group_downloads"),
+                            None,
+                            s.group_downloads,
+                            |st| st.group_downloads = !st.group_downloads,
+                        ),
+                        toggle(
+                            "group-rows",
+                            t!("settings.group_rows"),
+                            Some(t!("settings.group_rows_desc")),
+                            s.group_rows,
+                            |st| st.group_rows = !st.group_rows,
                         ),
                     ],
                 ),
-                (t!("settings.search"), Icon::Search, {
-                    setting_search::category(5);
-                    search_page(s, cx)
-                }),
-                (t!("settings.context_menu"), Icon::Menu, {
-                    setting_search::category(6);
-                    super::menuprefs::menu_section(s, &page.app_input, window, cx)
-                }),
-                (t!("settings.shortcuts"), Icon::Bolt, {
-                    setting_search::category(7);
-                    super::shortcuts::section(&s.shortcuts, &page.shortcuts, window, cx)
-                }),
-            ]);
+                group(
+                    Some(t!("settings.group_details")),
+                    vec![
+                        columns_row(s),
+                        toggle(
+                            "details-tree",
+                            t!("settings.details_tree"),
+                            Some(t!("settings.details_tree_desc")),
+                            s.details_tree,
+                            |st| st.details_tree = !st.details_tree,
+                        ),
+                        card(
+                            t!("settings.dates"),
+                            Some(if s.full_dates {
+                                t!("settings.dates_full_example")
+                            } else {
+                                t!("settings.dates_short_example")
+                            }),
+                            segmented(
+                                "dates",
+                                &[
+                                    (false, t!("settings.dates_short")),
+                                    (true, t!("settings.dates_full")),
+                                ],
+                                s.full_dates,
+                                |st, v| st.full_dates = v,
+                            ),
+                        ),
+                        card(
+                            t!("settings.size_units"),
+                            Some(if s.decimal_sizes {
+                                t!("settings.size_units_decimal_desc")
+                            } else {
+                                t!("settings.size_units_binary_desc")
+                            }),
+                            segmented(
+                                "size-units",
+                                &[
+                                    (false, t!("settings.size_units_binary")),
+                                    (true, t!("settings.size_units_decimal")),
+                                ],
+                                s.decimal_sizes,
+                                |st, v| st.decimal_sizes = v,
+                            ),
+                        ),
+                        card(
+                            t!("settings.selection_summary"),
+                            None,
+                            segmented(
+                                "selection-summary-location",
+                                &[
+                                    (false, t!("settings.selection_top")),
+                                    (true, t!("settings.selection_bottom")),
+                                ],
+                                s.selection_bottom_right,
+                                |st, value| st.selection_bottom_right = value,
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+            SEARCH => search_page(s, cx),
+            MENU => super::menuprefs::menu_section(s, &page.app_input, window, cx),
+            SHORTCUTS => super::shortcuts::section(&s.shortcuts, &page.shortcuts, window, cx),
+            _ => unreachable!("invalid settings category"),
         }
-        sections
     }
 
     /// Checks again whether QuickLook is running or installed, in the background, and redraws if
@@ -2147,74 +1996,45 @@ impl Workspace {
     }
 }
 
-/// A line under a card's title row for one more of its choices: lined up with the title, without
-/// an icon of its own.
-fn sub_row(title: Cow<'static, str>, control: AnyElement) -> AnyElement {
-    let a11y = crate::a11y::active();
-    let title = SharedString::from(title.into_owned());
-    let target = setting_search::record(&title, "", None);
-    let row = div()
-        .pl(theme::s_16() + icon_col() + theme::s_16())
-        .pr(theme::s_16())
-        .pb(theme::s_12())
-        .flex()
-        .items_center()
-        .gap(theme::s_16())
-        .when(a11y, |d| d.child(crate::a11y::label_scope(title.clone())))
-        .child(row_text(title, None))
-        .child(div().flex_none().child(control))
-        .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
-        .into_any_element();
-    setting_search::anchor(row, target)
-}
-
-/// Tab behavior settings.
-fn tabs_card(s: &Settings, ui: &Ui) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .child(card(
-            Icon::TabNew,
-            t!("settings.one_tab_per_folder"),
-            None,
-            switch("one-tab-per-folder", s.one_tab_per_folder, |st| {
-                st.one_tab_per_folder = !st.one_tab_per_folder;
-            }),
-        ))
-        .child(sub_row(
-            t!("settings.new_tab"),
-            choice(
-                "new-tab",
-                &[
-                    (NewTabAction::GoToFolder, t!("settings.new_tab_box")),
-                    (NewTabAction::Home, t!("settings.new_tab_home")),
-                    (NewTabAction::CurrentFolder, t!("settings.new_tab_here")),
-                ],
-                s.new_tab,
-                |st, v| st.new_tab = v,
-                ui,
-            ),
-        ))
-        .into_any_element()
-}
-
 /// The preview pane switch, and when QuickLook (QL-Win) is running or installed, a chip beside it
 /// that hands Space to QuickLook (kept in this row rather than a row of its own).
-fn preview_controls(s: &crate::settings::Settings) -> AnyElement {
-    let toggle = switch("preview", s.preview_pane, |st| {
-        st.preview_pane = !st.preview_pane;
+fn preview_row(s: &Settings) -> AnyElement {
+    let chip = crate::quicklook::available().then(|| {
+        let tip = match crate::quicklook::exe() {
+            Some(exe) => t!("settings.space_quicklook_tip", path = exe.display()).into_owned(),
+            None => t!("settings.space_quicklook_tip_running").into_owned(),
+        };
+        chip(
+            "space-quicklook",
+            t!("settings.space_quicklook"),
+            s.space_quicklook,
+            |cx| set(cx, |st| st.space_quicklook = !st.space_quicklook),
+        )
+        .tooltip(super::tooltip(tip))
+        .into_any_element()
     });
-    if !crate::quicklook::available() {
-        return toggle;
-    }
-    let on = s.space_quicklook;
-    let tip = SharedString::from(match crate::quicklook::exe() {
-        Some(exe) => t!("settings.space_quicklook_tip", path = exe.display()).into_owned(),
-        None => t!("settings.space_quicklook_tip_running").into_owned(),
-    });
-    let chip = div()
-        .id("space-quicklook")
-        .a11y_toggle(tip.clone(), on)
+    toggle_with(
+        "preview",
+        None,
+        t!("settings.preview"),
+        Some(t!("settings.preview_desc")),
+        s.preview_pane,
+        chip,
+        |st| st.preview_pane = !st.preview_pane,
+    )
+}
+
+/// A choice of its own in a row of several: accent colored while it is on.
+fn chip(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    flip: impl Fn(&mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .a11y_toggle(label.clone(), on)
         .h(theme::s_24())
         .px(theme::s_12())
         .flex()
@@ -2223,29 +2043,74 @@ fn preview_controls(s: &crate::settings::Settings) -> AnyElement {
         .border_1()
         .cursor_pointer()
         .text_size(theme::fs_12())
-        .tooltip(super::tooltip(tip))
         .when(on, |d| {
             d.bg(theme::signal_wash())
                 .border_color(theme::signal_line())
                 .text_color(theme::text())
         })
         .when(!on, |d| {
-            d.border_color(theme::line_strong())
-                .text_color(theme::text_subtle())
-                .hover(|s| s.bg(theme::wash()))
+            theme::soft_button(d)
+                .border_color(theme::clear())
+                .text_color(theme::text_muted())
         })
-        .child(t!("settings.space_quicklook").into_owned())
-        .on_click(|_, _, cx| set(cx, |st| st.space_quicklook = !st.space_quicklook));
+        .child(label)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            flip(cx);
+        })
+}
+
+/// Gho's version and update status under the category list; opens About.
+fn nav_footer(cx: &mut Context<Workspace>) -> AnyElement {
+    let (status, news) = super::update_page::short_status(cx);
+    let name = format!("Gho {}", crate::build_info::VERSION);
     div()
+        .id("settings-version")
+        .debug_selector(|| "settings-version".to_owned())
+        .a11y_button(name.clone())
+        .flex_none()
+        .relative()
+        .p(theme::s_12())
         .flex()
         .items_center()
         .gap(theme::s_12())
-        .child(chip)
-        .child(toggle)
+        .rounded(theme::r_8())
+        .bg(theme::tile())
+        .cursor_pointer()
+        .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
+        .child(crate::brand::mark(theme::scaled_px(30.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(theme::fs_13())
+                        .font_weight(theme::FW_STRONG)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(theme::fs_12())
+                        .text_color(if news { theme::signal() } else { theme::text_subtle() })
+                        .child(status),
+                ),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(page) = &mut this.settings_panel {
+                page.search.update(cx, |input, cx| input.set_text("", cx));
+                page.show_category(ABOUT);
+            }
+            cx.notify();
+        }))
         .into_any_element()
 }
 
-/// About header: the app mark, the name and the version. The only place the version is shown.
+/// About header: the app mark, the name and the full version.
 fn about_header() -> AnyElement {
     div()
         .pt(theme::s_8())
@@ -2311,12 +2176,7 @@ fn about_legal() -> AnyElement {
                 .rounded(theme::r_8())
                 .hover(|d| d.bg(theme::wash()))
                 .cursor_pointer()
-                .child(
-                    svg()
-                        .path(Icon::GitHub.path())
-                        .size(theme::icon())
-                        .text_color(theme::signal()),
-                )
+                .map(|d| row_icon(d, Icon::GitHub, theme::signal()))
                 .on_click(|_, _, cx| {
                     super::update_page::open_url("https://github.com/woguh/Gho", cx)
                 }),
@@ -2370,245 +2230,544 @@ fn open_licenses() {
     });
 }
 
-/// Only build secondary controls when opened. Search still indexes the hidden
-/// rows and reopens the containing section before jumping to a matching row.
-fn disclosure(
-    page: &SettingsPage,
-    cx: &mut Context<Workspace>,
-    searching: bool,
-    id: &'static str,
-    title: &'static str,
-    build: impl FnOnce(&mut Context<Workspace>) -> Vec<AnyElement>,
-) -> AnyElement {
-    let open = page.expanded.contains(id);
-    let rows = if open || searching {
-        setting_search::disclosure(Some(id));
-        let rows = build(cx);
-        setting_search::disclosure(None);
-        rows
-    } else {
-        Vec::new()
-    };
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .a11y_lazy(gpui::Role::Button, || title.to_owned())
-                .aria_expanded(open)
-                .flex()
-                .items_center()
-                .gap(theme::s_8())
-                .px(theme::s_12())
-                .py(theme::s_8())
-                .min_h(theme::h_row())
-                .text_size(theme::fs_13())
-                .font_weight(theme::FW_STRONG)
-                .text_color(if open {
-                    theme::text()
-                } else {
-                    theme::text_muted()
-                })
-                .rounded(theme::r_8())
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
-                .child(
-                    svg()
-                        .path(Icon::ChevronRight.path())
-                        .size(theme::icon_sm())
-                        .flex_none()
-                        .when(open, |s| {
-                            s.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                                std::f32::consts::FRAC_PI_2,
-                            )))
-                        }),
-                )
-                .child(div().flex_1().min_w_0().child(title))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(page) = &mut this.settings_panel {
-                        page.wheel.cancel();
-                        page.search_jump = None;
-                        page.dropdown = None;
-                        if !page.expanded.remove(id) {
-                            page.expanded.insert(id);
-                        }
-                        cx.notify();
-                    }
-                })),
-        )
-        .when(open, |d| {
-            d.child(
-                div()
-                    .child(group(None, rows))
-                    .with_animation((id, 1usize), anim(), |el, t| {
-                        crate::motion::slide_in(el, t, 0., -ANIM_SLIDE)
-                    }),
-            )
-        })
-        .into_any_element()
+/// The arrow at the end of a row that opens: down when closed, up when open.
+fn expand_arrow(id: &'static str, open: bool) -> impl IntoElement {
+    crate::motion::open_arrow((id, 3usize), open, theme::icon_sm(), theme::text_subtle())
 }
 
 /// Copy and move engine: the same-drive queue, verify after copy, and TeraCopy (only offered when
 /// it is installed; found in the background at startup).
-fn file_ops_rows(s: &crate::settings::Settings) -> Vec<AnyElement> {
+fn file_ops_rows(s: &Settings) -> Vec<AnyElement> {
     let mut rows = vec![
-        card(
-            Icon::Copy,
-            t!("settings.fast_copy"),
-            None,
-            switch("fast-copy", s.fast_copy, |st| st.fast_copy = !st.fast_copy),
-        ),
-        card(
-            Icon::Drive,
+        toggle("fast-copy", t!("settings.fast_copy"), None, s.fast_copy, |st| {
+            st.fast_copy = !st.fast_copy;
+        }),
+        toggle(
+            "queue-same-drive",
             t!("settings.queue_same_drive"),
             Some(t!("settings.queue_same_drive_desc")),
-            switch("queue-same-drive", s.queue_same_drive, |st| {
-                st.queue_same_drive = !st.queue_same_drive;
-            }),
+            s.queue_same_drive,
+            |st| st.queue_same_drive = !st.queue_same_drive,
         ),
-        card(
-            Icon::Check,
+        toggle(
+            "verify-copies",
             t!("settings.verify_copies"),
             Some(t!("settings.verify_copies_desc")),
-            switch("verify-copies", s.verify_copies, |st| {
-                st.verify_copies = !st.verify_copies;
-            }),
+            s.verify_copies,
+            |st| st.verify_copies = !st.verify_copies,
         ),
     ];
     if let Some(exe) = crate::teracopy::found() {
-        rows.push(card(
-            Icon::Copy,
+        rows.push(toggle(
+            "use-teracopy",
             t!("settings.use_teracopy"),
             Some(t!("settings.use_teracopy_desc", path = exe.display())),
-            switch("use-teracopy", s.use_teracopy, |st| {
-                st.use_teracopy = !st.use_teracopy;
-            }),
+            s.use_teracopy,
+            |st| st.use_teracopy = !st.use_teracopy,
         ));
     }
     rows
 }
 
-/// A settings group: small heading, one box, hairlines between rows, as in Windows 11 Settings.
-pub(super) fn group(title: Option<Cow<'static, str>>, rows: Vec<AnyElement>) -> AnyElement {
+/// One section of a category: what the links at the top call it, and its heading and card.
+pub(super) struct Section {
+    title: Option<SharedString>,
+    body: AnyElement,
+}
+
+impl Section {
+    pub(super) fn new(title: Cow<'static, str>, body: AnyElement) -> Self {
+        Self { title: Some(title.into_owned().into()), body }
+    }
+}
+
+impl From<AnyElement> for Section {
+    fn from(body: AnyElement) -> Self {
+        Self { title: None, body }
+    }
+}
+
+/// Where each section of the shown category starts on the page, as last laid out.
+type SectionTops = Rc<std::cell::RefCell<Vec<gpui::Pixels>>>;
+
+/// Notes where section `ix` starts, unscrolled. Outside [`VisibleSetting`], so sections further
+/// down the page are known as well.
+fn section_mark(ix: usize, tops: SectionTops, scroll: ScrollHandle) -> AnyElement {
+    canvas(
+        move |bounds, _, _| {
+            let top = bounds.top() - scroll.bounds().top() - scroll.offset().y;
+            let mut tops = tops.borrow_mut();
+            if tops.len() <= ix {
+                tops.resize(ix + 1, px(0.));
+            }
+            tops[ix] = top;
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .size_0()
+    .into_any_element()
+}
+
+/// The section at the top of the page: the last one that has reached it, or the one just picked
+/// while the page is too short to bring it up there.
+fn section_at(tops: &[gpui::Pixels], scroll: &ScrollHandle, picked: Option<usize>) -> usize {
+    let offset = -scroll.offset().y;
+    if let Some(picked) = picked
+        && tops
+            .get(picked)
+            .is_some_and(|top| section_offset(*top).min(scroll.max_offset().y) == offset)
+    {
+        return picked;
+    }
+    tops.iter()
+        .rposition(|top| section_offset(*top) <= offset + theme::s_24())
+        .unwrap_or(0)
+}
+
+/// How far the page scrolls to put a section that starts at `top` under its upper edge.
+fn section_offset(top: gpui::Pixels) -> gpui::Pixels {
+    (top - theme::s_8()).max(px(0.))
+}
+
+/// A settings group: a heading and one card of rows.
+pub(super) fn group(title: Option<Cow<'static, str>>, rows: Vec<AnyElement>) -> Section {
     group_with(title, None, rows)
 }
 
-/// [`group`] with a one-line note under the heading (outside the box, so every row in the box
-/// keeps the same row format).
+/// [`group`] with a one-line note under the heading.
 pub(super) fn group_with(
     title: Option<Cow<'static, str>>,
     note: Option<Cow<'static, str>>,
     rows: Vec<AnyElement>,
-) -> AnyElement {
-    let rows = rows.into_iter().enumerate().map(|(ix, row)| {
-        VisibleSetting(
-            div()
-                .when(ix > 0, |d| d.mt(px(1.)))
-                .child(row)
-                .into_any_element(),
-        )
-    });
-    let heading = (title.is_some() || note.is_some()).then(|| {
-        div()
-            .pt(theme::s_12())
-            .pb(theme::s_8())
-            .px(theme::s_8())
-            .flex()
-            .flex_col()
-            .gap(theme::s_2())
-            .children(title.map(|t| {
-                div()
-                    .text_size(theme::fs_13())
-                    .font_weight(theme::FW_STRONG)
-                    .text_color(theme::text_muted())
-                    .child(SharedString::from(t.into_owned()))
-            }))
-            .children(note.map(|n| {
-                div()
-                    .text_size(theme::fs_12())
-                    .text_color(theme::text_subtle())
-                    .child(SharedString::from(n.into_owned()))
-            }))
-    });
-    div()
+) -> Section {
+    let body = div()
         .flex()
         .flex_col()
-        .children(heading)
+        .children(title.clone().map(|title| heading(title, note, None)))
+        .child(rows_card(rows))
+        .into_any_element();
+    match title {
+        Some(title) => Section::new(title, body),
+        None => body.into(),
+    }
+}
+
+/// A section's heading: its name, an optional note under it and an optional button at the end.
+pub(super) fn heading(
+    title: Cow<'static, str>,
+    note: Option<Cow<'static, str>>,
+    action: Option<AnyElement>,
+) -> AnyElement {
+    div()
+        .pb(theme::s_8())
+        .px(theme::s_4())
+        .flex()
+        .items_center()
+        .gap(theme::s_12())
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
-                .rounded(theme::r_12())
-                .bg(theme::card())
-                .overflow_hidden()
-                .children(rows),
+                .gap(theme::s_2())
+                .child(
+                    div()
+                        .text_size(theme::fs_14())
+                        .font_weight(theme::FW_STRONG)
+                        .child(SharedString::from(title.into_owned())),
+                )
+                .children(note.map(row_desc)),
         )
+        .children(action)
         .into_any_element()
 }
 
-/// A settings row: icon, name (and short description), control on the right. Used inside [`group`].
+/// The card around a section's rows. Rows keep a little distance from its edge, so the light
+/// behind the one under the pointer stays inside the rounded corners.
+pub(super) fn rows_card(rows: Vec<AnyElement>) -> AnyElement {
+    div()
+        .p(theme::s_4())
+        .flex()
+        .flex_col()
+        .rounded(theme::r_12())
+        .bg(theme::tile())
+        .children(rows.into_iter().map(VisibleSetting))
+        .into_any_element()
+}
+
+/// A settings row: name (and short description), control on the right. Used inside [`group`].
 pub(super) fn card(
-    icon: Icon,
     title: impl Into<SharedString>,
     desc: Option<Cow<'static, str>>,
     control: AnyElement,
 ) -> AnyElement {
     let title = title.into();
     let target = setting_search::record(&title, desc.as_deref().unwrap_or_default(), None);
-    setting_search::anchor(row_body(icon, title, desc.map(row_desc), control), target)
+    setting_search::anchor(
+        row_body(title.clone(), None, title, desc.map(row_desc), control).into_any_element(),
+        target,
+    )
 }
 
-/// The one row layout every settings page uses: icon column, title over an optional second line,
-/// control on the right; at least [`card_min_h()`] tall and vertically centered.
+/// A row that turns something on and off: a click anywhere on it works its switch.
+pub(super) fn toggle(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    desc: Option<Cow<'static, str>>,
+    on: bool,
+    flip: impl Fn(&mut Settings) + 'static,
+) -> AnyElement {
+    toggle_with(id, None, title, desc, on, None, flip)
+}
+
+/// [`toggle`] with an icon in front, or something `beside` the switch.
+pub(super) fn toggle_with(
+    id: &'static str,
+    icon: Option<Icon>,
+    title: impl Into<SharedString>,
+    desc: Option<Cow<'static, str>>,
+    on: bool,
+    beside: Option<AnyElement>,
+    flip: impl Fn(&mut Settings) + 'static,
+) -> AnyElement {
+    let title = title.into();
+    let target = setting_search::record(&title, desc.as_deref().unwrap_or_default(), None);
+    let flip = Rc::new(flip);
+    let knob = switch(id, on, {
+        let flip = Rc::clone(&flip);
+        move |st| flip(st)
+    });
+    let control = match beside {
+        Some(beside) => div()
+            .flex()
+            .items_center()
+            .gap(theme::s_12())
+            .child(beside)
+            .child(knob)
+            .into_any_element(),
+        None => knob,
+    };
+    let row = row_body((id, 9usize), icon, title, desc.map(row_desc), control)
+        .cursor_pointer()
+        .hover(|d| d.bg(theme::wash()))
+        .on_click(move |_, _, cx| flip_switch(id, &*flip, cx));
+    setting_search::anchor(row.into_any_element(), target)
+}
+
+/// The one row layout every settings page uses: title over an optional second line, control on the
+/// right; at least [`card_min_h()`] tall and vertically centered. `icon` is for rows that stand
+/// for a thing with one (a drive, a menu command).
 pub(super) fn row(
-    icon: Icon,
+    icon: Option<Icon>,
     title: SharedString,
     desc: Option<AnyElement>,
     control: AnyElement,
 ) -> AnyElement {
     let target = setting_search::record(&title, "", None);
-    setting_search::anchor(row_body(icon, title, desc, control), target)
+    let row = row_body(title.clone(), icon, title, desc, control);
+    setting_search::anchor(row.into_any_element(), target)
 }
 
 fn row_body(
-    icon: Icon,
+    id: impl Into<gpui::ElementId>,
+    icon: Option<Icon>,
     title: SharedString,
     desc: Option<AnyElement>,
     control: AnyElement,
-) -> AnyElement {
+) -> gpui::Stateful<gpui::Div> {
     // The switch or dropdown on the right is named after the row for screen readers.
     let a11y = crate::a11y::active();
+    row_frame()
+        .id(id)
+        .when(a11y, |d| d.child(crate::a11y::label_scope(title.clone())))
+        .when_some(icon, |d, icon| row_icon(d, icon, theme::text_muted()))
+        .child(row_text(title, desc))
+        .child(div().flex_none().child(control))
+        .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
+}
+
+/// The box every row is laid out in.
+pub(super) fn row_frame() -> gpui::Div {
     div()
         .min_h(card_min_h())
-        .px(theme::s_16())
+        .px(theme::s_12())
         .py(theme::s_8())
         .flex()
         .items_center()
         .gap(theme::s_16())
-        .when(a11y, |d| d.child(crate::a11y::label_scope(title.clone())))
-        .child(row_icon(icon, theme::text_muted()))
-        .child(row_text(title, desc))
-        .child(div().flex_none().child(control))
-        .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
+        .rounded(theme::r_8())
+}
+
+/// Picks one of a few options that fit side by side, all of them in sight.
+fn segmented<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: &[(T, Cow<'static, str>)],
+    current: T,
+    apply: impl Fn(&mut Settings, T) + Clone + 'static,
+) -> AnyElement {
+    segmented_with(id, options, current, move |value, cx| {
+        let apply = apply.clone();
+        set(cx, move |st| apply(st, value));
+    })
+}
+
+/// [`segmented`] where picking runs `pick`.
+pub(super) fn segmented_with<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: &[(T, Cow<'static, str>)],
+    current: T,
+    pick: impl Fn(T, &mut App) + Clone + 'static,
+) -> AnyElement {
+    let chosen = options.iter().position(|(value, _)| *value == current).unwrap_or(0);
+    let gap = theme::s_2();
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .a11y_lazy(gpui::Role::RadioGroup, String::new)
+        .relative()
+        .w(theme::scaled_px(112.) * options.len() as f32)
+        .h(theme::h_ctl())
+        .p(gap)
+        .flex()
+        .gap(gap)
+        .rounded(theme::r_8())
+        .bg(theme::segment_track())
+        .child(crate::motion::segment_pill(
+            (id, 1usize),
+            chosen,
+            options.len(),
+            gap,
+            gap,
+            theme::r_8() - gap,
+        ))
+        .children(options.iter().enumerate().map(|(ix, (value, label))| {
+            let (value, on) = (*value, ix == chosen);
+            let pick = pick.clone();
+            let label = SharedString::from(label.to_string());
+            div()
+                .id((id, ix + 2))
+                .debug_selector(move || format!("{id}-{ix}"))
+                .a11y_lazy(gpui::Role::RadioButton, || label.to_string())
+                .aria_toggled(crate::a11y::toggled(on))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px(theme::s_4())
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::r_8() - gap)
+                .cursor_pointer()
+                .text_size(theme::fs_13())
+                .when(!on, |d| {
+                    d.text_color(theme::text_muted())
+                        .hover(|d| d.text_color(theme::text()))
+                })
+                .child(div().truncate().child(label))
+                .on_click(move |_, _, cx| pick(value, cx))
+        }))
         .into_any_element()
 }
 
-/// Icon centered in the fixed icon column.
-pub(super) fn row_icon(icon: Icon, color: gpui::Rgba) -> gpui::Div {
+/// A round color to pick, ringed while it is the chosen one.
+fn swatch(
+    id: (&'static str, usize),
+    name: String,
+    color: gpui::Rgba,
+    selected: bool,
+    pick: impl Fn(&mut App) + 'static,
+) -> AnyElement {
     div()
-        .w(icon_col())
+        .id(id)
+        .a11y_lazy(gpui::Role::RadioButton, || name.clone())
+        .aria_toggled(crate::a11y::toggled(selected))
+        .tooltip(super::tooltip(name))
+        .size(theme::scaled_px(28.))
         .flex_none()
         .flex()
+        .items_center()
         .justify_center()
+        .rounded(theme::R_FULL)
+        .border_2()
+        .border_color(if selected { theme::text() } else { theme::clear() })
+        .cursor_pointer()
+        .when(!selected, |d| d.hover(|d| d.border_color(theme::line_strong())))
         .child(
-            svg()
-                .path(icon.path())
-                .flex_none()
-                .size(theme::icon())
-                .text_color(color),
+            div()
+                .size(theme::scaled_px(20.))
+                .rounded(theme::R_FULL)
+                .border_1()
+                .border_color(theme::line())
+                .bg(color),
         )
+        .on_click(move |_, _, cx| pick(cx))
+        .into_any_element()
+}
+
+/// A row of [`swatch`]es, named after the chosen one.
+fn swatch_row(title: Cow<'static, str>, chosen: String, swatches: Vec<AnyElement>) -> AnyElement {
+    card(
+        title,
+        Some(chosen.into()),
+        div()
+            .flex()
+            .gap(theme::s_2())
+            .children(swatches)
+            .into_any_element(),
+    )
+}
+
+/// The preset colors as [`swatch`]es, numbered after the `first` ones of the row.
+fn preset_swatches(
+    id: &'static str,
+    first: usize,
+    chosen: Option<u32>,
+    preview: fn(u32) -> gpui::Rgba,
+    pick: impl Fn(u32, &mut App) + Clone + 'static,
+) -> impl Iterator<Item = AnyElement> {
+    theme::ACCENT_PRESETS.iter().enumerate().map(move |(ix, &(name, color))| {
+        let pick = pick.clone();
+        swatch(
+            (id, first + ix),
+            accent_name(name).into_owned(),
+            preview(color),
+            chosen == Some(color),
+            move |cx| pick(color, cx),
+        )
+    })
+}
+
+/// Accent, a custom accent and the background tint.
+fn color_rows(s: &Settings, page: &SettingsPage, window: &Window, cx: &App) -> Vec<AnyElement> {
+    let color = |accent| match accent {
+        Accent::Color(color) => Some(color),
+        _ => None,
+    };
+    let accent = |accent: Accent, cx: &mut App| set(cx, move |st| st.accent = accent);
+    let mut accents = vec![swatch(
+        ("accent", 0),
+        t!("accent.arke").into_owned(),
+        theme::accent_default(),
+        s.accent == Accent::Gho,
+        move |cx| accent(Accent::Gho, cx),
+    )];
+    accents.extend(preset_swatches(
+        "accent",
+        1,
+        color(s.accent),
+        theme::accent_preview,
+        move |color, cx| accent(Accent::Color(color), cx),
+    ));
+    if let Some(system) = crate::win::system_accent() {
+        accents.push(swatch(
+            ("accent-windows", 0),
+            t!("settings.accent_windows").into_owned(),
+            theme::accent_preview(system),
+            s.accent == Accent::Windows,
+            move |cx| accent(Accent::Windows, cx),
+        ));
+    }
+    let tint = |tint: Tint, cx: &mut App| set(cx, move |st| st.tint = tint);
+    let mut tints = vec![
+        swatch(
+            ("tint", 0),
+            t!("tint.none").into_owned(),
+            theme::tint_preview(None),
+            s.tint == Tint::None,
+            move |cx| tint(Tint::None, cx),
+        ),
+        swatch(
+            ("tint", 1),
+            t!("tint.accent").into_owned(),
+            theme::signal(),
+            s.tint == Tint::Accent,
+            move |cx| tint(Tint::Accent, cx),
+        ),
+    ];
+    let tinted = match s.tint {
+        Tint::Color(color) => Some(color),
+        _ => None,
+    };
+    tints.extend(preset_swatches(
+        "tint",
+        2,
+        tinted,
+        theme::accent_preview,
+        move |color, cx| tint(Tint::Color(color), cx),
+    ));
+    vec![
+        swatch_row(t!("settings.accent"), accent_label(s.accent), accents),
+        card(
+            t!("settings.accent_custom"),
+            None,
+            custom_accent(&page.accent_input, window, cx),
+        ),
+        swatch_row(t!("settings.tint"), tint_label(s.tint), tints),
+    ]
+}
+
+/// Any other accent: a strip of hues and a hex field.
+fn custom_accent(input: &Entity<TextInput>, window: &Window, cx: &App) -> AnyElement {
+    let focused = input.focus_handle(cx).is_focused(window);
+    let code = div()
+        .w(theme::scaled_px(96.))
+        .h(theme::h_ctl_sm())
+        .px(theme::s_8())
+        .flex()
+        .items_center()
+        .rounded(theme::r_8())
+        .border_1()
+        .text_size(theme::fs_12())
+        .when(focused, |d| {
+            d.bg(theme::surface()).border_color(theme::signal_line())
+        })
+        .when(!focused, |d| {
+            d.bg(theme::wash()).border_color(theme::clear())
+        })
+        .child(input.clone());
+    div()
+        .flex()
+        .items_center()
+        .gap(theme::s_12())
+        .child(hue_strip())
+        .child(code)
+        .into_any_element()
+}
+
+/// The color of the glass behind the window frame, while the blur is on.
+fn blur_color_row(s: &Settings) -> AnyElement {
+    let pick = |color: Option<u32>, cx: &mut App| {
+        set_frame(cx, crate::settings::FrameControl::Tint(color));
+    };
+    let mut swatches = vec![swatch(
+        ("blur-color", 0),
+        t!("tint.none").into_owned(),
+        theme::frame_solid(),
+        s.window_blur_color.is_none(),
+        move |cx| pick(None, cx),
+    )];
+    swatches.extend(preset_swatches(
+        "blur-color",
+        1,
+        s.window_blur_color,
+        theme::accent_preview,
+        move |color, cx| pick(Some(color), cx),
+    ));
+    let chosen = s.window_blur_color.map_or_else(|| t!("tint.none").into_owned(), color_label);
+    swatch_row(t!("settings.blur_color"), chosen, swatches)
+}
+
+/// Puts an icon at the start of a row; it moves when the pointer comes onto the row.
+pub(super) fn row_icon(
+    row: gpui::Stateful<gpui::Div>,
+    icon: Icon,
+    color: gpui::Rgba,
+) -> gpui::Stateful<gpui::Div> {
+    crate::icon_motion::attach(row, icon, theme::icon(), color, None)
 }
 
 /// Title and an optional second line.
@@ -2618,7 +2777,7 @@ pub(super) fn row_text(title: SharedString, desc: Option<AnyElement>) -> gpui::D
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(theme::s_4())
+        .gap(theme::s_2())
         .text_size(theme::fs_14())
         .font_weight(theme::FW_STRONG)
         .child(title)
@@ -2694,8 +2853,6 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
         .justify_between()
         .gap(theme::s_12())
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::line_strong())
         .cursor_pointer()
         .when(open, |d| d.bg(theme::wash_strong()))
         .when(!open, |d| {
@@ -2882,8 +3039,8 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
             .min_w(min_w)
             .p(theme::s_4())
             .rounded(theme::r_8())
-            .bg(crate::liquid_glass::popup_tint())
             .shadow(theme::elev_2())
+            .child(crate::liquid_glass::popup_pane(theme::r_8()))
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
@@ -2915,7 +3072,7 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
     div().child(button).child(scrim).into_any_element()
 }
 
-/// Expandable card. The whole header (icon, name, description, current value, chevron) is clickable;
+/// Expandable row. The whole header (name, description, current value, chevron) is clickable;
 /// options appear below when expanded.
 #[allow(
     clippy::too_many_arguments,
@@ -2923,7 +3080,6 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
 )]
 pub(super) fn expander(
     id: &'static str,
-    icon: Icon,
     title: impl Into<SharedString>,
     desc: Cow<'static, str>,
     summary: AnyElement,
@@ -2937,40 +3093,16 @@ pub(super) fn expander(
         .flex()
         .flex_col()
         .child(
-            div()
+            row_frame()
                 .id(id)
                 .debug_selector(move || id.to_owned())
                 .a11y_lazy(gpui::Role::Button, || title.to_string())
                 .aria_expanded(open)
-                .min_h(card_min_h())
-                .px(theme::s_16())
-                .py(theme::s_12())
-                .flex()
-                .items_center()
-                .gap(theme::s_16())
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::wash()))
-                .when(crate::liquid_glass::enabled(), |d| {
-                    d.relative()
-                        .children(crate::liquid_glass::button(theme::r_8()))
-                })
-                .child(row_icon(icon, theme::text_muted()))
+                .hover(|d| d.bg(theme::wash()))
                 .child(row_text(title, Some(row_desc(desc))))
                 .child(div().flex_none().child(summary))
-                .child(
-                    svg()
-                        .path(Icon::ChevronRight.path())
-                        .flex_none()
-                        .size(theme::icon_sm())
-                        .text_color(theme::text_subtle())
-                        .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                            if open {
-                                -std::f32::consts::FRAC_PI_2
-                            } else {
-                                std::f32::consts::FRAC_PI_2
-                            },
-                        ))),
-                )
+                .child(expand_arrow(id, open))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(page) = &mut this.settings_panel
                         && !page.expanded.remove(id)
@@ -2980,49 +3112,23 @@ pub(super) fn expander(
                     cx.notify();
                 })),
         )
-        .when(open, |d| {
-            d.child(
+        .child(crate::motion::smooth_height(
+            (id, 2usize),
+            div().when(open, |d| {
+                d.child(
                 div()
-                    .border_t_1()
-                    .border_color(theme::line())
-                    .p(theme::s_16())
+                    .px(theme::s_12())
+                    .pt(theme::s_8())
+                    .pb(theme::s_12())
                     .child(body)
                     .with_animation((id, 0usize), anim(), |el, t| {
                         crate::motion::slide_in(el, t, 0., -ANIM_SLIDE)
                     }),
-            )
-        })
+                )
+            }),
+        ))
         .into_any_element();
     setting_search::anchor(element, target)
-}
-
-/// Right side of an expander header: the current value as text.
-fn text_summary(label: String) -> AnyElement {
-    div()
-        .text_size(theme::fs_12())
-        .text_color(theme::text_muted())
-        .child(label)
-        .into_any_element()
-}
-
-/// Right side of an expander header: current color and name.
-fn look_summary(color: gpui::Rgba, label: String) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(theme::s_8())
-        .text_size(theme::fs_12())
-        .text_color(theme::text_muted())
-        .child(
-            div()
-                .size(theme::icon())
-                .rounded(theme::R_FULL)
-                .border_1()
-                .border_color(theme::line_strong())
-                .bg(color),
-        )
-        .child(label)
-        .into_any_element()
 }
 
 /// Colors of a preview tile's mini window.
@@ -3038,15 +3144,10 @@ struct TileLook {
 }
 
 impl TileLook {
-    /// Current theme with these surfaces (`frame`, `paper`) and accent.
-    fn current((frame, paper): (gpui::Rgba, gpui::Rgba), accent: gpui::Rgba) -> Self {
-        Self {
-            frame,
-            paper,
-            ink: theme::text_muted(),
-            faint: theme::text_disabled(),
-            accent,
-        }
+    /// The custom theme in this color, always a dark one.
+    fn custom(rgb: u32) -> Self {
+        let (frame, paper) = theme::custom_preview(rgb);
+        Self { frame, paper, ..Self::mode(Some(DarkShade::Gray), false) }
     }
 
     /// The light or dark theme, whatever the current one is.
@@ -3062,25 +3163,18 @@ impl TileLook {
     }
 }
 
-/// Accent and tint tiles: preview area width and height.
-const LOOK_TILE: (f32, f32) = (118., 62.);
-/// Theme tiles are a little larger, since the whole window changes.
-const THEME_TILE: (f32, f32) = (120., 80.);
-
-/// A mini window (frame, sidebar, paper with a selected row, text lines and an on switch),
-/// `width` wide and as tall as the tile's preview area.
-fn mini_window(look: TileLook, width: f32) -> gpui::Div {
+/// A mini window (frame, sidebar, paper with a selected row, text lines and an on switch) that
+/// fills the tile's preview area.
+fn mini_window(look: TileLook) -> gpui::Div {
     let bar = |width: f32, color: gpui::Rgba| {
         div()
             .h(crate::theme::scaled_px(3.))
-            .w(theme::scaled_px(width))
+            .w(gpui::relative(width))
             .rounded(theme::R_FULL)
             .bg(color)
     };
     div()
-        .w(theme::scaled_px(width))
-        .h_full()
-        .flex_none()
+        .size_full()
         .p(theme::s_6())
         .flex()
         .gap(theme::s_6())
@@ -3088,14 +3182,14 @@ fn mini_window(look: TileLook, width: f32) -> gpui::Div {
         // Sidebar.
         .child(
             div()
-                .w(crate::theme::scaled_px(20.))
+                .w(gpui::relative(0.2))
                 .pt(theme::s_4())
                 .flex()
                 .flex_col()
                 .gap(theme::s_4())
-                .child(bar(18., look.faint))
-                .child(bar(13., look.faint))
-                .child(bar(16., look.faint)),
+                .child(bar(0.9, look.faint))
+                .child(bar(0.65, look.faint))
+                .child(bar(0.8, look.faint)),
         )
         // Paper: selected row, two text lines, and an on switch in the corner.
         .child(
@@ -3118,10 +3212,10 @@ fn mini_window(look: TileLook, width: f32) -> gpui::Div {
                             a: 0.2,
                             ..look.accent
                         })
-                        .child(bar(34., look.ink)),
+                        .child(bar(0.6, look.ink)),
                 )
-                .child(bar(42., look.faint))
-                .child(bar(28., look.faint))
+                .child(bar(0.75, look.faint))
+                .child(bar(0.5, look.faint))
                 .child(
                     div().flex().justify_end().child(
                         div()
@@ -3134,124 +3228,89 @@ fn mini_window(look: TileLook, width: f32) -> gpui::Div {
         )
 }
 
-/// Accent or tint option: a mini window in the current theme plus a label. `surfaces` are the
-/// frame and paper colors, `accent` the accent; the selected tile gets an accent border.
-fn look_tile(
-    id: (&'static str, usize),
-    label: String,
-    selected: bool,
-    surfaces: (gpui::Rgba, gpui::Rgba),
-    accent: gpui::Rgba,
-    apply: impl Fn(&mut Settings) + 'static,
-) -> AnyElement {
-    let (width, height) = LOOK_TILE;
-    let look = TileLook::current(surfaces, accent);
-    tile(
-        id,
-        label,
-        selected,
-        (width, height),
-        mini_window(look, width).into_any_element(),
-        apply,
-    )
-}
-
-/// Tile shared by the theme, accent and tint options: `preview` on top (`size` is its width and
-/// height), the label below, an accent border when selected.
+/// A theme to pick: its picture, ringed in the accent while it is in use, and its name.
 fn tile(
     id: (&'static str, usize),
     label: String,
     selected: bool,
-    (width, height): (f32, f32),
-    preview: AnyElement,
-    apply: impl Fn(&mut Settings) + 'static,
+    preview: gpui::Div,
+    pick: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
     div()
         .id(id)
         .a11y_lazy(gpui::Role::RadioButton, || label.clone())
         .aria_toggled(crate::a11y::toggled(selected))
-        .w(theme::scaled_px(width) + px(4.))
+        .min_w_0()
         .flex()
         .flex_col()
-        .rounded(theme::r_8())
-        .border_2()
-        .overflow_hidden()
+        .gap(theme::s_6())
         .cursor_pointer()
-        .when(selected, |d| d.border_color(theme::signal()))
-        .when(!selected, |d| {
-            d.border_color(theme::line())
-                .hover(|s| s.border_color(theme::line_strong()))
-        })
-        .child(div().h(theme::scaled_px(height)).flex().overflow_hidden().child(preview))
+        .group("theme-tile")
         .child(
             div()
-                .h(crate::theme::scaled_px(26.))
-                .px(theme::s_6())
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(theme::fs_12())
-                .when(selected, |d| {
-                    d.font_weight(theme::FW_STRONG)
-                        .gap(theme::s_4())
-                        .child(svg().path(Icon::Check.path()).size(theme::icon_sm())
-                            .flex_none().text_color(theme::signal()))
+                .h(theme::scaled_px(104.))
+                .p(theme::s_2())
+                .rounded(theme::r_12())
+                .border_2()
+                .border_color(if selected { theme::signal() } else { theme::clear() })
+                .when(!selected, |d| {
+                    d.group_hover("theme-tile", |d| d.border_color(theme::line_strong()))
                 })
-                .when(!selected, |d| d.text_color(theme::text_muted()))
-                .child(
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(label),
-                ),
+                .child(preview.rounded(theme::r_8()).border_1().border_color(theme::line())),
         )
-        .on_click(move |_, _, cx| set(cx, |s| apply(s)))
+        .child(
+            div()
+                .truncate()
+                .text_center()
+                .text_size(theme::fs_12())
+                .when(selected, |d| d.font_weight(theme::FW_STRONG))
+                .when(!selected, |d| d.text_color(theme::text_muted()))
+                .child(label),
+        )
+        .on_click(move |_, _, cx| pick(cx))
         .into_any_element()
 }
 
-/// Theme options: light, dark, and follow Windows (half light, half dark).
-fn theme_body(
+/// Every theme as a picture of itself: follow Windows (half light, half dark), light, the dark
+/// ones and the custom color, whose picker shows below while it is in use.
+fn theme_section(
     s: &Settings,
     page: &SettingsPage,
     host: &Window,
-    cx: &Context<Workspace>,
-) -> AnyElement {
-    let (width, height) = THEME_TILE;
-    let window = |shade| mini_window(TileLook::mode(shade, s.theme != ThemeMode::Custom), width);
+    cx: &mut Context<Workspace>,
+) -> Section {
+    let title = t!("settings.theme");
+    let target = setting_search::record(
+        &SharedString::from(title.to_string()),
+        &t!("settings.theme_desc"),
+        None,
+    );
+    let window = |shade| mini_window(TileLook::mode(shade, s.theme != ThemeMode::Custom));
     // The dark half shows the right side of the same window, so the two halves line up.
-    let half = theme::scaled_px(width) / 2.;
+    let half = |right: bool, look| {
+        div().relative().w_1_2().h_full().overflow_hidden().child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(gpui::relative(2.))
+                .map(|d| if right { d.right_0() } else { d.left_0() })
+                .child(window(look).map(|d| {
+                    let round = theme::r_8();
+                    if right { theme::round_right(d, round) } else { theme::round_left(d, round) }
+                })),
+        )
+    };
     let system = div()
+        .size_full()
         .flex()
-        .child(
-            div()
-                .w(half)
-                .h_full()
-                .overflow_hidden()
-                .child(window(None)),
-        )
-        .child(
-            div()
-                .w(half)
-                .h_full()
-                .relative()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(-half)
-                        .child(window(Some(s.dark_shade))),
-                ),
-        )
-        .into_any_element();
-    let options = [
+        .child(half(false, None))
+        .child(half(true, Some(s.dark_shade)));
+    let mut options = vec![
         (ThemeMode::System, None, system),
-        (ThemeMode::Light, None, window(None).into_any_element()),
-    ]
-    .into_iter()
-    .chain(
+        (ThemeMode::Light, None, window(None)),
+    ];
+    options.extend(
         [
             DarkShade::Black,
             DarkShade::Gray,
@@ -3259,49 +3318,83 @@ fn theme_body(
             DarkShade::Pine,
             DarkShade::Plum,
         ]
-        .into_iter()
-        .map(|shade| {
-            (
-                ThemeMode::Dark,
-                Some(shade),
-                window(Some(shade)).into_any_element(),
-            )
-        }),
+        .map(|shade| (ThemeMode::Dark, Some(shade), window(Some(shade)))),
     );
-    let presets =
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(theme::s_8())
-            .children(
-                options
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, (mode, shade, preview))| {
-                        let selected =
-                            s.theme == mode && shade.is_none_or(|shade| s.dark_shade == shade);
-                        tile(
-                            ("theme", ix),
-                            theme_label(mode, shade.unwrap_or_default()),
-                            selected,
-                            (width, height),
-                            preview,
-                            move |st| {
-                                st.theme = mode;
-                                if let Some(shade) = shade {
-                                    st.dark_shade = shade;
-                                }
-                            },
-                        )
-                    }),
-            );
-    div()
+    let custom = page.theme_picker.rgb();
+    let workspace = cx.entity().downgrade();
+    options.push((
+        ThemeMode::Custom,
+        None,
+        mini_window(TileLook::custom(custom)),
+    ));
+    let tiles = options.into_iter().enumerate().map(|(ix, (mode, shade, preview))| {
+        let selected = s.theme == mode && shade.is_none_or(|shade| s.dark_shade == shade);
+        tile(
+            ("theme", ix),
+            theme_label(mode, shade.unwrap_or_default()),
+            selected,
+            preview,
+            {
+                let workspace = workspace.clone();
+                move |cx| {
+                    set(cx, |st| {
+                        st.theme = mode;
+                        if let Some(shade) = shade {
+                            st.dark_shade = shade;
+                        }
+                        if mode == ThemeMode::Custom {
+                            st.custom_theme_color.get_or_insert(custom);
+                        }
+                    });
+                    if mode == ThemeMode::Custom {
+                        // Straight to its color.
+                        let _ = workspace.update(cx, |this, cx| {
+                            if let Some(page) = &mut this.settings_panel {
+                                page.expanded.insert("theme-color");
+                            }
+                            cx.notify();
+                        });
+                    }
+                }
+            },
+        )
+    });
+    let grid = div()
+        .id("theme")
+        .debug_selector(|| "theme".to_owned())
+        .a11y_lazy(gpui::Role::RadioGroup, || title.to_string())
+        .grid()
+        .grid_cols(4)
+        .gap(theme::s_12())
+        .children(tiles)
+        .into_any_element();
+    let color = (s.theme == ThemeMode::Custom).then(|| {
+        let open = page.expanded.contains("theme-color");
+        rows_card(vec![expander(
+            "theme-color",
+            t!("settings.theme_color"),
+            t!("settings.theme_color_desc"),
+            color_summary(gpui::rgb(custom), Accent::hex(custom)),
+            open,
+            if open {
+                theme_color_control(page, host, cx)
+            } else {
+                div().into_any_element()
+            },
+            cx,
+        )])
+    });
+    let body = div()
         .flex()
         .flex_col()
-        .gap(theme::s_12())
-        .child(presets)
-        .child(theme_color_control(page, host, cx))
-        .into_any_element()
+        .child(heading(title.clone(), None, None))
+        .child(setting_search::anchor(grid, target))
+        .child(crate::motion::smooth_height(
+            "theme-custom",
+            div().when_some(color, |d, color| d.pt(theme::s_12()).child(color)),
+        ))
+        .into_any_element();
+    Section::new(title, body)
 }
 
 fn parse_theme_color(value: &str) -> Option<u32> {
@@ -3337,22 +3430,7 @@ fn theme_color_control(
     div()
         .flex()
         .flex_col()
-        .gap(theme::s_6())
-        .pt(theme::s_12())
-        .border_t_1()
-        .border_color(theme::line())
-        .child(
-            div()
-                .text_size(theme::fs_13())
-                .font_weight(theme::FW_STRONG)
-                .child("Custom theme color"),
-        )
-        .child(
-            div()
-                .text_size(theme::fs_12())
-                .text_color(theme::text_muted())
-                .child("Choose a color or enter RGB or hex."),
-        )
+        .gap(theme::s_12())
         .child(page.theme_picker.render(input, cx.entity_id()))
         .child(
             div()
@@ -3405,7 +3483,27 @@ fn theme_color_control(
         .into_any_element()
 }
 
-/// Right side of the Theme header: the current choice.
+/// Right side of an expander header: the current color and its name.
+fn color_summary(color: gpui::Rgba, label: String) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(theme::s_8())
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
+        .child(
+            div()
+                .size(theme::icon())
+                .rounded(theme::R_FULL)
+                .border_1()
+                .border_color(theme::line_strong())
+                .bg(color),
+        )
+        .child(label)
+        .into_any_element()
+}
+
+/// The name of a theme.
 fn theme_label(mode: ThemeMode, shade: DarkShade) -> String {
     match (mode, shade) {
         (ThemeMode::System, _) => t!("settings.theme_system"),
@@ -3445,146 +3543,6 @@ fn tint_label(tint: Tint) -> String {
         Tint::Accent => t!("tint.accent").into_owned(),
         Tint::Color(color) => color_label(color),
     }
-}
-
-/// Configured background tint color (`None` is neutral gray).
-fn tint_color(s: &Settings) -> Option<u32> {
-    match s.tint {
-        Tint::None => None,
-        Tint::Accent => Some(accent_color(s.accent)),
-        Tint::Color(color) => Some(color),
-    }
-}
-
-/// Accent options: a preview tile per swatch, plus custom (hue strip and hex input).
-fn accent_body(s: &Settings, input: &Entity<TextInput>, window: &Window, cx: &App) -> AnyElement {
-    let frame = (
-        theme::tint_preview(tint_color(s)),
-        theme::paper_preview(tint_color(s)),
-    );
-    let current = s.accent;
-    let mut tiles = vec![look_tile(
-        ("accent", 0),
-        t!("accent.arke").into_owned(),
-        current == Accent::Gho,
-        frame,
-        theme::accent_default(),
-        |st| st.accent = Accent::Gho,
-    )];
-    tiles.extend(
-        theme::ACCENT_PRESETS
-            .iter()
-            .enumerate()
-            .map(|(ix, &(name, color))| {
-                look_tile(
-                    ("accent", ix + 1),
-                    accent_name(name).into_owned(),
-                    current == Accent::Color(color),
-                    frame,
-                    theme::accent_preview(color),
-                    move |st| st.accent = Accent::Color(color),
-                )
-            }),
-    );
-    if let Some(system) = crate::win::system_accent() {
-        tiles.push(look_tile(
-            ("accent-windows", 0),
-            t!("settings.accent_windows").into_owned(),
-            current == Accent::Windows,
-            frame,
-            theme::accent_preview(system),
-            |st| st.accent = Accent::Windows,
-        ));
-    }
-    let focused = input.focus_handle(cx).is_focused(window);
-    let code = div()
-        .w(crate::theme::scaled_px(96.))
-        .h(theme::h_ctl_sm())
-        .px(theme::s_8())
-        .flex()
-        .items_center()
-        .rounded(theme::r_8())
-        .border_1()
-        .text_size(theme::fs_12())
-        .when(focused, |d| {
-            d.bg(theme::surface()).border_color(theme::signal_line())
-        })
-        .when(!focused, |d| {
-            d.bg(theme::wash()).border_color(theme::line())
-        })
-        .child(input.clone());
-    div()
-        .flex()
-        .flex_col()
-        .gap(theme::s_16())
-        .child(div().flex().flex_wrap().gap(theme::s_8()).children(tiles))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(theme::s_12())
-                .child(
-                    div()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_muted())
-                        .child(t!("settings.custom").into_owned()),
-                )
-                .child(hue_strip())
-                .child(code),
-        )
-        .into_any_element()
-}
-
-/// Background tint options: neutral gray, follow accent, and a preview tile per swatch.
-fn tint_body(s: &Settings) -> AnyElement {
-    let accent = theme::signal();
-    let current = s.tint;
-    let mut tiles = vec![
-        look_tile(
-            ("tint", 0),
-            t!("tint.none").into_owned(),
-            current == Tint::None,
-            (theme::tint_preview(None), theme::paper_preview(None)),
-            accent,
-            |st| st.tint = Tint::None,
-        ),
-        look_tile(
-            ("tint", 1),
-            t!("tint.accent").into_owned(),
-            current == Tint::Accent,
-            (
-                theme::tint_preview(Some(accent_color(s.accent))),
-                theme::paper_preview(Some(accent_color(s.accent))),
-            ),
-            accent,
-            |st| st.tint = Tint::Accent,
-        ),
-    ];
-    tiles.extend(
-        theme::ACCENT_PRESETS
-            .iter()
-            .enumerate()
-            .map(|(ix, &(name, color))| {
-                look_tile(
-                    ("tint", ix + 2),
-                    accent_name(name).into_owned(),
-                    current == Tint::Color(color),
-                    (
-                        theme::tint_preview(Some(color)),
-                        theme::paper_preview(Some(color)),
-                    ),
-                    accent,
-                    move |st| st.tint = Tint::Color(color),
-                )
-            }),
-    );
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(theme::s_8())
-        .children(tiles)
-        .into_any_element()
 }
 
 /// The short font list contains the built-ins and fonts the user has saved.
@@ -3636,7 +3594,7 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
             });
         });
     let header = row(
-        Icon::Font,
+        None,
         t!("settings.font").into_owned().into(),
         Some(sample),
         toggle.into_any_element(),
@@ -3834,7 +3792,6 @@ fn sidebar_icons(s: &Settings, page: &SettingsPage, window: &Window) -> AnyEleme
     )
     .w((window.viewport_size().width * 0.20).clamp(theme::scaled_px(96.), slider_w()));
     card(
-        Icon::Folder,
         t!("settings.sidebar_icons"),
         None,
         div()
@@ -3917,7 +3874,6 @@ fn frame_slider(s: &Settings, page: &SettingsPage, blur: bool, window: &Window) 
     .w((window.viewport_size().width * 0.20)
         .clamp(theme::scaled_px(96.), slider_w()));
     card(
-        if blur { Icon::Image } else { Icon::Window },
         title.clone(),
         Some(hint),
         div()
@@ -3928,108 +3884,105 @@ fn frame_slider(s: &Settings, page: &SettingsPage, blur: bool, window: &Window) 
             .items_center()
             .gap(theme::s_8())
             .child(slider)
-            .child(
-                div()
-                    .w(theme::scaled_px(46.))
-                    .whitespace_nowrap()
-                    .text_right()
-                    .child(format!("{value}%")),
-            )
+            .child(slider_value(format!("{value}%")))
             .into_any_element(),
     )
 }
 
-fn blur_color_body(settings: &Settings) -> AnyElement {
-    let options = [(None, t!("tint.none"))].into_iter().chain(
-        theme::ACCENT_PRESETS
-            .iter()
-            .map(|&(name, rgb)| (Some(rgb), accent_name(name))),
-    );
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(theme::s_8())
-        .children(options.enumerate().map(|(index, (color, label))| {
-            let selected = color == settings.window_blur_color;
-            let label = label.into_owned();
-            div()
-                .id(("blur-color-option", index))
-                .a11y_lazy(gpui::Role::RadioButton, || label.clone())
-                .aria_toggled(crate::a11y::toggled(selected))
-                .h(theme::h_ctl_sm())
-                .px(theme::s_8())
+/// One slider for each part of Gho, with a mark where it is by default.
+fn glass_rows(levels: &GlassLevels, page: &SettingsPage, window: &Window) -> Vec<AnyElement> {
+    use crate::liquid_glass::Area;
+    let width = (window.viewport_size().width * 0.20).clamp(theme::scaled_px(96.), slider_w());
+    let mut rows: Vec<_> = Area::ALL
+        .into_iter()
+        .zip(&page.glass_drag)
+        .map(|(area, drag)| {
+            let (id, label) = match area {
+                Area::General => ("glass-general", t!("settings.glass_general")),
+                Area::Sidebar => ("glass-sidebar", t!("settings.glass_sidebar")),
+                Area::QuickLook => ("glass-quick-look", t!("settings.glass_quick_look")),
+                Area::Settings => ("glass-settings", t!("settings.glass_settings")),
+                Area::Menus => ("glass-menus", t!("settings.glass_menus")),
+            };
+            let value = levels.get(area);
+            let slider = crate::slider::slider_with_mark(
+                f32::from(value) / 100.,
+                Some(f32::from(GlassLevels::default().get(area)) / 100.),
+                Rc::clone(drag),
+                Rc::new(move |fraction, _, cx| {
+                    let percent = (fraction * 100.).round() as u8;
+                    set_frame(cx, crate::settings::FrameControl::Glass(area, percent));
+                }),
+            )
+            .w(width);
+            let control = div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .a11y(gpui::Role::Slider, format!("{label} {value}%"))
                 .flex()
                 .items_center()
-                .gap(theme::s_6())
-                .rounded(theme::r_8())
-                .border_1()
-                .border_color(if selected {
-                    theme::signal_line()
+                .gap(theme::s_8())
+                .child(slider)
+                .child(slider_value(if value == 0 {
+                    t!("settings.glass_off").into_owned()
                 } else {
-                    theme::line()
-                })
-                .when(selected, |d| d.bg(theme::signal_wash()))
-                .hover(|style| style.bg(theme::wash()))
-                .cursor_pointer()
-                .text_size(theme::fs_12())
-                .when_some(color, |d, rgb| {
-                    d.child(
-                        div()
-                            .w(theme::s_12())
-                            .h(theme::s_12())
-                            .rounded(theme::R_FULL)
-                            .bg(theme::accent_preview(rgb)),
-                    )
-                })
-                .child(label)
-                .on_click(move |_, _, cx| set_frame(cx, crate::settings::FrameControl::Tint(color)))
-        }))
-        .into_any_element()
+                    format!("{value}%")
+                }));
+            card(label, None, control.into_any_element())
+        })
+        .collect();
+    if *levels != GlassLevels::default() {
+        rows.push(card(
+            t!("settings.glass_reset_title"),
+            None,
+            text_button("glass-reset", t!("settings.glass_reset"), |_, _, cx| {
+                set_frame(cx, crate::settings::FrameControl::ResetGlass);
+            }),
+        ));
+    }
+    rows
 }
 
-/// Visible columns: independently toggled chips (accent colored when on). The header's right-click
-/// menu flips the same settings.
-fn column_toggles(s: &Settings) -> AnyElement {
+/// The number at the end of a slider, as wide for every value.
+fn slider_value(text: String) -> gpui::Div {
+    div()
+        .w(theme::scaled_px(46.))
+        .whitespace_nowrap()
+        .text_right()
+        .text_size(theme::fs_13())
+        .text_color(theme::text_muted())
+        .child(text)
+}
+
+/// Visible columns: a [`chip`] for each. The header's right-click menu flips the same settings.
+fn columns_row(s: &Settings) -> AnyElement {
     use crate::prefs::Col;
-    let chip = |col: Col| {
-        let on = col.enabled_in(s);
-        div()
-            .id(("col-chip", col as usize))
-            .a11y_toggle(col.label().into_owned(), on)
-            .h(theme::s_24())
-            .px(theme::s_12())
-            .flex()
-            .items_center()
-            .rounded(theme::R_FULL)
-            .border_1()
-            .cursor_pointer()
-            .text_size(theme::fs_12())
-            .when(on, |d| {
-                d.bg(theme::signal_wash())
-                    .border_color(theme::signal_line())
-                    .text_color(theme::text())
-            })
-            .when(!on, |d| {
-                d.border_color(theme::line_strong())
-                    .text_color(theme::text_subtle())
-                    .hover(|s| s.bg(theme::wash()))
-            })
-            .child(SharedString::from(col.label().into_owned()))
-            .on_click(move |_, _, cx| {
+    let title = SharedString::from(t!("settings.columns").into_owned());
+    let desc = t!("settings.columns_desc");
+    let target = setting_search::record(&title, &desc, None);
+    let chips = Col::ALL.into_iter().filter(|&col| col != Col::Name).map(|col| {
+        chip(
+            ("col-chip", col as usize),
+            col.label().into_owned(),
+            col.enabled_in(s),
+            move |cx| {
                 set(cx, |st| {
                     if let Some(on) = col.setting(st) {
                         *on = !*on;
                     }
                 });
-            })
-    };
-    div()
-        .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap(theme::s_6())
-        .children(Col::ALL.into_iter().filter(|&c| c != Col::Name).map(chip))
-        .into_any_element()
+            },
+        )
+    });
+    // Under the name rather than beside it: there are too many for one line.
+    let row = row_frame()
+        .flex_col()
+        .items_start()
+        .gap(theme::s_8())
+        .child(row_text(title, Some(row_desc(desc))).flex_none())
+        .child(div().flex().flex_wrap().gap(theme::s_6()).children(chips))
+        .into_any_element();
+    setting_search::anchor(row, target)
 }
 
 /// Swatch name, shown as the hover tooltip.
@@ -4051,14 +4004,14 @@ fn accent_name(name: &str) -> Cow<'static, str> {
 fn hue_strip() -> impl IntoElement {
     div()
         .flex()
-        .rounded(theme::R_FULL)
-        .overflow_hidden()
         .children((0..HUE_STEPS).map(|ix| {
             let color = theme::accent_from_hue(ix as f32 * HUE_STEP);
             div()
                 .id(("accent-hue", ix))
                 .w(crate::theme::scaled_px(8.))
                 .h(crate::theme::scaled_px(16.))
+                .when(ix == 0, |d| theme::round_left(d, theme::r_4()))
+                .when(ix + 1 == HUE_STEPS, |d| theme::round_right(d, theme::r_4()))
                 .bg(theme::accent_preview(color))
                 .cursor_pointer()
                 .on_click(move |_, _, cx| set(cx, |s| s.accent = Accent::Color(color)))
@@ -4094,9 +4047,11 @@ pub(crate) fn switch(
     // Animation progress 0 to 1; on moves right (0 to 1), off moves left (1 to 0).
     let place = move |t: f32| if on { t } else { 1. - t };
     let glass = crate::liquid_glass::enabled();
+    let area = crate::liquid_glass::Area::current();
     let diameter = theme::scaled_px(14.);
     let knob = div().size(diameter).rounded(theme::R_FULL);
     let draw_thumb = move |el: gpui::Div, t: f32| {
+        let _area = area.enter();
         let progress = if glass {
             crate::liquid_glass::spring(t).clamp(0., 1.05)
         } else {
@@ -4149,9 +4104,9 @@ pub(crate) fn switch(
         })
         .child(thumb)
         .on_click(move |_, _, cx| {
-            let serial = LAST_TOGGLE.get().map_or(0, |(_, serial)| serial + 1);
-            LAST_TOGGLE.set(Some((id, serial)));
-            set(cx, &toggle);
+            // The row around it would switch back.
+            cx.stop_propagation();
+            flip_switch(id, &toggle, cx);
         });
     match playing {
         Some(serial) => track
@@ -4171,13 +4126,20 @@ pub(crate) fn switch(
     }
 }
 
+/// Switches `id`, which slides to its other side.
+fn flip_switch(id: &'static str, flip: &dyn Fn(&mut Settings), cx: &mut App) {
+    let serial = LAST_TOGGLE.get().map_or(0, |(_, serial)| serial + 1);
+    LAST_TOGGLE.set(Some((id, serial)));
+    set(cx, |st| flip(st));
+}
+
 /// "Remember view for each folder": the switch, and next to it a way to forget every folder.
 /// The button only shows while something is remembered, so pressing it visibly does something.
 fn folder_views_card(s: &Settings, cx: &mut App) -> AnyElement {
     let remembered = crate::folder_views::FolderViewStore::global(cx)
         .read(cx)
         .len();
-    let reset = if remembered > 0 {
+    let reset = (remembered > 0).then(|| {
         text_button(
             "reset-folder-views",
             t!("settings.folder_views_reset"),
@@ -4188,26 +4150,15 @@ fn folder_views_card(s: &Settings, cx: &mut App) -> AnyElement {
                 cx.refresh_windows();
             },
         )
-    } else {
-        div()
-            .text_size(theme::fs_12())
-            .text_color(theme::text_subtle())
-            .child(t!("settings.folder_views_none").to_string())
-            .into_any_element()
-    };
-    card(
-        Icon::Folder,
+    });
+    toggle_with(
+        "folder-views",
+        None,
         t!("settings.folder_views"),
         Some(t!("settings.folder_views_desc")),
-        div()
-            .flex()
-            .items_center()
-            .gap(theme::s_12())
-            .child(reset)
-            .child(switch("folder-views", s.remember_folder_views, |st| {
-                st.remember_folder_views = !st.remember_folder_views;
-            }))
-            .into_any_element(),
+        s.remember_folder_views,
+        reset,
+        |st| st.remember_folder_views = !st.remember_folder_views,
     )
 }
 
@@ -4217,7 +4168,9 @@ fn search_history_card(s: &Settings, cx: &mut App) -> AnyElement {
     let remembered = crate::search_history::SearchHistory::global(cx)
         .read(cx)
         .len();
-    let clear = if remembered > 0 || !crate::search_history::SearchHistory::recent_queries(cx).is_empty() {
+    let clear = (remembered > 0
+        || !crate::search_history::SearchHistory::recent_queries(cx).is_empty())
+    .then(|| {
         text_button(
             "clear-search-history",
             t!("settings.search_history_clear"),
@@ -4228,26 +4181,15 @@ fn search_history_card(s: &Settings, cx: &mut App) -> AnyElement {
                 cx.refresh_windows();
             },
         )
-    } else {
-        div()
-            .text_size(theme::fs_12())
-            .text_color(theme::text_subtle())
-            .child(t!("settings.search_history_none").to_string())
-            .into_any_element()
-    };
-    card(
-        Icon::Sort,
+    });
+    toggle_with(
+        "search-history",
+        None,
         t!("settings.search_history"),
         Some(t!("settings.search_history_desc")),
-        div()
-            .flex()
-            .items_center()
-            .gap(theme::s_12())
-            .child(clear)
-            .child(switch("search-history", s.search_history, |st| {
-                st.search_history = !st.search_history;
-            }))
-            .into_any_element(),
+        s.search_history,
+        clear,
+        |st| st.search_history = !st.search_history,
     )
 }
 
@@ -4266,14 +4208,16 @@ pub(super) fn text_button(
         .flex()
         .items_center()
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::line_strong())
+        .bg(theme::wash())
         .cursor_pointer()
         .text_size(theme::fs_12())
-        .relative()
-        .children(crate::liquid_glass::soft_hover(theme::r_8()))
+        .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
         .child(label)
-        .on_click(on_click)
+        .on_click(move |event, window, cx| {
+            // Not also a click on the row around it.
+            cx.stop_propagation();
+            on_click(event, window, cx);
+        })
         .into_any_element()
 }
 
@@ -4352,36 +4296,29 @@ const LARGE_NETWORK_INDEX: usize = 1_000_000;
 
 /// Settings › Search. The whole-PC switch comes first; everything else only matters while it is
 /// on, so it is dimmed and can't be clicked otherwise.
-fn search_page(s: &Settings, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
+fn search_page(s: &Settings, cx: &mut Context<Workspace>) -> Vec<Section> {
     let on = s.global_search;
     let main = group(
         None,
-        vec![card(
-            Icon::Search,
+        vec![toggle(
+            "global-search",
             t!("settings.global_search"),
             Some(t!("settings.global_search_desc")),
-            switch("global-search", on, |st| {
-                st.global_search = !st.global_search;
-            }),
+            on,
+            |st| st.global_search = !st.global_search,
         )],
     );
     let index = group(
         Some(t!("settings.search_index")),
         vec![
-            card(
-                Icon::Subfolders,
+            toggle(
+                "search-skip-build",
                 t!("settings.skip_build_dirs"),
                 Some(t!("settings.skip_build_dirs_desc")),
-                switch("search-skip-build", s.search_skip_build_dirs, |st| {
-                    st.search_skip_build_dirs = !st.search_skip_build_dirs;
-                }),
+                s.search_skip_build_dirs,
+                |st| st.search_skip_build_dirs = !st.search_skip_build_dirs,
             ),
-            card(
-                Icon::Bolt,
-                t!("settings.service"),
-                Some(service_desc(cx)),
-                service_control(cx),
-            ),
+            card(t!("settings.service"), Some(service_desc(cx)), service_control(cx)),
         ],
     );
     let ranking = group(
@@ -4399,11 +4336,10 @@ fn search_page(s: &Settings, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
         network_search_rows(s, cx),
     );
     let mut out = vec![main];
-    out.extend(
-        [index, ranking, scope, network]
-            .into_iter()
-            .map(|section| needs(on, section)),
-    );
+    out.extend([index, ranking, scope, network].map(|section| Section {
+        body: needs(on, section.body),
+        ..section
+    }));
     out
 }
 
@@ -4469,13 +4405,12 @@ fn network_search_rows(s: &crate::settings::Settings, cx: &App) -> Vec<AnyElemen
             }
         })
     };
-    let mut rows: Vec<AnyElement> = vec![card(
-        Icon::NetDrive,
+    let mut rows: Vec<AnyElement> = vec![toggle(
+        "search-net-auto",
         t!("settings.search_network_auto"),
         None,
-        switch("search-net-auto", s.search_network_auto, |st| {
-            st.search_network_auto = !st.search_network_auto;
-        }),
+        s.search_network_auto,
+        |st| st.search_network_auto = !st.search_network_auto,
     )];
     for (ix, root) in searched.iter().enumerate() {
         let target = root.clone();
@@ -4514,7 +4449,7 @@ fn network_search_rows(s: &crate::settings::Settings, cx: &App) -> Vec<AnyElemen
     }
     if rows.len() == 1 {
         rows.push(row(
-            Icon::NetDrive,
+            Some(Icon::NetDrive),
             SharedString::from(t!("settings.search_network_empty").into_owned()),
             None,
             div().into_any_element(),
@@ -4578,17 +4513,20 @@ fn search_scope_rows(s: &crate::settings::Settings, drives: Vec<PathBuf>) -> Vec
         };
         let on = !s.search_skipped_drives.iter().any(|d| same_path(d, &root));
         let target = root.clone();
-        rows.push(row(
-            Icon::Drive,
-            SharedString::from(root.display().to_string()),
+        rows.push(toggle_with(
+            id,
+            Some(Icon::Drive),
+            root.display().to_string(),
             None,
-            switch(id, on, move |st| {
+            on,
+            None,
+            move |st| {
                 let before = st.search_skipped_drives.len();
                 st.search_skipped_drives.retain(|d| !same_path(d, &target));
                 if st.search_skipped_drives.len() == before {
                     st.search_skipped_drives.push(target.clone());
                 }
-            }),
+            },
         ));
     }
     for (ix, folder) in s.search_excluded.iter().enumerate() {
@@ -4625,34 +4563,24 @@ fn network_row(
         .flex()
         .items_center()
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::line_strong())
         .cursor_pointer()
         .text_size(theme::fs_12())
-        .hover(|s| s.bg(theme::wash()))
+        .map(theme::soft_button)
         .child(action)
         .on_click(move |_: &ClickEvent, _, cx: &mut App| {
             let apply = Rc::clone(&apply);
             set(cx, move |st| apply(st));
         });
-    div()
-        .min_h(card_min_h())
-        .px(theme::s_16())
-        .py(theme::s_12())
-        .flex()
-        .items_center()
-        .gap(theme::s_16())
-        .child(row_icon(
-            icon,
-            if dimmed {
-                theme::text_disabled()
-            } else {
-                theme::text_muted()
-            },
-        ))
+    let color = if dimmed {
+        theme::text_disabled()
+    } else {
+        theme::text_muted()
+    };
+    let name = SharedString::from(root.display().to_string());
+    row_icon(row_frame().id(name.clone()), icon, color)
         .child(
             row_text(
-                SharedString::from(root.display().to_string()),
+                name,
                 state.map(|text| row_desc(Cow::Owned(text))),
             )
             .when(dimmed, |d| d.text_color(theme::text_muted())),

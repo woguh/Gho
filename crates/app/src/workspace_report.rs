@@ -471,7 +471,6 @@ pub(super) fn report_card(
         .into_any_element();
     expander(
         "report",
-        Icon::Feedback,
         t!("report.title"),
         t!("report.desc"),
         div().into_any_element(),

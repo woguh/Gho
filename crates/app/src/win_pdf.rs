@@ -1,6 +1,9 @@
 //! PDF pages for the preview pane and Quick Look, rendered by Windows itself (`Windows.Data.Pdf`,
 //! built into Windows 10 and 11). No third-party PDF library: the page is rendered to PNG in an
 //! in-memory stream and decoded with the `image` crate. Background threads only.
+//!
+//! Windows' renderer can crash on a file, so Gho asks for pages through its helper process
+//! (`thumb_host.rs`) and renders here itself only when that can't start.
 
 use std::path::Path;
 
@@ -36,6 +39,16 @@ pub(crate) fn render_page(
     page: u32,
     max: (u32, u32),
 ) -> Result<PdfRender, ShellError> {
+    let (pages, png) = render_png(path, page, max)?;
+    decode_page(pages, &png)
+}
+
+/// [`render_page`] as Windows returns it: the document's page count and the page as PNG.
+pub(crate) fn render_png(
+    path: &Path,
+    page: u32,
+    max: (u32, u32),
+) -> Result<(u32, Vec<u8>), ShellError> {
     // SAFETY: this background thread's own COM init; CoUninitialize only on success.
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let result = render(path, page, max);
@@ -46,7 +59,7 @@ pub(crate) fn render_page(
     result
 }
 
-fn render(path: &Path, page: u32, max: (u32, u32)) -> Result<PdfRender, ShellError> {
+fn render(path: &Path, page: u32, max: (u32, u32)) -> Result<(u32, Vec<u8>), ShellError> {
     let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
     let document = PdfDocument::LoadFromFileAsync(&file)?.join()?;
     let pages = document.PageCount()?;
@@ -70,7 +83,12 @@ fn render(path: &Path, page: u32, max: (u32, u32)) -> Result<PdfRender, ShellErr
     let loaded = reader.LoadAsync(len)?.join()?;
     let mut png = vec![0; loaded as usize];
     reader.ReadBytes(&mut png)?;
-    let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+    Ok((pages, png))
+}
+
+/// The picture of a page from [`render_png`].
+pub(crate) fn decode_page(pages: u32, png: &[u8]) -> Result<PdfRender, ShellError> {
+    let decoded = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map_err(|e| ShellError::Io(std::io::Error::other(e)))?
         .into_rgba8();
     Ok(PdfRender {
@@ -84,7 +102,7 @@ fn render(path: &Path, page: u32, max: (u32, u32)) -> Result<PdfRender, ShellErr
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -99,7 +117,7 @@ mod tests {
     }
 
     /// A minimal two-page PDF with a correct cross-reference table.
-    fn tiny_pdf() -> Vec<u8> {
+    pub(crate) fn tiny_pdf() -> Vec<u8> {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",

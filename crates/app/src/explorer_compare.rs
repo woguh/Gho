@@ -99,7 +99,7 @@ impl Explorer {
                             .rounded(theme::r_8())
                             .cursor_pointer()
                             .text_color(theme::text())
-                            .hover(|s| s.bg(theme::wash_strong()))
+                            .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
                             .child(t!("compare.select").into_owned())
                             .tooltip_below(t!("compare.select_tip").into_owned())
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -162,7 +162,7 @@ fn toggle(
         .rounded(theme::r_8())
         .cursor_pointer()
         .when(on, |d| d.bg(theme::wash_strong()))
-        .when(!on, |d| d.hover(|s| s.bg(theme::wash())))
+        .when(!on, |d| crate::liquid_glass::hover(d, theme::r_8()))
         .on_click(on_click)
         .map(|d| crate::icon_motion::attach(
             d, icon, theme::icon(), if on { theme::text() } else { theme::text_subtle() }, None,

@@ -52,8 +52,8 @@ mod popup_menus;
 mod preview_info;
 #[path = "tests_preview_media.rs"]
 mod preview_media;
-#[path = "tests_preview_shelf.rs"]
-mod preview_shelf;
+#[path = "tests_preview_documents.rs"]
+mod preview_documents;
 #[path = "tests_properties_card.rs"]
 mod properties_card;
 #[path = "tests_properties.rs"]
@@ -6722,7 +6722,7 @@ fn blur_switch_hides_and_restores_the_frame_controls(cx: &mut TestAppContext) {
     let (ws, cx) = setup_workspace(cx, fs, r"C:\k");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\k"));
-    cx.simulate_resize(gpui::size(gpui::px(1350.), gpui::px(1100.)));
+    cx.simulate_resize(gpui::size(gpui::px(1350.), gpui::px(1300.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
     for step in 0..=2 {
@@ -6837,7 +6837,7 @@ fn search_panel_completes_names_and_honors_history_privacy(cx: &mut TestAppConte
 #[gpui::test]
 fn search_panel_keyboard(cx: &mut TestAppContext) {
     use crate::explorer::scope::{PanelItem, Scope};
-    use arke_core::index_query::Facet;
+    use arke_core::index_query::{Facet, TypeFilter};
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\k", vec![file("a.jpg", 1), file("memo.txt", 1)]);
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\k");
@@ -6852,28 +6852,46 @@ fn search_panel_keyboard(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(state(cx), (true, PanelItem::Scope(Scope::Here), None));
     cx.simulate_keystrokes("down");
-    assert_eq!(state(cx), (true, PanelItem::Filter(Facet::Type), None));
-    // Enter opens the menu on "Any type"; Images is three rows down.
-    cx.simulate_keystrokes("enter");
-    assert_eq!(state(cx).2, Some((Facet::Type, 0)));
-    cx.simulate_keystrokes("down down down");
-    assert_eq!(state(cx).2, Some((Facet::Type, 3)));
-    cx.simulate_keystrokes("enter");
+    assert_eq!(state(cx), (true, PanelItem::Kind(TypeFilter::Folder), None));
+    // The types are one click each: Enter on Images, two to the right, then off again.
+    cx.simulate_keystrokes("right right enter");
+    let image = PanelItem::Kind(TypeFilter::Image);
     assert_eq!(view.update(cx, |v, _| v.query.clone()), "type:image");
+    assert_eq!(state(cx), (true, image, None), "focus stays on the tile");
+    wait_until(cx, &view, "type filter", |v| view_names(v) == ["a.jpg"]);
+    cx.simulate_keystrokes("enter");
+    assert!(view.update(cx, |v, _| v.query.is_empty()));
+    // Delete on a tile shows every type again too.
+    cx.simulate_keystrokes("enter delete");
+    assert!(view.update(cx, |v, _| v.query.is_empty()));
+
+    // Tab to Size: Enter opens the menu on "Any size", the first size is one row down.
+    cx.simulate_keystrokes("tab enter");
+    assert_eq!(state(cx).2, Some((Facet::Size, 0)));
+    cx.simulate_keystrokes("down enter");
+    assert!(!view.update(cx, |v, _| v.query.is_empty()));
     assert_eq!(
         state(cx),
-        (true, PanelItem::Filter(Facet::Type), None),
+        (true, PanelItem::Filter(Facet::Size), None),
         "the menu closes, focus stays on its button"
     );
-    wait_until(cx, &view, "type filter", |v| view_names(v) == ["a.jpg"]);
-    // Right to Clear filters (shown while a filter is set), Delete on a filter removes it.
+    // Right to Clear (shown while a filter is set), Delete on a filter removes it.
     cx.simulate_keystrokes("right right right");
     assert_eq!(state(cx).1, PanelItem::ClearFilters);
     cx.simulate_keystrokes("left left left delete");
     assert!(view.update(cx, |v, _| v.query.is_empty()));
 
-    // Tab to Contents, Space: the box takes focus inside the empty quotes.
-    cx.simulate_keystrokes("tab");
+    // A type typed by hand has no tile: it gets a button of its own until it is removed.
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| v.set_facet(Facet::Type, Some("ext:jpg"), window, cx));
+    });
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx).1, PanelItem::Filter(Facet::Type));
+    cx.simulate_keystrokes("delete right");
+    assert!(view.update(cx, |v, _| v.query.is_empty()));
+
+    // Contents, Space: the box takes focus inside the empty quotes.
+    cx.simulate_keystrokes("home right right");
     assert_eq!(state(cx).1, PanelItem::Contents);
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
@@ -7292,8 +7310,8 @@ fn sidebar_size_is_independent_of_favorite_count(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(2400.)));
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
-    let disclosure = cx.debug_bounds("more-sidebar").expect("sidebar options");
-    cx.simulate_click(disclosure.center(), gpui::Modifiers::none());
+    let layout = cx.debug_bounds("settings-category:8").expect("sidebar and tabs");
+    cx.simulate_click(layout.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     let reset = cx.debug_bounds("reset-sidebar-icons").expect("reset size");
     cx.simulate_click(reset.center(), gpui::Modifiers::none());
@@ -7515,7 +7533,7 @@ fn copy_as_path_and_the_path_bar_menu(cx: &mut TestAppContext) {
     // Path bar context menu.
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
-            v.open_path_menu(gpui::point(gpui::px(300.), gpui::px(20.)), window, cx);
+            v.open_path_menu(None, gpui::point(gpui::px(300.), gpui::px(20.)), window, cx);
         });
     });
     cx.run_until_parked();
@@ -7546,7 +7564,7 @@ fn copy_as_path_and_the_path_bar_menu(cx: &mut TestAppContext) {
     let open_menu = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
-                v.open_path_menu(gpui::point(gpui::px(300.), gpui::px(20.)), window, cx);
+                v.open_path_menu(None, gpui::point(gpui::px(300.), gpui::px(20.)), window, cx);
             });
         });
     };
@@ -7942,10 +7960,9 @@ fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
     assert_eq!(listed[9], PathBuf::from(r"C:\docs\file9.txt"));
 }
 
-/// Settings › Search: while "Search this PC" is off, the settings that depend on it are covered
-/// and clicks don't reach them; once it is on they work.
+/// Every category is listed from the start, and choosing one shows its cards and no others.
 #[gpui::test]
-fn settings_starts_simple_and_advanced_can_be_shown_or_hidden(cx: &mut TestAppContext) {
+fn settings_shows_one_category_at_a_time(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_many(r"C:\a", 1);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
@@ -7959,10 +7976,15 @@ fn settings_starts_simple_and_advanced_can_be_shown_or_hidden(cx: &mut TestAppCo
         "settings-category:1",
         "settings-category:2",
         "settings-category:3",
+        "settings-category:4",
+        "settings-category:5",
+        "settings-category:6",
+        "settings-category:7",
+        "settings-category:8",
     ] {
         assert!(cx.debug_bounds(id).is_some(), "{id} is visible");
     }
-    assert!(cx.debug_bounds("settings-category:4").is_none());
+    assert!(cx.debug_bounds("theme").is_some(), "Appearance first");
     let click = |cx: &mut VisualTestContext, id| {
         let at = cx.debug_bounds(id).unwrap().center();
         cx.simulate_click(at, gpui::Modifiers::none());
@@ -7981,14 +8003,16 @@ fn settings_starts_simple_and_advanced_can_be_shown_or_hidden(cx: &mut TestAppCo
     assert!(settings(cx).keep_running);
     click(cx, "keep-running");
     assert!(settings(cx).open_folders_in_arke && !settings(cx).keep_running);
-    click(cx, "settings-advanced");
-    assert!(cx.debug_bounds("settings-category:7").is_some());
+    assert!(cx.debug_bounds("theme").is_none(), "Appearance is not drawn");
     click(cx, "settings-category:5");
-    click(cx, "settings-advanced");
-    assert!(cx.debug_bounds("settings-category:4").is_none());
-    assert!(cx.debug_bounds("theme").is_some(), "back to the basic page");
+    assert!(cx.debug_bounds("search-skip-build").is_some());
+    assert!(cx.debug_bounds("takeover").is_none(), "Startup is not drawn");
+    click(cx, "settings-category:0");
+    assert!(cx.debug_bounds("theme").is_some(), "back to Appearance");
 }
 
+/// Settings › Search: while "Search this PC" is off, the settings that depend on it are covered
+/// and clicks don't reach them; once it is on they work.
 #[gpui::test]
 fn search_settings_need_search_this_pc(cx: &mut TestAppContext) {
     use crate::settings::SettingsStore;
@@ -8042,7 +8066,6 @@ fn the_wheel_over_dimmed_settings_scrolls_the_page(cx: &mut TestAppContext) {
             .expect("settings should be open")
             .0
     };
-    // All sections share a scroll view. Opening Search already moves the page.
     let before = page(cx);
     let over = cx
         .debug_bounds("search-skip-build")
@@ -8937,15 +8960,15 @@ fn filter_menu_closes_on_a_press_outside(cx: &mut TestAppContext) {
         let (panel, button) = view.update(cx, |v, _| v.panel_geometry_for_test(facet));
         (panel.expect("panel drawn"), button.expect("button drawn"))
     };
-    let (panel, type_button) = geometry(cx, Facet::Type);
+    let (panel, date_button) = geometry(cx, Facet::Date);
     let (_, size_button) = geometry(cx, Facet::Size);
     let click = |cx: &mut VisualTestContext, at| {
         cx.simulate_click(at, Modifiers::none());
         cx.run_until_parked();
     };
 
-    click(cx, type_button.center());
-    assert_eq!(menu(cx), Some(Facet::Type));
+    click(cx, date_button.center());
+    assert_eq!(menu(cx), Some(Facet::Date));
     // Blank space at the panel's top right corner, in its padding.
     click(cx, point(panel.right() - px(24.), panel.top() + px(8.)));
     assert_eq!(menu(cx), None, "blank space in the panel");
@@ -8958,17 +8981,17 @@ fn filter_menu_closes_on_a_press_outside(cx: &mut TestAppContext) {
         "it keeps the keyboard"
     );
 
-    click(cx, type_button.center());
+    click(cx, date_button.center());
     click(cx, size_button.center());
     assert_eq!(menu(cx), Some(Facet::Size), "another filter opens its menu");
     click(cx, size_button.center());
     assert_eq!(menu(cx), None, "its own button closes it");
     // Also at the button's right end: the measured button is the button itself, not shifted by
     // its padding (a press there left the menu open).
-    click(cx, type_button.center());
+    click(cx, date_button.center());
     click(
         cx,
-        point(type_button.right() - px(2.), type_button.center().y),
+        point(date_button.right() - px(2.), date_button.center().y),
     );
     assert_eq!(menu(cx), None, "its own button's right end closes it");
 }
@@ -9392,6 +9415,44 @@ fn click_to_rename_not_in_search_results(cx: &mut TestAppContext) {
     assert!(view.update(cx, |v, _| v.search_mode));
 }
 
+/// The sections of the shown category are listed under it: a click brings one up. A click
+/// anywhere on a row works its switch once, and so does one on the switch itself.
+#[gpui::test]
+fn settings_sections_and_rows_answer_clicks(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\a", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    cx.simulate_resize(gpui::size(gpui::px(1250.), gpui::px(600.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        ws.settings_category_for_test(&t!("settings.files"), cx);
+    });
+    cx.run_until_parked();
+    let click = |cx: &mut VisualTestContext, at| {
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let before = settings(cx).show_extensions;
+    let switch = cx.debug_bounds("show-extensions").unwrap().center();
+    click(cx, switch);
+    assert_eq!(settings(cx).show_extensions, !before, "the switch");
+    click(cx, switch - gpui::point(gpui::px(200.), gpui::px(0.)));
+    assert_eq!(settings(cx).show_extensions, before, "its row");
+
+    assert!(cx.debug_bounds("warn-extension").is_none(), "further down");
+    let last = cx.debug_bounds("settings-section:4").expect("listed on the left").center();
+    click(cx, last);
+    assert!(cx.debug_bounds("warn-extension").is_some(), "brought up");
+
+    assert!(cx.debug_bounds("settings-version").is_none(), "no room in a low window");
+    cx.simulate_resize(gpui::size(gpui::px(1250.), gpui::px(900.)));
+    cx.run_until_parked();
+    let version = cx.debug_bounds("settings-version").expect("under the list").center();
+    click(cx, version);
+    assert!(cx.debug_bounds("update-schedule").is_some(), "opens About");
+}
+
 #[gpui::test]
 fn settings_search_opens_an_advanced_control(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -9457,7 +9518,8 @@ fn studio_tags_filter_and_clear(cx: &mut TestAppContext) {
     );
     run_command(&view, cx, MenuCommand::Tags);
     cx.simulate_input("Studio");
-    cx.simulate_keystrokes("enter escape");
+    // Enter adds the tag; with the field empty again it closes the card.
+    cx.simulate_keystrokes("enter enter");
     view.update(cx, |v, cx| v.filter_label("Studio", cx));
     wait_until(cx, &view, "filter", |v| {
         v.view()

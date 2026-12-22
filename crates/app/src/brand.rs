@@ -30,8 +30,13 @@ pub(crate) fn sidebar_mark() -> impl IntoElement {
 
 /// About page mark, shown next to the app name and version.
 pub(crate) fn about_mark() -> AnyElement {
+    mark(crate::theme::scaled_px(56.))
+}
+
+/// The mark at any size above an icon's.
+pub(crate) fn mark(size: gpui::Pixels) -> AnyElement {
     img(LARGE.clone())
-        .size(crate::theme::scaled_px(56.))
+        .size(size)
         .flex_none()
         .into_any_element()
 }

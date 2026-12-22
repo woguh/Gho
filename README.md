@@ -12,5 +12,4 @@
 <p align="center">
   <a href="https://github.com/woguh/Gho/releases/latest"><strong>Download for Windows x64</strong></a>
   &nbsp; · &nbsp; <a href="CHANGELOG.md">What's new</a>
-  &nbsp; · &nbsp; <a href="#install">Install</a>
 </p>

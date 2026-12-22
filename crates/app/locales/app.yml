@@ -92,8 +92,6 @@ scope.search_in_hint:
   en: "%{name} and everything under it"
 scope.chip_tip:
   en: Search options (Tab)
-scope.tab_hint:
-  en: Tab for options
 scope.keys_hint:
   en: "Arrows to move · Enter to choose · Esc to close"
 scope.section:
@@ -130,6 +128,8 @@ filter.contents:
   en: Contents
 filter.contents_tip:
   en: Search in file contents
+filter.contents_short:
+  en: Inside files
 filter.contents_unavailable:
   en: "Not available for This PC: the index only knows names"
 filter.contents_remote:
@@ -140,6 +140,8 @@ filter.type_folder:
   en: Folders
 filter.type_document:
   en: Documents
+filter.type_document_short:
+  en: Docs
 filter.type_image:
   en: Images
 filter.type_audio:
@@ -168,6 +170,8 @@ filter.section:
   en: Filters
 filter.clear_all:
   en: Clear filters
+filter.clear_short:
+  en: Clear
 filter.any_type:
   en: Any type
 filter.any_size:
@@ -278,16 +282,68 @@ path.edit_tip:
   en: Click to type a path (Ctrl+L)
 path.no_folders:
   en: No folders
-path.suggest_hint:
-  en: "↑↓ choose · Tab complete · Enter go"
+path.hint_choose:
+  en: Choose
+path.hint_complete:
+  en: Complete
+path.hint_go:
+  en: Go
 settings.title:
   en: Settings
 settings.menu:
   en: Settings…
-settings.advanced:
-  en: Advanced settings
-settings.advanced_hide:
-  en: Hide advanced settings
+settings.nav_look:
+  en: Look and feel
+settings.nav_files:
+  en: Files
+settings.nav_app:
+  en: Gho
+settings.layout:
+  en: "Sidebar and tabs"
+settings.group_colors:
+  en: "Colors"
+settings.group_text:
+  en: "Text and size"
+settings.group_sidebar:
+  en: "Sidebar"
+settings.group_tabs:
+  en: "Tabs"
+settings.group_shown:
+  en: "What you see"
+settings.group_opening:
+  en: "Opening and selecting"
+settings.group_transfers:
+  en: "Copying and moving"
+settings.group_deleting:
+  en: "Deleting and renaming"
+settings.group_background:
+  en: "In the background"
+settings.group_updates:
+  en: "Updates"
+settings.group_your_settings:
+  en: "Your settings"
+settings.group_help:
+  en: "Help"
+settings.group_details:
+  en: "Columns and details"
+settings.accent_custom:
+  en: "Custom accent"
+settings.theme_color:
+  en: "Theme color"
+settings.theme_color_desc:
+  en: "Pick a color, or type it as hex or RGB"
+settings.nav_scope_within_desc:
+  en: "Each tab keeps its own history"
+settings.dates_short_example:
+  en: "Like 11/20/2026"
+settings.dates_full_example:
+  en: "Like 11/20/2026 8:30pm"
+settings.size_units_binary_desc:
+  en: "1 KB is 1,024 bytes, as in Windows"
+settings.size_units_decimal_desc:
+  en: "1 KB is 1,000 bytes, as on the drive's box"
+settings.glass_reset_title:
+  en: "Back to the default strengths"
 settings.appearance:
   en: Appearance
 settings.theme:
@@ -300,24 +356,14 @@ settings.theme_light:
   en: Light
 settings.theme_dark:
   en: Dark
-settings.group_layout:
-  en: "Layout"
 settings.group_new_tabs:
-  en: "New tabs"
-settings.group_folder_views:
-  en: "Folder views"
+  en: "Folders open with"
 settings.accent:
   en: Accent color
-settings.accent_desc:
-  en: "Selection, focus and buttons"
 settings.accent_windows:
   en: Windows
-settings.custom:
-  en: Custom
 settings.tint:
   en: "Background tint"
-settings.tint_desc:
-  en: "Color of the sidebar and top bar"
 tint.none:
   en: Default
 tint.accent:
@@ -336,8 +382,26 @@ settings.blur_enabled:
   en: Background blur effect
 settings.blur_enabled_desc:
   en: Turn off for a solid window frame. Liquid Glass stays on.
+settings.glass:
+  en: Liquid Glass
+settings.glass_desc:
+  en: How strong the reflections are in each area
+settings.glass_general:
+  en: Toolbar and search
+settings.glass_sidebar:
+  en: Sidebar
+settings.glass_quick_look:
+  en: Quick Look
+settings.glass_settings:
+  en: Settings
+settings.glass_menus:
+  en: Menus
+settings.glass_off:
+  en: "Off"
+settings.glass_reset:
+  en: Reset
 settings.group_frame:
-  en: Window frame
+  en: "Window"
 settings.window_transparency:
   en: "Background transparency"
 settings.window_blur:
@@ -348,8 +412,6 @@ settings.window_blur_hidden:
   en: Increase transparency to see the blur and tint
 settings.blur_color:
   en: Frame tint
-settings.blur_color_desc:
-  en: Colors the glass without changing its transparency
 settings.window_transparency_desc:
   en: "Applies to the sidebar and top bar. A light backing keeps text readable."
 settings.scale_toast:
@@ -394,8 +456,6 @@ settings.selection_top:
   en: Top right
 settings.selection_bottom:
   en: Bottom right
-settings.essentials:
-  en: "File visibility and deletion"
 settings.browsing:
   en: "Previews"
 settings.grouping:
@@ -407,7 +467,7 @@ settings.sidebar_icons:
 settings.show_workspaces:
   en: "Show Workspaces button"
 settings.integration:
-  en: "Windows integration"
+  en: "Windows"
 settings.launch:
   en: "Opening Gho"
 settings.browse:
@@ -425,13 +485,13 @@ settings.group_downloads:
 group.older:
   en: Older
 settings.group_rows:
-  en: "Group items"
+  en: "Group items everywhere"
 settings.group_rows_desc:
-  en: "Use the current sort column in other folders."
+  en: "Other folders too, by the column they are sorted by"
 settings.details_tree:
   en: "Expand folders in the list"
 settings.details_tree_desc:
-  en: "In Details view, the arrow next to a folder lists its contents right below it. → and ← expand and collapse"
+  en: "In Details view, the arrow next to a folder lists what is inside, right below it"
 group.today:
   en: Today
 group.yesterday:
@@ -496,6 +556,8 @@ menupref.pinned_empty:
   en: Nothing pinned yet
 menupref.intro:
   en: "Turn off what you don't use. Open, cut, copy, paste, rename, delete and new are always shown."
+menupref.items:
+  en: "Menu items"
 menupref.preview:
   en: Right-clicking a folder
 menupref.reset:
@@ -549,17 +611,15 @@ report.log:
 report.no_log:
   en: (no log file; dev builds log to the console)
 update.title:
-  en: Updates
-update.desc_short:
-  en: "Check for and install new versions"
+  en: Check for updates
 update.desc:
   en: "Current version: Gho %{version}"
 update.frequency:
   en: Automatic checks
 update.daily:
-  en: Check daily
+  en: Daily
 update.weekly:
-  en: Check weekly
+  en: Weekly
 update.off:
   en: "Off"
 update.check:
@@ -578,8 +638,6 @@ update.install:
   en: Download and update
 update.downloading:
   en: "Downloading %{version}: %{got} / %{total} MB"
-update.downloading_short:
-  en: Downloading…
 update.ready:
   en: "%{version} downloaded; restart Gho to update"
 update.ready_short:
@@ -594,14 +652,10 @@ update.rolled_back:
   en: "the new version couldn't start (antivirus software may have blocked it), so Gho stays on this version. Allow gho.exe in your antivirus and update again. (%{error})"
 update.setup_canceled:
   en: "the installer stopped before installing (for example, the Windows approval prompt was declined), so Gho stays on this version. Update again to retry."
-update.canceled_short:
-  en: Not updated
 update.canceled:
   en: "%{version} wasn't installed: the installer stopped before installing (for example, the Windows approval prompt was declined). Gho stays on this version."
 update.retry:
   en: Try again
-update.failed_short:
-  en: Couldn't check
 update.managed:
   en: "Updates come through %{manager}. Run `%{command}` to update."
 update.no_source:
@@ -706,14 +760,16 @@ settings.list_density:
   en: List density
 settings.one_tab_per_folder:
   en: One tab per folder
+settings.one_tab_per_folder_desc:
+  en: "Opening a folder that is already open switches to its tab"
 settings.new_tab:
-  en: Ctrl+T
+  en: "Ctrl+T opens"
 settings.new_tab_box:
-  en: Go to folder
+  en: "Go to folder"
 settings.new_tab_home:
   en: New tab with Home
 settings.new_tab_here:
-  en: New tab here
+  en: "New tab here"
 settings.show_hidden:
   en: Show hidden items
 settings.show_protected:
@@ -784,8 +840,6 @@ settings.folder_views_desc:
   en: "Folders reopen with the view and sort you last picked there"
 settings.folder_views_reset:
   en: "Reset folder views"
-settings.folder_views_none:
-  en: "None remembered yet"
 settings.search_ranking:
   en: "Results"
 settings.search_history:
@@ -798,8 +852,6 @@ scope.suggestions:
   en: Suggestions
 settings.search_history_clear:
   en: "Clear history"
-settings.search_history_none:
-  en: "No history yet"
 settings.sort_direction:
   en: "Order"
 settings.ascending:
@@ -811,7 +863,7 @@ settings.folders:
 settings.folders_first:
   en: "Before files"
 settings.folders_mixed:
-  en: "Mixed with files"
+  en: "With files"
 settings.columns:
   en: "Visible columns"
 settings.columns_desc:
@@ -819,15 +871,15 @@ settings.columns_desc:
 settings.dates:
   en: "Creation date format"
 settings.dates_short:
-  en: "Date only (11/20/2026)"
+  en: "Date only"
 settings.dates_full:
-  en: "Date and time (11/20/2026 8:30pm)"
+  en: "Date and time"
 settings.size_units:
   en: "File size units"
 settings.size_units_binary:
-  en: "1 KB = 1024 bytes (like Windows)"
+  en: "1,024"
 settings.size_units_decimal:
-  en: "1 KB = 1000 bytes"
+  en: "1,000"
 settings.autostart:
   en: "Start when I sign in to Windows"
 settings.autostart_desc:
@@ -841,7 +893,7 @@ settings.keep_running_desc:
 settings.takeover:
   en: "Open folders in Gho"
 settings.takeover_desc:
-  en: "Windows opens folders in Gho even when it’s closed. This includes “Show in folder” in other apps. Turn off to restore your previous app."
+  en: "Folders from Windows and other apps open in Gho, even when it's closed. So does “Show in folder”."
 settings.single_window:
   en: "Single window"
 settings.single_window_desc:
@@ -851,13 +903,13 @@ settings.win_e:
 settings.win_e_desc:
   en: "Also redirects the File Explorer shortcut while folder integration is on."
 settings.nav_scope:
-  en: "Back and forward"
+  en: "Back and forward go"
 settings.nav_scope_desc:
-  en: "Across tabs: once a tab is back at its first folder, back returns to the tab you came from"
+  en: "At a tab's first folder, back returns to the tab you came from"
 settings.nav_scope_across:
-  en: "Across tabs, in the order you went"
+  en: "Across tabs"
 settings.nav_scope_within:
-  en: "Within the current tab"
+  en: "Within the tab"
 settings.swipe_nav:
   en: "Swipe to go back and forward"
 settings.swipe_nav_desc:
@@ -1030,6 +1082,12 @@ menu.reveal_in_explorer:
   en: Show in Windows File Explorer
 menu.open:
   en: Open
+menu.open_in_new_tabs:
+  en: Open in new tabs
+menu.paste_into:
+  en: Paste into this folder
+menu.create_shortcut:
+  en: Create shortcut
 menu.open_in_new_tab:
   en: Open in new tab
 menu.extract_to:
@@ -1971,6 +2029,10 @@ sidebar.remove_favorite:
   en: Remove from favorites
 sidebar.drop_to_pin_tab:
   en: Drop here to pin
+sidebar.close_tabs_right:
+  en: Close tabs to the right
+sidebar.tab_to_window:
+  en: Move to new window
 sidebar.close_all_tabs:
   en: Close all tabs
 workspaces.title:
@@ -2135,48 +2197,6 @@ preview.slide_n:
   en: "Slide %{n}"
 preview.slide_no_text:
   en: No text on this slide
-
-# ─── Shelf
-menu.add_to_shelf:
-  en: Add to shelf
-shelf.title:
-  en: Shelf
-shelf.tip:
-  en: "Collect files from different folders here, then copy or move them together. Drop files here or press Ctrl+Shift+A."
-shelf.empty:
-  en: "Drop files here"
-shelf.copy_here:
-  en: Copy here
-shelf.move_here:
-  en: Move here
-shelf.copy_to:
-  en: "Copy the items to %{name}"
-shelf.move_to:
-  en: "Move the items to %{name}; they leave the shelf"
-shelf.no_folder:
-  en: "Open a folder first"
-shelf.clear:
-  en: Clear shelf
-shelf.clear_short:
-  en: Clear
-shelf.remove:
-  en: Remove from shelf
-shelf.show_in_folder:
-  en: Show in folder
-shelf.missing:
-  en: "No longer at %{path}"
-shelf.missing_short:
-  en: Missing
-shelf.added_one:
-  en: "Added 1 item to the shelf"
-shelf.added_other:
-  en: "Added %{count} items to the shelf"
-shelf.already_one:
-  en: "Already on the shelf"
-shelf.already_other:
-  en: "All %{count} are already on the shelf"
-shelf.nothing_to_do:
-  en: "The shelf's items are already in this folder"
 
 # ─── Screen reader names (read out, never shown)
 a11y.sidebar:
@@ -2389,8 +2409,6 @@ cmd.toggle_hidden:
   en: Show or hide hidden files
 cmd.copy_as_path:
   en: Copy as path
-cmd.add_to_shelf:
-  en: Add to shelf
 cmd.copy:
   en: Copy
 cmd.cut:

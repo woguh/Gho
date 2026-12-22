@@ -92,6 +92,13 @@ pub(crate) enum HomeEvent {
         path: PathBuf,
         position: gpui::Point<gpui::Pixels>,
     },
+    /// Right click on the Recycle Bin card.
+    RecycleMenu(gpui::Point<gpui::Pixels>),
+    /// Right click on a recent file.
+    FileMenu {
+        path: PathBuf,
+        position: gpui::Point<gpui::Pixels>,
+    },
 }
 
 /// The name on a drive or network card: text, or the box it is being renamed in.
@@ -309,7 +316,7 @@ impl HomePage {
             .map(|r| r.iter().map(|f| f.path.clone()).collect())
     }
 
-    fn open_file(&self, path: PathBuf, cx: &mut App) {
+    pub(crate) fn open_file(&self, path: PathBuf, cx: &mut App) {
         crate::search_history::SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.shell);
         spawn_thread("home-open", move || {
@@ -376,6 +383,7 @@ impl HomePage {
                 .map_or_default(|e| e.to_string_lossy().to_lowercase());
             let open = file.path.clone();
             let reveal = file.path.clone();
+            let menu = file.path.clone();
             let parent = file.path.parent().map(Path::to_path_buf);
             let group = SharedString::from(format!("home-recent-{ix}"));
             div()
@@ -444,6 +452,15 @@ impl HomePage {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.open_file(open.clone(), cx);
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                        cx.emit(HomeEvent::FileMenu {
+                            path: menu.clone(),
+                            position: e.position,
+                        });
+                    }),
+                )
                 // Middle click opens the file's folder in a new tab.
                 .on_mouse_down(
                     MouseButton::Middle,
@@ -459,9 +476,7 @@ impl HomePage {
             .flex()
             .flex_col()
             .rounded(theme::r_8())
-            .bg(theme::card())
-            .border_1()
-            .border_color(theme::line())
+            .bg(theme::tile())
             .overflow_hidden()
             .children(rows)
             .into_any_element()
@@ -500,11 +515,10 @@ impl HomePage {
             .justify_center()
             .gap(theme::s_8())
             .rounded(theme::r_8())
-            .bg(theme::card())
-            .border_1()
-            .border_color(theme::line())
+            .bg(theme::tile())
+            .relative()
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash()))
+            .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
             .map(|d| crate::icon_motion::place(
                 d, crate::workspace::place_icon(place.kind),
                 card_icon(),
@@ -518,11 +532,21 @@ impl HomePage {
                     .text_size(theme::fs_13())
                     .child(place.label.clone()),
             );
+        let path = place.path.clone();
         Self::card_actions(
             card,
             HomeEvent::OpenFolder(place.path.clone()),
             Some(place.path.clone()),
             cx,
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                cx.emit(HomeEvent::PlaceMenu {
+                    path: path.clone(),
+                    position: e.position,
+                });
+            }),
         )
         .into_any_element()
     }
@@ -546,6 +570,7 @@ impl HomePage {
             HomeEvent::OpenFolder(path) => Some(path.clone()),
             _ => None,
         };
+        let recycle = event == HomeEvent::OpenRecycle;
         let new_tab = match &event {
             HomeEvent::OpenFolder(path) => Some(path.clone()),
             _ => None,
@@ -579,11 +604,10 @@ impl HomePage {
             .items_center()
             .gap(theme::s_12())
             .rounded(theme::r_8())
-            .bg(theme::card())
-            .border_1()
-            .border_color(theme::line())
+            .bg(theme::tile())
+            .relative()
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash()))
+            .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
             .when_else(
                 icon == Icon::Trash,
                 |d| crate::icon_motion::attach(d, icon, card_icon(), theme::text_muted(), None),
@@ -625,6 +649,14 @@ impl HomePage {
                     })),
             );
         Self::card_actions(card, event, new_tab, cx)
+            .when(recycle, |el| {
+                el.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|_, e: &MouseDownEvent, _, cx| {
+                        cx.emit(HomeEvent::RecycleMenu(e.position));
+                    }),
+                )
+            })
             .when_some(menu_path, |el, path| {
                 el.on_mouse_down(
                     MouseButton::Right,

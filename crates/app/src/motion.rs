@@ -17,8 +17,9 @@
 //! Offsets are [`NUDGE`] (flyouts dropping from their button), [`SLIDE`] (palette, dialogs) and
 //! [`SLIDE_LG`] (Quick Look card, preview pane). Context menus don't move, entering or leaving.
 //!
-//! Nothing that should be instant is animated: folder switches, tab switches, list navigation,
-//! selection, typing, precise touchpad input, resizing by drag. List hover stays immediate.
+//! Another folder, tab or page shows its contents on the first frame and settles them ([`Swap`]):
+//! nothing ever waits for a transition. List navigation, selection, typing, precise touchpad input
+//! and resizing by drag are not animated. List hover stays immediate.
 //! Small navigation controls animate their highlights independently in `liquid_glass`.
 //!
 //! Exits: GPUI drops an element as soon as render stops returning it, so a surface that fades out is
@@ -30,12 +31,13 @@
 //! Reduced motion: [`sync_app`] mirrors Windows "Animation effects" into `App::set_reduce_motion`,
 //! so every `with_animation` draws its final state at once, and no ghosts are made.
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Context, ElementId, InteractiveElement, IntoElement,
-    ParentElement, Styled, div, px,
+    ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 /// A control changing state in place.
@@ -311,6 +313,261 @@ impl<T: 'static> Leaving<T> {
     pub(crate) fn id(&self, name: &'static str) -> ElementId {
         ElementId::NamedInteger(name.into(), self.serial)
     }
+}
+
+/// A number easing toward its target. A new target continues from the value on screen.
+pub(crate) struct Tween {
+    pub(crate) from: f32,
+    pub(crate) to: f32,
+    pub(crate) since: Instant,
+}
+
+/// The value of the tween at `now` and whether it is still moving. The first call starts at `target`.
+pub(crate) fn tween_to(
+    state: &mut Option<Tween>,
+    target: f32,
+    now: Instant,
+    curve: fn(f32) -> f32,
+    duration: Duration,
+) -> (f32, bool) {
+    let transition = state.get_or_insert(Tween {
+        from: target,
+        to: target,
+        since: now,
+    });
+    if transition.from == target && transition.to == target {
+        return (target, false);
+    }
+    let t = (now
+        .saturating_duration_since(transition.since)
+        .as_secs_f32()
+        / duration.as_secs_f32())
+    .min(1.);
+    let value = transition.from + (transition.to - transition.from) * curve(t);
+    if !enabled() {
+        *transition = Tween {
+            from: target,
+            to: target,
+            since: now,
+        };
+        return (target, false);
+    }
+    if transition.to != target {
+        *transition = Tween {
+            from: value,
+            to: target,
+            since: now,
+        };
+        return (value, true);
+    }
+    if t >= 1. {
+        transition.from = target;
+        return (target, false);
+    }
+    (value, transition.from != transition.to)
+}
+
+/// Movement of a page or folder that just took the place of another one.
+pub(crate) const SWAP: Duration = Duration::from_millis(130);
+/// How visible new contents are on their very first frame: nothing waits for the transition.
+const SWAP_FLOOR: f32 = 0.45;
+
+/// New contents taking the place of old ones (another folder, tab or page): they are there at once,
+/// slightly dimmed and a few pixels to the side they come from, and settle. Unlike an animation
+/// element this doesn't change the element ids below it, so hover and scroll states carry on.
+#[derive(Debug, Default)]
+pub(crate) struct Swap {
+    at: std::cell::Cell<Option<Instant>>,
+    /// Which side the contents come from: 1 the right (deeper, next), -1 the left (back, up).
+    side: f32,
+}
+
+impl Swap {
+    pub(crate) fn fire(&mut self, side: f32) {
+        if enabled() {
+            *self = Self { at: std::cell::Cell::new(Some(Instant::now())), side };
+        }
+    }
+
+    /// `el` at this moment of the transition. Asks for the next frame only while it plays.
+    pub(crate) fn apply<E: Styled>(&self, el: E, window: &Window) -> E {
+        let Some(at) = self.at.get() else { return el };
+        let t = at.elapsed().as_secs_f32() / SWAP.as_secs_f32();
+        if t >= 1. || !enabled() {
+            self.at.set(None);
+            return el;
+        }
+        window.request_animation_frame();
+        let t = ease_out(t);
+        el.opacity(SWAP_FLOOR + (1. - SWAP_FLOOR) * t)
+            .left(px(self.side * SLIDE * (1. - t)))
+    }
+}
+
+/// Draws a small part that follows a number: a chevron turning, a switch sliding. `draw` gets the
+/// number eased toward `target`; it takes its place at once when first shown.
+#[derive(IntoElement)]
+pub(crate) struct Eased {
+    id: ElementId,
+    target: f32,
+    draw: Box<dyn FnOnce(f32) -> AnyElement>,
+}
+
+pub(crate) fn eased(
+    id: impl Into<ElementId>,
+    target: f32,
+    draw: impl FnOnce(f32) -> AnyElement + 'static,
+) -> Eased {
+    Eased { id: id.into(), target, draw: Box::new(draw) }
+}
+
+impl gpui::RenderOnce for Eased {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !enabled() {
+            return (self.draw)(self.target);
+        }
+        let state = window
+            .use_keyed_state(self.id, cx, |_, _| Rc::new(std::cell::RefCell::new(None::<Tween>)))
+            .read(cx)
+            .clone();
+        let (value, moving) =
+            tween_to(&mut state.borrow_mut(), self.target, Instant::now(), ease_out, BASE);
+        if moving {
+            window.request_animation_frame();
+        }
+        (self.draw)(value)
+    }
+}
+
+/// The arrow of something that opens below its button: down when closed, up when open.
+pub(crate) fn open_arrow(
+    id: impl Into<ElementId>,
+    open: bool,
+    size: gpui::Pixels,
+    color: gpui::Rgba,
+) -> Eased {
+    eased(id, if open { 1. } else { 0. }, move |t| {
+        gpui::svg()
+            .path(crate::assets::Icon::ChevronRight.path())
+            .flex_none()
+            .size(size)
+            .text_color(color)
+            .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                std::f32::consts::FRAC_PI_2 * (1. - 2. * t),
+            )))
+            .into_any_element()
+    })
+}
+
+#[derive(Default)]
+struct HeightState {
+    /// The contents' own height, as last laid out.
+    natural: std::cell::Cell<Option<gpui::Pixels>>,
+    tween: std::cell::RefCell<Option<Tween>>,
+}
+
+/// Contents whose height eases when they grow or shrink, so what is below moves along instead of
+/// jumping. Clips while it is there: nothing inside may reach out of it.
+#[derive(IntoElement)]
+pub(crate) struct SmoothHeight {
+    id: ElementId,
+    child: AnyElement,
+}
+
+pub(crate) fn smooth_height(id: impl Into<ElementId>, child: impl IntoElement) -> SmoothHeight {
+    SmoothHeight { id: id.into(), child: child.into_any_element() }
+}
+
+impl gpui::RenderOnce for SmoothHeight {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !enabled() {
+            return div().w_full().child(self.child);
+        }
+        let state = window
+            .use_keyed_state(self.id, cx, |_, _| Rc::new(HeightState::default()))
+            .read(cx)
+            .clone();
+        // Before the first layout there is nothing to ease from: the contents take their height.
+        let height = state.natural.get().map(|natural| {
+            let (height, moving) = tween_to(
+                &mut state.tween.borrow_mut(),
+                f32::from(natural),
+                Instant::now(),
+                ease_out,
+                BASE,
+            );
+            if moving {
+                window.request_animation_frame();
+            }
+            px(height)
+        });
+        div()
+            .w_full()
+            .flex_none()
+            .overflow_hidden()
+            .when_some(height, Styled::h)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_none()
+                    .child(self.child)
+                    .child(
+                        gpui::canvas(
+                            move |bounds, window, _| {
+                                if state.natural.replace(Some(bounds.size.height))
+                                    .is_some_and(|last| last != bounds.size.height)
+                                {
+                                    window.refresh();
+                                }
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+            )
+    }
+}
+
+/// The raised pill under the chosen one of `count` equal segments, gliding when the choice changes.
+/// The first child of the segments' track, which has `padding` around them and `gap` between.
+pub(crate) fn segment_pill(
+    id: impl Into<ElementId>,
+    chosen: usize,
+    count: usize,
+    padding: gpui::Pixels,
+    gap: gpui::Pixels,
+    radius: gpui::Pixels,
+) -> AnyElement {
+    let id = id.into();
+    gpui::canvas(
+        move |_, window, cx| {
+            window
+                .use_keyed_state(id, cx, |_, _| Rc::new(std::cell::RefCell::new(None::<Tween>)))
+                .read(cx)
+                .clone()
+        },
+        move |bounds, state, window, _| {
+            let (at, moving) =
+                tween_to(&mut state.borrow_mut(), chosen as f32, Instant::now(), ease_out, BASE);
+            if moving {
+                window.request_animation_frame();
+            }
+            let count = count.max(1) as f32;
+            let width = (bounds.size.width - padding * 2. - gap * (count - 1.)) / count;
+            let pill = gpui::Bounds::new(
+                bounds.origin + gpui::point(padding + (width + gap) * at, padding),
+                gpui::size(width, bounds.size.height - padding * 2.),
+            );
+            window.paint_drop_shadows(pill, radius.into(), &crate::theme::elev_thumb());
+            let fill = crate::theme::blend(crate::theme::segment_thumb(), crate::theme::signal(), 0.18);
+            window.paint_quad(gpui::fill(pill, fill).corner_radii(radius));
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 /// Fraction of a [`BASE`] slide (eased out) still ahead `elapsed` after it started: 1 at the start,

@@ -65,6 +65,7 @@ mod op_center;
 mod op_queue;
 mod transfer;
 mod palette;
+mod part;
 mod place_names;
 mod popup;
 mod prefs;
@@ -79,7 +80,6 @@ mod scrollbar;
 mod search_history;
 mod session;
 mod settings;
-mod shelf;
 mod shell;
 mod shell_host;
 mod slider;
@@ -488,15 +488,6 @@ fn app_main(mut args: Args) {
                 None
             } else {
                 saved_workspaces::default_path()
-            },
-            cx,
-        );
-        // The shelf, next to the settings file; benchmarks keep it in memory only
-        shelf::ShelfStore::init(
-            if bench.is_some() {
-                None
-            } else {
-                shelf::default_path()
             },
             cx,
         );

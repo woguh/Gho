@@ -65,6 +65,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let menu = Some("ContextMenu");
     cx.bind_keys([
         KeyBinding::new("shift-f10", OpenContextMenu, Some("FileList")),
+        // The menu key between right Alt and right Ctrl.
+        KeyBinding::new("menu", OpenContextMenu, Some("FileList")),
         KeyBinding::new("up", MenuUp, menu),
         KeyBinding::new("down", MenuDown, menu),
         KeyBinding::new("left", MenuLeft, menu),
@@ -85,6 +87,8 @@ fn hover_delay(open: bool, submenu: bool) -> Duration {
 }
 /// Row ids for submenu alignment are `level * LEVEL_STRIDE + row`.
 const LEVEL_STRIDE: usize = 1000;
+/// Most items "Open" and Enter open at once, as in File Explorer: each may start a program.
+pub(super) const MAX_OPEN: usize = 15;
 static NEXT_MENU: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,11 +100,21 @@ pub(crate) enum MenuCommand {
     DropCancel,
     Open,
     OpenInNewTab,
+    /// Search result: go to the folder it is in and select it (Shift+Enter).
+    ShowInFolder,
     ExtractToFolder,
     ExtractHere,
     Cut,
     Copy,
     Paste,
+    /// Folder item: paste the clipboard's files into it.
+    PasteInto,
+    /// Shortcuts to the items, beside them.
+    CreateShortcut,
+    SelectAll,
+    /// Background menu, "Sort by".
+    SortBy(arke_core::SortColumn),
+    SortAscending(bool),
     Rename,
     Delete,
     CopyPath,
@@ -181,8 +195,6 @@ pub(crate) enum MenuCommand {
     ToggleSearchNetwork,
     /// Cloud files: free up space (online-only).
     FreeUpSpace,
-    /// Put the targets on the shelf.
-    AddToShelf,
 }
 
 /// Apps offered under "Open with" (name, exe). Discovered once in the background at startup.
@@ -276,10 +288,10 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
     Some(match command {
         C::Open => Icon::Open,
         C::OpenInNewTab => Icon::TabOpen,
-        C::OpenInNewWindow | C::DropShortcut => Icon::External,
+        C::OpenInNewWindow | C::DropShortcut | C::CreateShortcut => Icon::External,
         C::Cut | C::DropMove | C::MoveToPeer => Icon::Cut,
         C::Copy | C::CopyAddress | C::DropCopy | C::CopyToPeer => Icon::Copy,
-        C::Paste => Icon::Paste,
+        C::Paste | C::PasteInto => Icon::Paste,
         C::Rename | C::EditAddress => Icon::Rename,
         C::Delete | C::ClearHistory => Icon::Trash,
         C::CopyPath | C::CopyRelativePath => Icon::CopyPath,
@@ -295,15 +307,14 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::RevealInExplorer => Icon::Explorer,
         C::TogglePin => Icon::Pin,
         C::NewTextFile | C::NewFileIn => Icon::Plus,
-        C::Tags => Icon::Shelf,
+        C::Tags => Icon::Tag,
         C::Properties => Icon::Info,
         C::OpenWith(_) | C::ChooseApp => Icon::OpenWith,
         C::ImportSettings => Icon::Settings,
         C::KeepOnDevice => Icon::Drive,
-        C::OpenFileLocation | C::GoToLinkTarget => Icon::Folder,
+        C::OpenFileLocation | C::ShowInFolder | C::GoToLinkTarget => Icon::Folder,
         C::ToggleSearchNetwork | C::SearchInFolder => Icon::Search,
         C::FreeUpSpace => Icon::Cloud,
-        C::AddToShelf => Icon::Shelf,
         _ => return None,
     })
 }
@@ -1046,9 +1057,12 @@ impl Explorer {
         if self.renaming.is_some() || self.model.is_none() {
             return;
         }
-        if !self.search_mode {
-            self.selection.clear();
+        // Beside the search results there is no folder to act on, and the menu of whichever
+        // result is highlighted isn't what was clicked.
+        if self.search_mode {
+            return;
         }
+        self.selection.clear();
         self.open_context_menu(event.position, window, cx);
         // The list is focusable. Without this GPUI hands focus back to the list afterwards and the
         // menu
@@ -1307,6 +1321,41 @@ impl Explorer {
         }
     }
 
+    /// Background menu "Sort by" submenu: what the Details header offers, for every view.
+    fn sort_submenu(&self) -> MenuEntry {
+        use MenuCommand as C;
+        use arke_core::SortColumn as S;
+        let mut children: Vec<MenuEntry> = [
+            (t!("col.name"), S::Name),
+            (t!("col.modified"), S::Modified),
+            (t!("col.type"), S::Type),
+            (t!("col.size"), S::Size),
+        ]
+        .into_iter()
+        .map(|(label, by)| checked_item(label, None, C::SortBy(by), self.sort.column == by))
+        .collect();
+        children.push(MenuEntry::Separator);
+        for (label, up) in [
+            (t!("settings.ascending"), true),
+            (t!("settings.descending"), false),
+        ] {
+            children.push(checked_item(
+                label,
+                None,
+                C::SortAscending(up),
+                self.sort.ascending == up,
+            ));
+        }
+        MenuEntry::Submenu {
+            label: t!("settings.sort_by").into(),
+            enabled: true,
+            icon: None,
+            children,
+            shell: false,
+            lazy: None,
+        }
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "One section per menu kind (background, single, multi), listed top to bottom as on screen"
@@ -1339,7 +1388,9 @@ impl Explorer {
                 MenuEntry::Separator,
                 // Icon size, grouping and the other view switches are in the view options flyout.
                 self.view_submenu(),
+                self.sort_submenu(),
                 item(t!("menu.refresh"), Some("F5"), C::Refresh),
+                item(t!("menu.select_all"), Some("Ctrl+A"), C::SelectAll),
             ];
             entries.extend([
                 MenuEntry::Separator,
@@ -1368,7 +1419,22 @@ impl Explorer {
         }
         let single = targets.len() == 1;
         let (path, is_dir) = &targets[0];
-        let mut entries = vec![item(t!("menu.open"), Some("Enter"), C::Open)];
+        let mut entries = vec![item_if(
+            targets.len() <= MAX_OPEN,
+            t!("menu.open"),
+            Some("Enter"),
+            C::Open,
+        )];
+        if self.search_mode {
+            entries.push(item(
+                t!("menu.open_file_location"),
+                Some("Shift+Enter"),
+                C::ShowInFolder,
+            ));
+        }
+        if !single && targets.len() <= MAX_OPEN && targets.iter().all(|(_, dir)| *dir) {
+            entries.push(item(t!("menu.open_in_new_tabs"), None, C::OpenInNewTab));
+        }
         if single && *is_dir {
             entries.push(item(
                 t!("menu.open_in_new_tab"),
@@ -1381,6 +1447,9 @@ impl Explorer {
             if arke_core::net::bare_server(path).is_none() {
                 entries.push(item(t!("menu.new_file_in"), None, C::NewFileIn));
                 entries.push(item(t!("menu.new_folder_in"), None, C::NewFolderIn));
+                if self.services.shell.clipboard_has_files() {
+                    entries.push(item(t!("menu.paste_into"), None, C::PasteInto));
+                }
             }
             entries.push(item(t!("menu.search_in_folder"), None, C::SearchInFolder));
             entries.push(MenuEntry::Separator);
@@ -1435,6 +1504,7 @@ impl Explorer {
                 C::MoveToNewFolder,
             ));
         }
+        entries.push(item(t!("menu.create_shortcut"), None, C::CreateShortcut));
         // Split view: Alt+C / Alt+M are hard to find from the keyboard alone.
         if self.pane.peer.is_some() {
             entries.push(MenuEntry::Separator);
@@ -1482,13 +1552,6 @@ impl Explorer {
                 ));
             }
             entries.push(item(t!("menu.choose_app"), None, C::ChooseApp));
-        }
-        if crate::shelf::SHOW_IN_UI {
-            entries.push(item(
-                t!("menu.add_to_shelf"),
-                Some("Ctrl+Shift+A"),
-                C::AddToShelf,
-            ));
         }
         entries.push(item(t!("menu.copy_path"), None, C::CopyPath));
         // The tree names nested rows by their path below the folder shown.
@@ -1779,14 +1842,14 @@ impl Explorer {
                 }
             }
             C::Open => self.open_targets(&targets, cx),
-            C::OpenInNewTab => {
-                if let Some((path, true)) = targets.first().cloned() {
-                    cx.emit(ExplorerEvent::OpenInNewTab {
-                        path,
-                        activate: true,
-                    });
-                }
-            }
+            C::OpenInNewTab => match targets.as_slice() {
+                [(path, true)] => cx.emit(ExplorerEvent::OpenInNewTab {
+                    path: path.clone(),
+                    activate: true,
+                }),
+                many => Self::open_in_tabs(many, cx),
+            },
+            C::ShowInFolder => self.open_location(&super::OpenLocation, window, cx),
             C::ExtractToFolder | C::ExtractHere => {
                 if let Some((path, false)) = targets.first().cloned() {
                     self.extract_archive(path, command == C::ExtractHere, None, cx);
@@ -1795,6 +1858,34 @@ impl Explorer {
             C::Cut => self.cut_files(&CutFiles, window, cx),
             C::Copy => self.copy_files(&CopyFiles, window, cx),
             C::Paste => self.paste_files(&PasteFiles, window, cx),
+            C::PasteInto => {
+                if let Some((path, true)) = targets.first().cloned() {
+                    self.paste_into(path, cx);
+                }
+            }
+            C::CreateShortcut => {
+                // Each beside its item: in the tree the selection can span folders.
+                let mut by_folder: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+                for (path, _) in &targets {
+                    let Some(dir) = path.parent() else { continue };
+                    match by_folder.iter_mut().find(|(d, _)| d == dir) {
+                        Some((_, items)) => items.push(path.clone()),
+                        None => by_folder.push((dir.to_path_buf(), vec![path.clone()])),
+                    }
+                }
+                for (dir, items) in by_folder {
+                    self.create_shortcuts(items, dir, cx);
+                }
+            }
+            C::SelectAll => self.select_all(&super::SelectAll, window, cx),
+            C::SortBy(column) => {
+                if self.sort.column != column {
+                    self.set_sort(self.sort.toggled(column), cx);
+                }
+            }
+            C::SortAscending(ascending) => {
+                self.set_sort(arke_core::SortSpec { ascending, ..self.sort }, cx);
+            }
             C::Rename => self.rename_file(&RenameFile, window, cx),
             C::Delete => self.delete_files(&DeleteFiles, window, cx),
             C::NewFolder => self.new_folder(&NewFolder, window, cx),
@@ -1900,7 +1991,6 @@ impl Explorer {
                     }
                 }
             }
-            C::AddToShelf => self.add_paths_to_shelf(targets.clone(), cx),
             C::OpenFileLocation => {
                 if let Some((path, false)) = targets.first().cloned() {
                     let shell = Arc::clone(&self.services.shell);
@@ -1987,17 +2077,28 @@ impl Explorer {
         cx.notify();
     }
 
-    fn open_targets(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
+    pub(super) fn open_targets(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
         if let [(path, true)] = targets {
             self.navigate(path.clone(), arke_core::NavKind::New, cx);
             return;
         }
-        // Multiple selection: open all files. Only one folder could be entered, so folders are
-        // ignored.
+        // Multiple selection: files open in their programs, folders in tabs behind this one.
+        Self::open_in_tabs(targets, cx);
         for (path, is_dir) in targets {
             if !is_dir {
                 self.open_file(path.clone(), cx);
             }
+        }
+    }
+
+    /// Opens the folders among `targets` in background tabs, in their order.
+    fn open_in_tabs(targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
+        // Each goes right after this tab, so the last one goes first.
+        for (path, _) in targets.iter().rev().filter(|(_, dir)| *dir) {
+            cx.emit(ExplorerEvent::OpenInNewTab {
+                path: path.clone(),
+                activate: false,
+            });
         }
     }
 
@@ -2091,28 +2192,79 @@ impl Explorer {
     }
 
     /// Right-click on the path bar: copy address, copy as path, edit address, clear history (like
-    /// Explorer's address bar).
+    /// Explorer's address bar). On one of its folders (`folder`): that folder's, with opening it
+    /// in a tab or window of its own.
     pub(crate) fn open_path_menu(
+        &mut self,
+        folder: Option<PathBuf>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use MenuCommand as C;
+        let crumb = folder.is_some();
+        let Some(here) = folder.or_else(|| self.current_path().map(std::path::Path::to_path_buf))
+        else {
+            return;
+        };
+        let mut entries = if crumb {
+            vec![
+                item(t!("menu.open_in_new_tab"), None, C::OpenInNewTab),
+                item(t!("menu.open_new_window"), None, C::OpenInNewWindow),
+                MenuEntry::Separator,
+            ]
+        } else {
+            Vec::new()
+        };
+        entries.extend([
+            item(t!("menu.copy_address"), None, C::CopyAddress),
+            item(t!("menu.copy_as_path"), Some("Ctrl+Shift+C"), C::CopyPath),
+            item(t!("menu.edit_address"), Some("Ctrl+L"), C::EditAddress),
+            MenuEntry::Separator,
+            item(t!("menu.clear_history"), None, C::ClearHistory),
+        ]);
+        if arke_core::remote::is_remote(&here) {
+            entries = remote_menu(entries);
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.release_shell_menu();
+        let menu = ContextMenu::new(position, entries, focus, vec![(here, true)]);
+        self.show_menu(menu, window, cx);
+    }
+
+    /// Right-click on what Quick Look or the preview shows: what can be done with that one item
+    /// while looking at it.
+    pub(crate) fn open_preview_menu(
         &mut self,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use MenuCommand as C;
-        let Some(here) = self.current_path().map(std::path::Path::to_path_buf) else {
+        let targets = self.menu_targets();
+        let [(path, is_dir)] = targets.as_slice() else {
             return;
         };
-        let entries = vec![
-            item(t!("menu.copy_address"), None, C::CopyAddress),
-            item(t!("menu.copy_as_path"), Some("Ctrl+Shift+C"), C::CopyPath),
-            item(t!("menu.edit_address"), Some("Ctrl+L"), C::EditAddress),
+        let mut entries = vec![item(t!("menu.open"), Some("Enter"), C::Open)];
+        if !*is_dir {
+            entries.push(item(t!("menu.choose_app"), None, C::ChooseApp));
+        }
+        entries.extend([
             MenuEntry::Separator,
-            item(t!("menu.clear_history"), None, C::ClearHistory),
-        ];
+            item(t!("menu.copy"), Some("Ctrl+C"), C::Copy),
+            item(t!("menu.copy_path"), None, C::CopyPath),
+            item(t!("menu.reveal_in_explorer"), None, C::RevealInExplorer),
+            MenuEntry::Separator,
+            item(t!("menu.properties"), Some("Alt+Enter"), C::Properties),
+        ]);
+        if arke_core::remote::is_remote(path) {
+            entries = remote_menu(entries);
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.release_shell_menu();
-        let menu = ContextMenu::new(position, entries, focus, vec![(here, true)]);
+        let menu = ContextMenu::new(position, entries, focus, targets);
         self.show_menu(menu, window, cx);
     }
 
@@ -2123,13 +2275,14 @@ impl Explorer {
                 .search_hit(self.search_cursor)
                 .is_some_and(|hit| hit.entry.is_link());
         }
-        let (Some(model), Some(name)) = (self.model.as_ref(), path.file_name()) else {
+        // Among the rows, not the folder's own entries: in the tree the item can be in a folder
+        // below, where another of the same name says nothing about it.
+        let (Some(model), Some(view)) = (self.model.as_ref(), self.view()) else {
             return false;
         };
-        model
-            .index_of(&name.to_string_lossy())
-            .and_then(|ix| model.entries.get(ix))
-            .is_some_and(arke_core::Entry::is_link)
+        view.iter()
+            .filter(|e| self.selection.contains(&e.name))
+            .any(|e| e.is_link() && model.path.join(&*e.name) == path)
     }
 
     /// Right-click on the Details header: every optional column with a check mark when shown (the
@@ -2227,7 +2380,7 @@ impl Explorer {
     }
 
     /// Opens a terminal in the selected folder, or the current one if nothing is selected.
-    fn open_terminal(&self, targets: &[(PathBuf, bool)]) {
+    pub(crate) fn open_terminal(&self, targets: &[(PathBuf, bool)]) {
         let dir = match targets.first() {
             Some((p, true)) => p.clone(),
             Some((_, false)) => return,
@@ -3084,17 +3237,8 @@ impl Explorer {
             .track_scroll(&scroll)
             .py(theme::s_4())
             .rounded(theme::r_12())
-            .bg(crate::liquid_glass::popup_tint())
             .shadow(theme::elev_1())
-            .when(crate::liquid_glass::enabled(), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(theme::r_12())
-                        .bg(theme::control_glass()),
-                )
-            })
+            .child(crate::liquid_glass::popup_pane(theme::r_12()))
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
@@ -3298,11 +3442,9 @@ impl Explorer {
                 d.text_color(theme::text_disabled())
             })
             .when(danger, |d| d.text_color(theme::danger()))
-            .border_1()
-            .border_color(if enabled && highlighted { theme::signal_line() } else { theme::clear() })
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .when(highlighted, |d| d.bg(theme::wash()))
+                    .when(highlighted, |d| d.bg(theme::wash_strong()))
                     .hover(|s| s.bg(theme::wash()).text_color(if danger { theme::danger() } else { theme::text() }))
                     .on_click(crate::popup::listener_in(
                         menu.owner,
@@ -3500,7 +3642,6 @@ const fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::ImportSettings => Some("import_settings"),
             C::ViewDetails | C::ViewIcons | C::ViewColumns | C::Refresh => Some("view"),
             C::KeepOnDevice | C::FreeUpSpace => Some("cloud"),
-            C::AddToShelf => Some("shelf"),
             _ => None,
         },
         MenuEntry::Submenu { shell: true, .. } => Some("more_options"),
@@ -3516,6 +3657,7 @@ const fn local_only(command: &MenuCommand) -> bool {
     matches!(
         command,
         C::OpenTerminal
+            | C::CreateShortcut
             | C::Compress
             | C::ExtractToFolder
             | C::ExtractHere

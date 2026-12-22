@@ -48,16 +48,34 @@ impl SidebarHighlight {
             self.state.borrow_mut().take();
         }
     }
-}
 
-impl Workspace {
-    pub(super) fn sidebar_highlight(&self, key: &Path) -> AnyElement {
-        let highlight = &self.sidebar_ui.highlight;
+    /// The highlight behind the chosen row `key`, moving there from the last one. `mark`: a short
+    /// line in that color at its left edge, which moves along. `far`: it slides any distance.
+    pub(super) fn draw(
+        &self,
+        key: &Path,
+        fill: gpui::Rgba,
+        mark: Option<gpui::Rgba>,
+        far: bool,
+    ) -> AnyElement {
+        let paint = move |bounds: gpui::Bounds<Pixels>, window: &mut Window| {
+            window.paint_quad(gpui::fill(bounds, fill).corner_radii(theme::r_8()));
+            if let Some(mark) = mark {
+                let line = gpui::Bounds::new(
+                    bounds.origin + gpui::point(gpui::px(0.), theme::s_8()),
+                    gpui::size(theme::s_2(), bounds.size.height - theme::s_8() * 2.),
+                );
+                window.paint_quad(gpui::fill(line, mark).corner_radii(theme::s_2() / 2.));
+            }
+        };
         // The same directory can be pinned and also visible in the tree.
-        if highlight.used.replace(true) || !crate::motion::enabled() {
-            return div().absolute().inset_0().rounded(theme::r_8()).bg(theme::selection()).into_any_element();
+        if self.used.replace(true) || !crate::motion::enabled() {
+            return gpui::canvas(|_, _, _| (), move |bounds, (), window, _| paint(bounds, window))
+                .absolute()
+                .inset_0()
+                .into_any_element();
         }
-        let state = highlight.state.clone();
+        let state = Rc::clone(&self.state);
         let key = key.to_owned();
         gpui::canvas(
             |_, _, _| (),
@@ -72,7 +90,7 @@ impl Workspace {
                     // Nearby items slide. Distant destinations such as Settings
                     // settle locally instead of crossing unrelated sidebar rows.
                     let dy = frame.drawn.origin.y - bounds.origin.y;
-                    frame.from = if dy.abs() > theme::h_row() * 1.6 {
+                    frame.from = if !far && dy.abs() > theme::h_row() * 1.6 {
                         let mut local = bounds;
                         local.origin.y += dy.clamp(-theme::s_4(), theme::s_4());
                         local
@@ -103,9 +121,15 @@ impl Workspace {
                     window.request_animation_frame();
                 }
                 frame.drawn = drawn;
-                window.paint_quad(gpui::fill(drawn, theme::selection()).corner_radii(theme::r_8()));
+                paint(drawn, window);
             },
         ).absolute().inset_0().into_any_element()
+    }
+}
+
+impl Workspace {
+    pub(super) fn sidebar_highlight(&self, key: &Path) -> AnyElement {
+        self.sidebar_ui.highlight.draw(key, theme::selection(), None, false)
     }
 }
 
@@ -137,6 +161,14 @@ pub(super) enum SidebarAction {
     OpenDrive(PathBuf),
     OpenInNewWindow(PathBuf),
     CopyDrivePath(PathBuf),
+    /// Gho's own Properties window; whether the item is a folder.
+    ItemProperties(PathBuf, bool),
+    TerminalHere(PathBuf),
+    /// A recent file on Home: open it, go to its folder, pick a program, show it in Explorer.
+    OpenFile(PathBuf),
+    RevealFile(PathBuf),
+    ChooseApp(PathBuf),
+    FileInExplorer(PathBuf),
     DriveInExplorer(PathBuf),
     DriveProperties(PathBuf),
     OpenInNewTab(PathBuf),
@@ -164,6 +196,11 @@ pub(super) enum SidebarAction {
     DuplicateTab(usize),
     CloseOtherTabs(usize),
     CloseAllTabs,
+    CloseTabsRight(usize),
+    /// The tab moves to a window of its own, as when dragged out.
+    TabToWindow(usize),
+    /// A new tab on Home.
+    NewTab,
     TogglePinTab(usize),
     ReopenClosedTab,
     Unsplit(usize),
@@ -189,17 +226,12 @@ pub(super) enum SidebarAction {
     WindowRestore,
     WindowClose,
     OpenSettings,
+    OpenRecycle,
     OpenRecycleInNewTab,
+    /// Opens the page and asks there before anything is deleted.
+    EmptyRecycle,
     SetRecyclePinned(bool),
     SetRecycleTile(bool),
-    /// Copy or move the shelf's items into the active tab's folder.
-    ShelfToHere {
-        is_move: bool,
-    },
-    ShelfClear,
-    ShelfRemove(PathBuf),
-    /// Go to a shelf item's folder and select it.
-    ShelfReveal(PathBuf),
 }
 
 /// A pinned folder being dragged, from the tiles or the list.
@@ -314,6 +346,48 @@ pub(super) fn display_name(path: &Path) -> String {
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
+}
+
+/// Rows that belong together: a line is drawn where this changes from one row to the next.
+const fn menu_group(action: &SidebarAction) -> u8 {
+    use SidebarAction as A;
+    match action {
+        A::OpenDrive(_)
+        | A::OpenInNewWindow(_)
+        | A::OpenInNewTab(_)
+        | A::OpenRecycle
+        | A::OpenRecycleInNewTab
+        | A::OpenFile(_)
+        | A::RevealFile(_)
+        | A::ChooseApp(_) => 1,
+        A::TogglePin(_)
+        | A::MoveToList(_)
+        | A::MoveToTiles(_)
+        | A::SetRecyclePinned(_)
+        | A::SetRecycleTile(_) => 2,
+        A::CopyDrivePath(_)
+        | A::DriveInExplorer(_)
+        | A::FileInExplorer(_)
+        | A::TerminalHere(_) => 3,
+        A::RenamePlace(_)
+        | A::DisconnectDrive(_)
+        | A::EjectDrive(_)
+        | A::ToggleSearchNetwork(_)
+        | A::ForgetShare(_)
+        | A::ForgetRemote(_) => 4,
+        A::DriveProperties(_) | A::ItemProperties(..) => 5,
+        A::EmptyRecycle => 6,
+        A::NewTab
+        | A::DuplicateTab(_)
+        | A::TogglePinTab(_)
+        | A::TabToWindow(_)
+        | A::ReopenClosedTab => 7,
+        A::Unsplit(_) | A::CloseSide(_) => 8,
+        A::CloseTab(_) | A::CloseOtherTabs(_) | A::CloseTabsRight(_) | A::CloseAllTabs => 9,
+        A::WindowMinimize | A::WindowMaximize | A::WindowRestore | A::WindowClose => 10,
+        A::OpenSettings => 11,
+        _ => 0,
+    }
 }
 
 /// The second, dimmer text of a menu row: the folder a history entry is in.
@@ -496,9 +570,9 @@ fn map_drive_button(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(theme::r_4())
+        .rounded(theme::r_8())
         .cursor_pointer()
-        .hover(|s| s.bg(theme::wash_strong()))
+        .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
         .child(
             svg()
                 .path(Icon::Plus.path())
@@ -1031,9 +1105,6 @@ impl Workspace {
             }
             items.push(sidebar_group(rows));
         }
-        if crate::shelf::SHOW_IN_UI {
-            items.extend(self.render_shelf(cx));
-        }
         items.push(sidebar_group(
             std::iter::once(section_label(t!("sidebar.this_pc")).into_any_element())
                 .chain(devices)
@@ -1192,27 +1263,49 @@ impl Workspace {
         let tile = tiles.iter().any(|p| p == path);
         let pinned = tile || settings.pinned.iter().any(|p| p == path);
         let mut items = folder_menu(path, pinned, in_list, tiles.len() >= FAVORITES_MAX);
+        // A server's folders (SFTP, WebDAV) are nothing Windows can open.
+        let windows = !arke_core::remote::is_remote(path);
+        let drive = places.iter().find_map(|p| match p.kind {
+            PlaceKind::Drive { remote, .. } if depth == 0 && p.path == path => Some(remote),
+            _ => None,
+        });
+        items.insert(0, (t!("menu.open").into_owned().into(), SidebarAction::OpenDrive(path.into())));
+        if windows {
+            items.insert(2, (t!("menu.open_new_window").into_owned().into(), SidebarAction::OpenInNewWindow(path.into())));
+        }
+        items.push((t!("menu.copy_path").into_owned().into(), SidebarAction::CopyDrivePath(path.into())));
+        if windows {
+            items.push((t!("menu.open_in_explorer").into_owned().into(), SidebarAction::DriveInExplorer(path.into())));
+            // Turned off in Settings for folders' menus: off here too.
+            if !settings.menu_hidden.iter().any(|k| k == "terminal") {
+                items.push((t!("menu.open_terminal").into_owned().into(), SidebarAction::TerminalHere(path.into())));
+            }
+        }
+        let properties = windows.then(|| (
+            t!("menu.properties").into_owned().into(),
+            // Windows' dialog has the drive's tools (cleanup, error checking).
+            if drive.is_some() {
+                SidebarAction::DriveProperties(path.into())
+            } else {
+                SidebarAction::ItemProperties(path.into(), true)
+            },
+        ));
         if depth > 0 {
+            items.extend(properties);
             return items;
         }
         if tile {
-            items.insert(1, (
+            let at = items
+                .iter()
+                .position(|(_, a)| matches!(a, SidebarAction::TogglePin(_)))
+                .unwrap_or(0);
+            items.insert(at + 1, (
                 t!("sidebar.move_to_list").to_string().into(),
                 SidebarAction::MoveToList(path.to_path_buf()),
             ));
         }
         let net_place = settings.net_places.iter().any(|p| p == path);
-        let drive = places.iter().find_map(|p| match p.kind {
-            PlaceKind::Drive { remote, .. } if p.path == path => Some(remote),
-            _ => None,
-        });
         let mapped = drive == Some(true);
-        if drive.is_some() {
-            items.insert(0, (t!("menu.open").into_owned().into(), SidebarAction::OpenDrive(path.into())));
-            items.insert(2, (t!("menu.open_new_window").into_owned().into(), SidebarAction::OpenInNewWindow(path.into())));
-            items.push((t!("menu.copy_path").into_owned().into(), SidebarAction::CopyDrivePath(path.into())));
-            items.push((t!("menu.open_in_explorer").into_owned().into(), SidebarAction::DriveInExplorer(path.into())));
-        }
         if (!settings.sidebar_collapsed || self.home_open())
             && place_default_name(settings, &places, path).is_some()
         {
@@ -1258,9 +1351,7 @@ impl Workspace {
                 SidebarAction::ForgetRemote(path.to_path_buf()),
             ));
         }
-        if drive.is_some() {
-            items.push((t!("menu.properties").into_owned().into(), SidebarAction::DriveProperties(path.into())));
-        }
+        items.extend(properties);
         items
     }
 
@@ -1534,7 +1625,7 @@ impl Workspace {
                 .cursor_pointer()
                 // Current location: neutral wash.
                 .when(here, |d| {
-                    d.child(self.sidebar_highlight(path)).child(div().absolute().left_0().top(theme::s_8()).bottom(theme::s_8()).w(theme::s_2()).rounded(theme::R_FULL).bg(theme::signal()))
+                    d.child(self.sidebar_ui.highlight.draw(path, theme::selection(), Some(theme::signal()), false))
                 })
                 .when(!here && (depth != 0 || !crate::liquid_glass::enabled()), |d| d.hover(|s| s.bg(theme::wash())))
                 .when(depth == 0, |d| d.when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8()))))
@@ -1860,11 +1951,20 @@ impl Workspace {
     ) {
         self.sidebar_menu = None;
         match action {
-            SidebarAction::ShelfToHere { .. }
-            | SidebarAction::ShelfClear
-            | SidebarAction::ShelfRemove(_)
-            | SidebarAction::ShelfReveal(_) => self.run_shelf_action(&action, window, cx),
+            SidebarAction::OpenRecycle => self.open_recycle(false, window, cx),
             SidebarAction::OpenRecycleInNewTab => self.open_recycle(true, window, cx),
+            SidebarAction::EmptyRecycle => self.empty_recycle(window, cx),
+            SidebarAction::ItemProperties(path, dir) => {
+                self.active_view().update(cx, |e, cx| e.open_properties(vec![(path, dir)], cx));
+            }
+            SidebarAction::TerminalHere(path) => self.active_view().read(cx).open_terminal(&[(path, true)]),
+            SidebarAction::OpenFile(path) => self.home_file(&path, false, window, cx),
+            SidebarAction::RevealFile(path) => self.home_file(&path, true, window, cx),
+            SidebarAction::ChooseApp(path) => self.active_view().read(cx).choose_app(path, window),
+            SidebarAction::FileInExplorer(path) => self.active_view().read(cx).open_in_explorer(path, true),
+            SidebarAction::CloseTabsRight(ix) => self.close_tabs_right(ix, window, cx),
+            SidebarAction::TabToWindow(ix) => self.tab_to_window(ix, window, cx),
+            SidebarAction::NewTab => self.open_home_tab(window, cx),
             SidebarAction::SetRecyclePinned(pinned) => Self::set_recycle_pinned(pinned, cx),
             SidebarAction::SetRecycleTile(tile) => {
                 SettingsStore::global(cx).update(cx, |store, cx| {
@@ -2215,6 +2315,19 @@ impl Workspace {
                     .into_any_element()
             })
             .collect();
+        let mut group = menu.items.first().map_or(0, |(_, a)| menu_group(a));
+        let rows = menu.items.iter().zip(rows).flat_map(|((_, action), row)| {
+            let before = std::mem::replace(&mut group, menu_group(action));
+            let line = (before != group).then(|| {
+                div()
+                    .h(px(1.))
+                    .mx(theme::s_12())
+                    .my(theme::s_4())
+                    .bg(theme::line())
+                    .into_any_element()
+            });
+            line.into_iter().chain([row])
+        });
         let list = div()
             .id("sidebar-menu")
             .relative()
@@ -2225,8 +2338,8 @@ impl Workspace {
             .track_scroll(&menu.scroll)
             .py(theme::s_4())
             .rounded(theme::r_12())
-            .bg(theme::overlay())
-            .shadow(theme::elev_float())
+            .shadow(theme::elev_1())
+            .child(crate::liquid_glass::popup_pane(theme::r_12()))
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
@@ -2256,7 +2369,14 @@ impl Workspace {
         } else {
             (t!("window.maximize"), SidebarAction::WindowMaximize)
         };
-        let items = vec![
+        let mut items = vec![(t!("cmd.new_tab").to_string().into(), SidebarAction::NewTab)];
+        if !self.closed.is_empty() {
+            items.push((
+                t!("sidebar.reopen_closed_tab").to_string().into(),
+                SidebarAction::ReopenClosedTab,
+            ));
+        }
+        items.extend([
             (
                 t!("window.minimize").to_string().into(),
                 SidebarAction::WindowMinimize,
@@ -2270,7 +2390,7 @@ impl Workspace {
                 t!("settings.menu").to_string().into(),
                 SidebarAction::OpenSettings,
             ),
-        ];
+        ]);
         self.open_sidebar_menu(position, items, cx);
     }
 
@@ -2279,90 +2399,78 @@ impl Workspace {
     pub(super) fn tab_menu(&self, ix: usize, cx: &App) -> Vec<(SharedString, SidebarAction)> {
         let pinned = self.tabs.get(ix).is_some_and(|t| t.pinned);
         let split = self.tabs.get(ix).is_some_and(Tab::is_split);
-        // The tab's folder can go in the sidebar's favorites (the same as a folder's own menu:
-        // the tiles, then the list below once they are full).
+        // The folder it shows, if not a page (Home, Settings...).
         let folder = self
             .tabs
             .get(ix)
             .map(Tab::view)
             .filter(|view| self.page_title(view.entity_id()).is_none())
-            .and_then(|view| view.read(cx).display_path().map(Path::to_path_buf))
-            .map(|path| {
-                let places = &self.active_view().read(cx).places;
-                let favorite = SettingsStore::try_global(cx)
-                    .is_some_and(|s| s.read(cx).settings.is_pinned(&path, places));
-                (
-                    if favorite {
-                        t!("sidebar.remove_favorite")
-                    } else {
-                        t!("sidebar.add_favorite")
-                    }
-                    .to_string()
-                    .into(),
-                    SidebarAction::TogglePin(path),
-                )
-            });
-        let mut items = vec![
-            (
-                if pinned {
-                    t!("sidebar.unpin_tab")
+            .and_then(|view| view.read(cx).display_path().map(Path::to_path_buf));
+        let mut items: Vec<(SharedString, SidebarAction)> = Vec::new();
+        let mut add = |label: std::borrow::Cow<'static, str>, action| {
+            items.push((label.into_owned().into(), action));
+        };
+        add(t!("cmd.new_tab"), SidebarAction::NewTab);
+        add(t!("sidebar.duplicate_tab"), SidebarAction::DuplicateTab(ix));
+        add(
+            if pinned {
+                t!("sidebar.unpin_tab")
+            } else {
+                t!("sidebar.pin_tab")
+            },
+            SidebarAction::TogglePinTab(ix),
+        );
+        if folder.is_some() && self.tabs.len() > 1 {
+            add(t!("sidebar.tab_to_window"), SidebarAction::TabToWindow(ix));
+        }
+        if !self.closed.is_empty() {
+            add(t!("sidebar.reopen_closed_tab"), SidebarAction::ReopenClosedTab);
+        }
+        // The folder can go in the sidebar's favorites (the same as a folder's own menu: the
+        // tiles, then the list below once they are full).
+        if let Some(path) = folder {
+            let places = &self.active_view().read(cx).places;
+            let favorite = SettingsStore::try_global(cx)
+                .is_some_and(|s| s.read(cx).settings.is_pinned(&path, places));
+            add(
+                if favorite {
+                    t!("sidebar.remove_favorite")
                 } else {
-                    t!("sidebar.pin_tab")
-                }
-                .to_string()
-                .into(),
-                SidebarAction::TogglePinTab(ix),
-            ),
-            (
-                t!("sidebar.duplicate_tab").to_string().into(),
-                SidebarAction::DuplicateTab(ix),
-            ),
-        ];
-        items.extend(folder);
-        items.push((
+                    t!("sidebar.add_favorite")
+                },
+                SidebarAction::TogglePin(path.clone()),
+            );
+            add(t!("menu.copy_path"), SidebarAction::CopyDrivePath(path));
+        }
+        if split {
+            add(t!("sidebar.unsplit"), SidebarAction::Unsplit(ix));
+            add(t!("sidebar.close_side"), SidebarAction::CloseSide(ix));
+        }
+        add(
             // Ctrl+W closes the tab only when it isn't split (else the active side).
             if split {
                 t!("sidebar.close_tab")
             } else {
                 t!("sidebar.close_tab_key")
-            }
-            .to_string()
-            .into(),
+            },
             SidebarAction::CloseTab(ix),
-        ));
-        // Pinned tabs are spared by both, so offer them only when they would close something.
-        let others = self
-            .tabs
-            .iter()
-            .enumerate()
-            .any(|(i, t)| i != ix && !t.pinned);
-        if others {
-            items.push((
-                t!("sidebar.close_other_tabs").to_string().into(),
-                SidebarAction::CloseOtherTabs(ix),
-            ));
+        );
+        // Pinned tabs are spared by these, so offer them only when they would close something.
+        let closes = |from: usize| {
+            self.tabs
+                .iter()
+                .enumerate()
+                .skip(from)
+                .any(|(i, t)| i != ix && !t.pinned)
+        };
+        if closes(0) {
+            add(t!("sidebar.close_other_tabs"), SidebarAction::CloseOtherTabs(ix));
+        }
+        if closes(ix + 1) {
+            add(t!("sidebar.close_tabs_right"), SidebarAction::CloseTabsRight(ix));
         }
         if self.tabs.iter().any(|t| !t.pinned) && self.tabs.len() > 1 {
-            items.push((
-                t!("sidebar.close_all_tabs").to_string().into(),
-                SidebarAction::CloseAllTabs,
-            ));
-        }
-        if !self.closed.is_empty() {
-            items.push((
-                t!("sidebar.reopen_closed_tab").to_string().into(),
-                SidebarAction::ReopenClosedTab,
-            ));
-        }
-        if split {
-            items.push((
-                t!("sidebar.unsplit").to_string().into(),
-                SidebarAction::Unsplit(ix),
-            ));
-            items.push((
-                t!("sidebar.close_side").to_string().into(),
-                SidebarAction::CloseSide(ix),
-            ));
+            add(t!("sidebar.close_all_tabs"), SidebarAction::CloseAllTabs);
         }
         items
     }

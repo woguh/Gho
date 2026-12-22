@@ -74,14 +74,10 @@ fn welcome_button(
         .cursor_pointer()
         .text_size(theme::fs_12())
         .when(primary, |d| {
-            d.bg(theme::signal())
-                .text_color(theme::on_signal())
-                .hover(|s| s.opacity(0.9))
+            theme::solid_button(d, theme::signal())
         })
         .when(!primary, |d| {
-            d.border_1()
-                .border_color(theme::line_strong())
-                .hover(|s| s.bg(theme::wash()))
+            theme::soft_button(d)
         })
         .child(label)
         .on_click(move |_, _, cx| answer_welcome(add, cx))
@@ -118,12 +114,20 @@ pub(super) fn welcome_card(cx: &App) -> Option<gpui::AnyElement> {
                     .items_start()
                     .gap(theme::s_12())
                     .child(
-                        svg()
-                            .path(Icon::WindowStart.path())
+                        div()
+                            .size(theme::s_32())
                             .flex_none()
-                            .mt(theme::s_2())
-                            .size(theme::icon())
-                            .text_color(theme::signal()),
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme::r_8())
+                            .bg(theme::signal_wash())
+                            .child(
+                                svg()
+                                    .path(Icon::WindowStart.path())
+                                    .size(theme::icon())
+                                    .text_color(theme::signal()),
+                            ),
                     )
                     .child(
                         div()
@@ -147,7 +151,7 @@ pub(super) fn welcome_card(cx: &App) -> Option<gpui::AnyElement> {
             )
             .child(
                 div()
-                    .pl(theme::icon() + theme::s_12())
+                    .pl(theme::s_32() + theme::s_12())
                     .child(super::report_page::check_row(
                         "welcome-autostart",
                         t!("welcome.autostart"),

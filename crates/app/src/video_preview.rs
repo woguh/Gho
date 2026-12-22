@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, implement, w};
 
 use crate::a11y::A11yExt as _;
-use crate::{explorer::Explorer, theme};
+use crate::{assets::Icon, explorer::Explorer, theme};
 
 pub(crate) fn supports(path: &Path, entry: &Entry) -> bool {
     entry.kind == EntryKind::File
@@ -534,9 +534,10 @@ impl VideoPreview {
                 .items_center()
                 .gap(theme::s_4())
                 .when(narrow, |d| d.flex_1().justify_end())
-                .child(div().w(theme::scaled_px(76.)).flex_none().child(control(
+                .child(icon_control(
                     "video-mute",
                     if gain == 0. { "Unmute" } else { "Mute" },
+                    if gain == 0. { Icon::Muted } else { Icon::Speaker },
                     move |_, _, cx| {
                         if let Some(session) = mute.upgrade() {
                             let gain = if session.volume.get() == Some(0.) {
@@ -549,7 +550,7 @@ impl VideoPreview {
                             }
                         }
                     },
-                )))
+                ))
                 .child(
                     div()
                         .id("video-volume")
@@ -591,7 +592,7 @@ impl VideoPreview {
             .items_center()
             .w_full()
             .gap(if compact { theme::s_4() } else { theme::s_8() })
-            .child(div().flex_none().w(theme::scaled_px(76.)).child(button));
+            .child(div().flex_none().child(button));
         let bar = div()
             .w_full()
             .px(if compact { theme::s_8() } else { theme::s_12() });
@@ -667,6 +668,15 @@ impl VideoPreview {
         .into_any_element()
     }
 
+    /// The play button's icon.
+    pub(crate) fn icon(&self) -> Icon {
+        match self.status.get() {
+            Status::Playing => Icon::Pause,
+            Status::Ended => Icon::Refresh,
+            _ => Icon::Play,
+        }
+    }
+
     pub(crate) fn label(&self) -> &'static str {
         match self.status.get() {
             Status::Ready | Status::Paused => "Play",
@@ -700,6 +710,31 @@ impl VideoPreview {
     }
 }
 
+/// The player's play and mute buttons: an icon, with its name on hover.
+pub(crate) fn icon_control(
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    action: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .a11y_button(label)
+        .tooltip(crate::explorer::tooltip(label))
+        .size(theme::h_ctl())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(theme::R_FULL)
+        .cursor_pointer()
+        .map(|d| crate::liquid_glass::hover(d, theme::R_FULL))
+        .child(gpui::svg().path(icon.path()).size(theme::s_20()).text_color(theme::text()))
+        .on_click(action)
+}
+
+/// A labeled button in the preview pane.
 pub(crate) fn control(
     id: &'static str,
     label: &'static str,
@@ -715,7 +750,7 @@ pub(crate) fn control(
         .justify_center()
         .rounded(theme::r_8())
         .bg(theme::card())
-        .hover(|style| style.bg(theme::wash_strong()))
+        .map(|d| crate::liquid_glass::hover(d, theme::r_8()))
         .text_size(theme::fs_12())
         .text_color(theme::text())
         .cursor_pointer()

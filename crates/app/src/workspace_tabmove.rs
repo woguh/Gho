@@ -228,6 +228,32 @@ impl Workspace {
         });
     }
 
+    /// Tab context menu "Move to new window": as if dragged out, the window a little down and to
+    /// the right of this one.
+    pub(super) fn tab_to_window(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        let (Some(id), Some(moved)) = (self.tabs.get(ix).map(|t| t.id), self.moved_tab(ix, cx))
+        else {
+            return;
+        };
+        let here = window.window_bounds().get_bounds();
+        let screen = window.display(cx).map(|d| d.visible_bounds());
+        let step = px(32.);
+        let origin = torn_window_origin(here.origin, point(-step, -step), here.size, screen);
+        let bounds = Bounds::new(origin, here.size);
+        let services = self.services.clone();
+        let source = window.window_handle().downcast::<Self>();
+        cx.defer(move |cx| {
+            if crate::open_moved_tab_window(cx, &services, moved, bounds).is_some()
+                && let Some(source) = source
+            {
+                let _ = source.update(cx, |ws, window, cx| ws.detach_tab(id, window, cx));
+            }
+        });
+    }
+
     /// The other Gho window at `screen` and the point in it, if any.
     pub(super) fn arke_window_at(
         &self,

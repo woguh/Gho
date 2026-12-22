@@ -24,6 +24,10 @@ pub(crate) const THIRD_PARTY_LICENSES: &str = concat!(
     include_str!("../assets/AnimateIcons-LICENSE.txt"),
 );
 
+/// A development build, which carries the yellow "Dev version" badge. Releases are always built
+/// with a channel, so this is a constant `false` in them.
+pub(crate) const DEV_BUILD: bool = matches!(env!("GHO_CHANNEL").as_bytes(), b"dev") && !cfg!(test);
+
 /// Release channel, ordered from most stable to newest.
 #[derive(
     Clone,

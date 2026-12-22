@@ -16,11 +16,13 @@ const fn duration_ms(icon: Icon) -> u64 {
     match icon {
         Trash => 900,
         Settings | KfDownload => 600,
-        Refresh | Cut | Copy | KfMusic | Eye | Drive => 450,
+        Refresh | Cut | Copy | KfMusic | Eye | Drive | Theme | Terminal | Cloud => 450,
         ArrowLeft | ArrowRight | ArrowUp | Plus => 280,
-        Search | Pin | Rename | ViewGrid | ViewList | KfDocuments | KfVideos | More => 400,
+        Search | Pin | Rename | ViewGrid | ViewList | KfDocuments | KfVideos | More | Menu | Bolt | Power
+        | OpenWith | GitHub => 400,
         Sidebar | FolderPlus | Paste | CopyPath | Undo | Redo | ViewColumns | Preview | Split
-        | EyeOff | Sort | Filter | KfHome | KfDesktop | KfPictures => 350,
+        | EyeOff | Sort | Filter | KfHome | KfDesktop | KfPictures | Folder | Info
+        | External | TabOpen | Zip | Explorer | NetDrive => 350,
         _ => 0,
     }
 }
@@ -53,7 +55,8 @@ impl Hover {
 type Button = Stateful<Div>;
 
 pub(crate) fn place(button: Button, icon: Icon, edge: Pixels, color: Rgba) -> Button {
-    if !motion::enabled() || duration_ms(icon) == 0 {
+    // A plain folder is drawn with the file list's artwork, which stays still.
+    if !motion::enabled() || duration_ms(icon) == 0 || icon == Icon::Folder {
         return button.child(crate::assets::tinted(icon, edge, color));
     }
     let (line, fill) = match (theme::place_tint(icon), icon.tint_layer()) {
@@ -211,8 +214,10 @@ fn control(
                             Icon::KfDownload
                             | Icon::KfDesktop
                             | Icon::KfDocuments
-                            | Icon::KfHome => pose(icon, 0, t),
-                            Icon::KfMusic => pose(icon, 0, t),
+                            | Icon::KfHome
+                            | Icon::KfMusic
+                            | Icon::Cloud
+                            | Icon::NetDrive => pose(icon, 0, t),
                             _ => STILL,
                         };
                         paint(mask.path(), pose, tint.into());
@@ -473,6 +478,56 @@ fn pose(icon: Icon, i: usize, t: f32) -> Pose {
         Drive if i != 1 => {
             p.alpha = 1. - beats(offset(t, usize::from(i == 0), 0.15, 2), 0.85, 0., 0.85)
         }
+        Theme => p.angle = 360. * smooth(t),
+        Folder => {
+            p.y = 21.;
+            p.dy = bump(-2., 0.4);
+            p.sy = keys(t, [0.35, 0.7], [1., 1.06, 0.95, 1.], smooth);
+        }
+        Menu if i > 0 => {
+            p.x = 7.5;
+            p.sx = 1. - 0.6 * pulse(offset(t, i - 1, 0.16, 3));
+        }
+        Bolt => {
+            p.angle = beats(t, -10., 8., -4.);
+            p.sx = 1. + 0.15 * pulse(t);
+            p.sy = p.sx;
+        }
+        Power if i == 0 => p.dy = bump(3., -0.8),
+        Power => p.angle = beats(t, -14., 8., -4.),
+        Info if i == 1 => p.dy = bump(-1.5, 0.5),
+        // The arrow sets off and comes back.
+        External if i == 0 => {
+            p.dx = bump(2.5, -0.6);
+            p.dy = -p.dx;
+        }
+        TabOpen if i == 1 => {
+            p.dx = bump(1.8, -0.5);
+            p.dy = -p.dx;
+        }
+        Terminal if i == 1 => p.dx = bump(2., -0.5),
+        Terminal if i == 2 => p.alpha = 1. - beats(t, 0.9, 0., 0.9),
+        Zip if i == 0 => p.dy = bump(-2., 0.4),
+        Zip if i == 2 => p.dy = bump(2.5, -0.5),
+        OpenWith if i < 3 => {
+            p.x = if i == 1 { 16.9 } else { 7.1 };
+            p.y = if i == 2 { 16.9 } else { 7.1 };
+            p.sx = keys(
+                offset(t, i, 0.125, 3),
+                [0.35, 0.7],
+                [1., 0.85, 1.05, 1.],
+                smooth,
+            );
+            p.sy = p.sx;
+        }
+        OpenWith => {
+            p.dx = bump(1.8, -0.5);
+            p.dy = -p.dx;
+        }
+        Explorer if i == 1 => p.dy = bump(-2., 0.5),
+        NetDrive if i == 0 => p.dy = bump(-1.6, 0.4),
+        Cloud => p.dx = beats(t, -1.5, 1.5, -0.8),
+        GitHub => p.angle = beats(t, -10., 8., -4.),
         _ => {}
     }
     p
@@ -559,6 +614,21 @@ mod tests {
         Icon::KfMusic,
         Icon::KfVideos,
         Icon::Drive,
+        Icon::Theme,
+        Icon::Folder,
+        Icon::Menu,
+        Icon::Bolt,
+        Icon::Power,
+        Icon::Info,
+        Icon::External,
+        Icon::TabOpen,
+        Icon::Terminal,
+        Icon::Zip,
+        Icon::OpenWith,
+        Icon::Explorer,
+        Icon::NetDrive,
+        Icon::Cloud,
+        Icon::GitHub,
     ];
 
     #[test]
@@ -610,7 +680,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(duration_ms(Icon::Folder), 0);
     }
 
     #[test]

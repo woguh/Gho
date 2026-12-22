@@ -21,10 +21,10 @@ use std::sync::Arc;
 use arke_core::format::format_count;
 use arke_core::index::IndexHit;
 use arke_core::index_query as iq;
-use arke_core::index_query::Facet;
+use arke_core::index_query::{Facet, TypeFilter};
 use arke_core::{Entry, EntryKind, SearchHit, SearchResults};
 use gpui::{
-    AnimationExt as _, AnyElement, App, ClickEvent, Context, Focusable, KeyBinding, KeyDownEvent,
+    AnyElement, App, ClickEvent, Context, Focusable, KeyBinding, KeyDownEvent,
     MouseButton, MouseDownEvent, Pixels, Window, actions, anchored, deferred, div, prelude::*, svg,
 };
 use rust_i18n::t;
@@ -89,6 +89,8 @@ pub(crate) enum PanelItem {
     IndexService,
     /// "This PC": rebuild the index.
     IndexRebuild,
+    /// A file type's tile.
+    Kind(TypeFilter),
     Filter(Facet),
     ClearFilters,
     Contents,
@@ -338,12 +340,14 @@ impl Explorer {
                 rows.push(controls);
             }
         }
-        let mut filters: Vec<PanelItem> = super::filters::FACETS.map(PanelItem::Filter).to_vec();
+        rows.push(TypeFilter::ALL.map(PanelItem::Kind).to_vec());
+        let mut filters: Vec<PanelItem> =
+            self.panel_facets().into_iter().map(PanelItem::Filter).collect();
+        filters.push(PanelItem::Contents);
         if self.any_filter() {
             filters.push(PanelItem::ClearFilters);
         }
         rows.push(filters);
-        rows.push(vec![PanelItem::Contents]);
         rows.extend((0..count).map(|ix| vec![PanelItem::Suggestion(ix)]));
         rows
     }
@@ -356,7 +360,9 @@ impl Explorer {
             return at;
         }
         match at {
-            PanelItem::ClearFilters => PanelItem::Filter(Facet::Date),
+            PanelItem::ClearFilters => PanelItem::Contents,
+            // A type typed by hand, once removed.
+            PanelItem::Filter(_) => PanelItem::Filter(Facet::Size),
             _ => PanelItem::Scope(self.scope()),
         }
     }
@@ -438,10 +444,11 @@ impl Explorer {
                     self.accept_suggestion(text.clone(), window, cx);
                 }
             }
+            PanelItem::Kind(kind) => self.toggle_type(kind, window, cx),
             PanelItem::Filter(facet) => self.toggle_filter_menu(facet, true, window, cx),
             PanelItem::ClearFilters => {
                 self.clear_filters(window, cx);
-                self.panel_cursor = PanelItem::Filter(Facet::Type);
+                self.panel_cursor = PanelItem::Kind(TypeFilter::Folder);
             }
             PanelItem::Contents => {
                 if self.contents_usable() {
@@ -482,6 +489,7 @@ impl Explorer {
             return;
         }
         match self.panel_cursor {
+            PanelItem::Kind(_) => self.set_facet(Facet::Type, None, window, cx),
             PanelItem::Filter(facet) => self.set_facet(facet, None, window, cx),
             PanelItem::Suggestion(ix) if self.query.trim().is_empty() => {
                 if let Some(term) = self.query_suggestions(cx).get(ix) {
@@ -806,12 +814,10 @@ impl Explorer {
                     .items_center()
                     .gap(theme::s_6())
                     .rounded(theme::r_8())
-                    .border_1()
-                    .border_color(theme::line_strong())
                     .cursor_pointer()
                     .text_size(theme::fs_14())
                     .text_color(theme::text())
-                    .hover(|s| s.bg(theme::wash_strong()))
+                    .map(theme::soft_button)
                     .child(
                         svg()
                             .path(target.icon().path())
@@ -944,6 +950,10 @@ impl Explorer {
         hits
     }
 
+    pub(super) fn has_suggestions(&self, cx: &App) -> bool {
+        !self.query_suggestions(cx).is_empty()
+    }
+
     fn accept_suggestion(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.write_query(text, None, true, window, cx);
         self.scope_strip_open = false;
@@ -1013,10 +1023,8 @@ impl Explorer {
             .into_any_element()
     }
 
-    pub(super) fn search_panel_open(&self, cx: &App) -> bool {
-        !self.panel_dismissed
-            && (self.query.is_empty() || self.scope_strip_open || !self.query_suggestions(cx).is_empty())
-            && !self.filter_input.read(cx).menu_open()
+    pub(super) fn search_panel_open(&self, window: &Window, cx: &App) -> bool {
+        self.search_panel_form(true, window, cx).is_some()
     }
 
     /// One segment of the scope row; `at`: the keyboard is on it.
@@ -1040,9 +1048,9 @@ impl Explorer {
             .items_center()
             .justify_center()
             .gap(theme::s_6())
-            .rounded(theme::r_4())
+            .rounded(theme::r_8() - theme::s_2())
             .border_1()
-            .border_color(if at || on {
+            .border_color(if at {
                 theme::signal_line()
             } else {
                 theme::clear()
@@ -1050,11 +1058,10 @@ impl Explorer {
             .cursor_pointer()
             .text_size(theme::fs_12())
             .whitespace_nowrap()
-            // Same segmented style as the view switcher: raised pill on a recessed track.
+            // Same segmented style as the view switcher. The raised pill is drawn under all three,
+            // so it can glide from one to the next.
             .when(on, |d| {
-                d.bg(theme::segment_thumb())
-                    .shadow(theme::elev_thumb())
-                    .text_color(theme::text())
+                d.text_color(theme::text())
                     .font_weight(theme::FW_STRONG)
             })
             .when(!on, |d| {
@@ -1086,32 +1093,62 @@ impl Explorer {
     }
 
     /// The search panel below the focused box (floats over the content): where to search, what
-    /// that scope does (index status for "this PC"), the filters, and a keyboard hint.
+    /// that scope does (index status for "this PC"), the filters, and a keyboard hint. While
+    /// typing only the suggestions are left of it. `None` when there is nothing to show.
+    /// `suggestions`: only those, as [`Self::search_panel_form`] says.
     pub(super) fn render_scope_strip(
         &self,
         box_width: Pixels,
+        suggestions: bool,
         window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let keyboard = self.panel_focus.is_focused(window);
+        let terms = self.query_suggestions(cx);
+        let contents = if suggestions {
+            div().p(theme::s_8()).child(self.suggestion_row(terms, None, cx)).into_any_element()
+        } else {
+            self.search_panel_body(terms, keyboard, cx)
+        };
+        div()
+            .relative()
+            // At least as wide as the box above it, so the two line up.
+            .w(panel_width(box_width))
+            // No border: GPUI draws it over the children, through an open filter menu.
+            .rounded(theme::r_12())
+            .bg(theme::overlay())
+            .shadow(theme::elev_3())
+            .ui_font()
+            .occlude()
+            // Clicks on the panel must not start a marquee in the list below or move focus.
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(super::filters::panel_measure(&self.panel_geometry))
+            // Scopes, filters and suggestions come and go: the card glides to its new height.
+            .child(crate::motion::smooth_height("search-panel-height", contents))
+            // Last, so it covers what is below its button. Outside the part above, which clips.
+            .when(!suggestions, |d| d.children(self.render_filter_menu(keyboard, cx)))
+    }
+
+    /// What the panel shows now: `Some(true)` the suggestions alone, `Some(false)` everything.
+    pub(super) fn search_panel_form(&self, focused: bool, window: &Window, cx: &App) -> Option<bool> {
+        if !focused || self.panel_dismissed || self.filter_input.read(cx).menu_open() {
+            return None;
+        }
+        if self.panel_focus.is_focused(window) || self.query.is_empty() || self.scope_strip_open {
+            return Some(false);
+        }
+        (!self.query_suggestions(cx).is_empty()).then_some(true)
+    }
+
+    fn search_panel_body(
+        &self,
+        terms: Vec<String>,
+        keyboard: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = self.scope();
-        let terms = self.query_suggestions(cx);
-        let keyboard = self.panel_focus.is_focused(window);
-        if !keyboard && !self.query.is_empty() && !self.scope_strip_open {
-            if terms.is_empty() {
-                return div().into_any_element();
-            }
-            return float_under_box(box_width, div()
-                .w(panel_width(box_width))
-                .p(theme::s_8())
-                .rounded(theme::r_8())
-                .bg(theme::overlay())
-                .shadow(theme::elev_2())
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(super::filters::panel_measure(&self.panel_geometry))
-                .child(self.suggestion_row(terms, None, cx))
-                .into_any_element());
-        }
         // Only build keyboard stops when the panel owns focus.
         let cursor = (keyboard && self.filter_menu.is_none())
             .then(|| self.panel_at(&self.panel_rows_for(cx, terms.len())));
@@ -1123,6 +1160,7 @@ impl Explorer {
                 cx,
             )
         });
+        let chosen = Scope::ALL.iter().position(|scope| *scope == current).unwrap_or(0);
         let status = div()
             .min_h(theme::s_24())
             .flex()
@@ -1148,67 +1186,65 @@ impl Explorer {
             .justify_end()
             .text_size(theme::fs_12())
             .text_color(theme::text_subtle())
-            .child(if keyboard {
-                t!("scope.keys_hint").into_owned()
-            } else {
-                t!("scope.tab_hint").into_owned()
-            });
+            .child(t!("scope.keys_hint").into_owned());
         let panel = div()
             .id("search-panel")
             .debug_selector(|| "search-panel".to_owned())
             .key_context(PANEL_CONTEXT)
             .track_focus(&self.panel_focus)
             .a11y(gpui::Role::Group, t!("search.panel"))
-            .relative()
-            // At least as wide as the box above it, so the two line up.
-            .w(panel_width(box_width))
-            .p(theme::s_12())
-            .flex()
-            .flex_col()
-            .gap(theme::s_8())
-            // No border: GPUI draws it over the children, through an open filter menu.
-            .rounded(theme::r_8())
-            .bg(theme::overlay())
-            .shadow(theme::elev_3())
-            .ui_font()
-            .occlude()
-            // Clicks on the panel must not start a marquee in the list below or move focus.
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(super::filters::panel_measure(&self.panel_geometry))
             .child(
                 div()
+                    // A click leaves the keyboard where it is, in the box: only Tab moves it here,
+                    // and only then the panel shows its focus and its keys.
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default();
+                    })
+                    .p(theme::s_12())
                     .flex()
                     .flex_col()
-                    .gap(theme::s_8())
+                    .gap(theme::s_12())
                     .child(
                         div()
-                            .id("scope-group")
-                            .a11y(gpui::Role::RadioGroup, t!("scope.section"))
-                            .p(theme::s_2())
                             .flex()
-                            .gap(theme::s_2())
-                            .rounded(theme::r_8())
-                            .bg(theme::segment_track())
-                            .children(segments),
+                            .flex_col()
+                            .gap(theme::s_8())
+                            .child(
+                                div()
+                                    .id("scope-group")
+                                    .a11y(gpui::Role::RadioGroup, t!("scope.section"))
+                                    .relative()
+                                    .p(theme::s_2())
+                                    .flex()
+                                    .gap(theme::s_2())
+                                    .rounded(theme::r_8())
+                                    .bg(theme::segment_track())
+                                    .child(crate::motion::segment_pill(
+                                        "scope-pill",
+                                        chosen,
+                                        Scope::ALL.len(),
+                                        theme::s_2(),
+                                        theme::s_2(),
+                                        theme::r_8() - theme::s_2(),
+                                    ))
+                                    .children(segments),
+                            )
+                            .when(current == Scope::Computer || self.search_in.is_some(), |d| d.child(status)),
                     )
-                    .when(current == Scope::Computer || self.search_in.is_some(), |d| d.child(status)),
-            )
-            .child(self.render_filter_section(cursor, cx))
-            .when(!terms.is_empty(), |d| d.child(self.suggestion_row(terms, cursor, cx)))
-            .when(keyboard, |d| d.child(footer))
-            // Last, so it covers what is below its button.
-            .children(self.render_filter_menu(keyboard, cx));
-        let panel = Self::bind_panel_actions(panel, cx);
-        float_under_box(
-            box_width,
-            panel
-                .with_animation("search-panel-appear", crate::motion::fast(), |el, t| {
-                    crate::motion::slide_in(el, t, 0., -3.)
-                })
-                .into_any_element(),
-        )
+                    .child(self.render_filter_section(cursor, cx))
+                    .when(!terms.is_empty(), |d| {
+                        d.child(div().h(gpui::px(1.)).bg(theme::line()))
+                            // Lined up with the rest; the rows' hover reaches past it.
+                            .child(
+                                div()
+                                    .mx(-theme::s_8())
+                                    .mb(-theme::s_4())
+                                    .child(self.suggestion_row(terms, cursor, cx)),
+                            )
+                    })
+                    .when(keyboard && self.filter_menu.is_none(), |d| d.child(footer)),
+            );
+        Self::bind_panel_actions(panel, cx).into_any_element()
     }
 }
 
@@ -1220,7 +1256,7 @@ pub(super) fn panel_width(box_width: Pixels) -> Pixels {
 
 /// The search panel's place: under the box `box_width` wide, centered on it (lined up with it
 /// when the box is as wide), kept inside the window.
-fn float_under_box(box_width: Pixels, panel: AnyElement) -> AnyElement {
+pub(super) fn float_under_box(box_width: Pixels, panel: AnyElement) -> AnyElement {
     div()
         .absolute()
         .top(theme::h_ctl() + theme::s_4())

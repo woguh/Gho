@@ -54,8 +54,6 @@ mod report_page;
 mod saved;
 #[path = "workspace_settings.rs"]
 mod settings_panel;
-#[path = "workspace_shelf.rs"]
-mod shelf_view;
 #[path = "workspace_shortcuts.rs"]
 mod shortcuts;
 #[path = "workspace_sidebar.rs"]
@@ -463,7 +461,7 @@ enum Startup {
 
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "UI flags are independent (resizing, dragging, shelf open, ...) and don't fit a state machine"
+    reason = "UI flags are independent (resizing, dragging, ...) and don't fit a state machine"
 )]
 pub(crate) struct Workspace {
     services: Services,
@@ -475,6 +473,10 @@ pub(crate) struct Workspace {
     expanded: HashSet<PathBuf>,
     /// The tree node just expanded or collapsed: its chevron turns and its children fade in.
     tree_cue: (Option<PathBuf>, crate::motion::Cue),
+    /// Another tab or page just took the place of the last one, and what was drawn then: the
+    /// tab (its place in the strip and its id) and which page covered it.
+    page_swap: crate::motion::Swap,
+    page_drawn: Option<(usize, u64, u8)>,
     tree_children: HashMap<PathBuf, sidebar::TreeChildren>,
     /// Folders a background check found to have no subfolders (no chevron in the tree).
     tree_leaf: HashSet<PathBuf>,
@@ -522,23 +524,15 @@ pub(crate) struct Workspace {
     tab_drag: tabdrag::TabDrag,
     /// Where the tabs were drawn last, for a tab dropped here from another window.
     tab_layout: Rc<std::cell::RefCell<tabmove::TabLayoutCache>>,
+    /// The left column and the title row, which a wheel glide leaves as they are.
+    left_part: Entity<crate::part::Part>,
+    title_part: Entity<crate::part::Part>,
     /// Dragging a pinned folder; an empty list needs a drop target.
     dragging_pin: bool,
     /// Where dragged folders would be added to the sidebar, as of this frame (`pindrop.rs`).
     pin_shown: Option<crate::settings::PinSlot>,
     pin_mark: Option<pindrop::Mark>,
-    /// The shelf's items are shown in the sidebar.
-    shelf_open: bool,
-    /// The collapsed sidebar is open over the content (pointer resting on it, or the Shelf
-    /// clicked in it).
-    rail_peek: bool,
-    /// Bumped by every hover change, so a pending open or close that is no longer wanted drops.
-    rail_hover: u64,
-    /// A close is pending (the pointer left the open sidebar).
-    peek_closing: bool,
     sidebar_ui: rail::SidebarUi,
-    /// Repaint when the shelf changes (any window may change it).
-    _shelf: Subscription,
     last_viewport_width: gpui::Pixels,
     /// What the window's title was last set to: it follows the active tab, so it's kept per
     /// window, not per pane.
@@ -764,6 +758,7 @@ pub(crate) fn apply_theme(
     let look = SettingsStore::global(cx).read(cx).settings.clone();
     // Control lenses are independent of the desktop backdrop.
     crate::liquid_glass::set_enabled(true);
+    crate::liquid_glass::set_levels(look.glass);
     let accent = chosen_accent(look.accent);
     // Before the accent and tint: they are worked out against the dark palette.
     let custom = (look.theme == crate::settings::ThemeMode::Custom)
@@ -876,9 +871,6 @@ impl Workspace {
             this.refresh_disk_space(cx);
             // QuickLook may have been started or quit while Gho was in the background.
             Self::recheck_quicklook(cx);
-            // Shelf items may have been moved or deleted outside Gho.
-            let fs = Arc::clone(&this.services.fs);
-            crate::shelf::ShelfStore::global(cx).update(cx, |s, cx| s.recheck(fs, cx));
             // Global search: probe network locations that were unreachable last time.
             if let Some(global) = crate::global_search::GlobalSearch::global(cx) {
                 global.update(cx, super::global_search::GlobalSearch::recheck_network);
@@ -913,8 +905,6 @@ impl Workspace {
         // Saved workspaces show in the sidebar and Ctrl+T.
         let saved_workspaces = crate::saved_workspaces::WorkspaceStore::global(cx);
         let saved_workspaces = cx.observe(&saved_workspaces, |_, _, cx| cx.notify());
-        let shelf_store = crate::shelf::ShelfStore::global(cx);
-        let shelf = cx.observe(&shelf_store, |_, _, cx| cx.notify());
         // Remember window position and size once moving or resizing settles.
         let bounds = cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
             this.remember_bounds(window, cx);
@@ -929,6 +919,8 @@ impl Workspace {
             active: 0,
             expanded: HashSet::new(),
             tree_cue: (None, crate::motion::Cue::default()),
+            page_swap: crate::motion::Swap::default(),
+            page_drawn: None,
             tree_children: HashMap::new(),
             tree_leaf: HashSet::new(),
             sidebar_menu: None,
@@ -961,15 +953,12 @@ impl Workspace {
             scale_toast_timer: None,
             tab_drag: tabdrag::TabDrag::default(),
             tab_layout: Rc::default(),
+            left_part: crate::part::Part::new(cx, Self::draw_left),
+            title_part: crate::part::Part::new(cx, Self::draw_title_row),
             dragging_pin: false,
             pin_shown: None,
             pin_mark: None,
-            shelf_open: false,
-            rail_peek: false,
-            rail_hover: 0,
-            peek_closing: false,
             sidebar_ui: rail::SidebarUi::default(),
-            _shelf: shelf,
             last_viewport_width: crate::theme::scaled_px(1200.),
             window_title: String::new(),
             shared_preview: None,
@@ -1889,6 +1878,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Tab context menu "Close tabs to the right": pinned ones stay. They can be restored with
+    /// Ctrl+Shift+T.
+    pub(super) fn close_tabs_right(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let active_id = self.tabs[self.active].id;
+        for at in (ix + 1..self.tabs.len()).rev() {
+            if !self.tabs[at].pinned {
+                self.remember_closed(at, cx);
+                self.tabs.remove(at);
+            }
+        }
+        self.active = self
+            .tabs
+            .iter()
+            .position(|t| t.id == active_id)
+            .unwrap_or_else(|| ix.min(self.tabs.len() - 1));
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
     /// How many tabs are pinned (they are the first ones).
     fn pinned_count(&self) -> usize {
         self.tabs.iter().take_while(|t| t.pinned).count()
@@ -2358,7 +2366,7 @@ impl Workspace {
     }
 
     /// Drag handle on the full sidebar's right edge (not drawn for the collapsed rail or while it
-    /// slides or peeks).
+    /// slides).
     fn render_sidebar_edge(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if theme::sidebar_collapsed() || self.sidebar_ui.motion.is_some() {
             return None;
@@ -2638,13 +2646,31 @@ impl Workspace {
 
     /// The title row (search box, window buttons) over the tab's panes. The active pane draws it,
     /// with its own search box; it spans both panes of a split, so splitting doesn't move it.
-    fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Whether the wheel is easing a file list on screen, and nothing else around it moves.
+    fn gliding(&self, cx: &App) -> bool {
+        !self.page_shown()
+            && self.sidebar_ui.motion.is_none()
+            && !self.sidebar_resizing
+            && self.tabs[self.active].panes.iter().any(|pane| pane.view.read(cx).gliding())
+            && crate::part::Part::reusable(cx)
+    }
+
+    fn draw_title_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = self.active_view().clone();
         let title = self.title_layout.clone();
         let tabs = self.render_tab_strip(window, cx);
-        let title_row = view.update(cx, |e, cx| {
+        let row = view.update(cx, |e, cx| {
             e.render_title_row(&title, Some((tabs, self.tabs.len())), window, cx)
         });
+        crate::explorer::bar(theme::h_bar(), row)
+    }
+
+    fn render_panes(&self, cx: &mut Context<Self>) -> AnyElement {
+        let title_row = crate::part::Part::element(
+            &self.title_part,
+            crate::explorer::bar_style(theme::h_bar()),
+            self.gliding(cx),
+        );
         div()
             .flex()
             .flex_col()
@@ -2654,6 +2680,39 @@ impl Workspace {
             .child(title_row)
             .child(self.render_pane_area(cx))
             .into_any_element()
+    }
+
+    /// Starts the transition when another tab or page is about to be drawn. Settings eases its
+    /// own sections in.
+    fn note_page_drawn(&mut self, cx: &mut Context<Self>) {
+        let page = if self.settings_open() {
+            1
+        } else if self.home_open() {
+            2
+        } else if self.recycle_open() {
+            3
+        } else if self.whats_new_open() {
+            4
+        } else {
+            0
+        };
+        let now = (self.active, self.tabs[self.active].id, page);
+        let Some(last) = self.page_drawn.replace(now) else { return };
+        if (last.1, last.2) != (now.1, now.2) {
+            // Tabs further right come from the right. Pages have no place in the strip.
+            let side = match now.0.cmp(&last.0) {
+                _ if last.1 == now.1 => 0.,
+                std::cmp::Ordering::Less => -1.,
+                _ => 1.,
+            };
+            if page == 0 {
+                for pane in &self.tabs[self.active].panes {
+                    pane.view.update(cx, |view, _| view.tab_swap.fire(side));
+                }
+            } else {
+                self.page_swap.fire(side);
+            }
+        }
     }
 
     fn render_pane_area(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2925,8 +2984,6 @@ impl Render for Workspace {
         self.sync_dropdown_popup(window, cx);
         self.after_drag(cx);
         self.tab_drag.frame();
-        self.sidebar_ui.highlight.begin_frame();
-        self.tab_layout.borrow_mut().clear();
         self.pin_shown = pindrop::current(window, cx);
         self.pin_mark = pindrop::current_mark(window, cx);
         self.sync_locks(cx);
@@ -2935,6 +2992,7 @@ impl Render for Workspace {
         self.recycle_follow_navigation(cx);
         self.home_follow_navigation(cx);
         self.whats_new_follow_navigation(cx);
+        self.note_page_drawn(cx);
         let covered = self.page_shown();
         for (ix, tab) in self.tabs.iter().enumerate() {
             for pane in &tab.panes {
@@ -2944,79 +3002,14 @@ impl Render for Workspace {
         Self::whats_new_on_startup(window, cx);
         self.save_session_if_changed(window, cx);
         self.refresh_compare(cx);
-        // Left column: title row (window drag area) and sidebar, or the column of icons it
-        // collapses to.
-        let left = div()
-            .id("sidebar-column")
-            .debug_selector(|| "sidebar-column".to_owned())
-            .w(theme::sidebar_width())
-            .flex_none()
-            .h_full()
-            .relative()
-            .flex()
-            .flex_col();
-        let left = if let Some((collapsing, serial)) = self.sidebar_ui.motion {
-            // Sliding: the width moves while the full sidebar (clipped) and the column of icons
-            // crossfade. Their icons sit in different places, so swapping one for the other at
-            // the end would read as a jump.
-            let (from, to) = if collapsing {
-                (theme::sidebar_full_width(), theme::rail_w())
-            } else {
-                (theme::rail_w(), theme::sidebar_full_width())
-            };
-            let full = div()
-                .id("sidebar-slide-full")
-                .debug_selector(|| "sidebar-slide-full".to_owned())
-                .w(theme::sidebar_full_width())
+        let left = crate::part::Part::element(
+            &self.left_part,
+            gpui::StyleRefinement::default()
+                .w(theme::sidebar_width())
                 .flex_none()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(self.render_brand_row(cx))
-                .child(self.render_home_button(cx))
-                .child(self.render_sidebar(cx))
-                .child(self.render_settings_button(cx));
-            let rail = div()
-                .id("sidebar-slide-rail")
-                .absolute()
-                .top_0()
-                .left_0()
-                .h_full()
-                .w(theme::rail_w())
-                .child(self.render_rail(cx));
-            let fade = |el: gpui::Stateful<gpui::Div>, name: &'static str, going: bool| {
-                gpui::AnimationExt::with_animation(
-                    el,
-                    gpui::ElementId::NamedInteger(name.into(), serial),
-                    gpui::Animation::new(crate::motion::BASE),
-                    move |el, t| el.opacity(crossfade(t, going)),
-                )
-            };
-            gpui::AnimationExt::with_animation(
-                left.overflow_hidden()
-                    .child(fade(full, "sidebar-fade-full", collapsing))
-                    .child(fade(rail, "sidebar-fade-rail", !collapsing)),
-                gpui::ElementId::NamedInteger("sidebar-slide".into(), serial),
-                gpui::Animation::new(crate::motion::BASE),
-                move |el, t| {
-                    let progress = t * t * (3. - 2. * t);
-                    el.w(from + (to - from) * progress)
-                },
-            )
-            .into_any_element()
-        } else {
-            left.when(theme::sidebar_collapsed(), |d| {
-                d.child(self.render_rail(cx))
-            })
-            .children(self.render_peek(cx))
-            .when(!theme::sidebar_collapsed(), |d| {
-                d.child(self.render_brand_row(cx))
-                    .child(self.render_home_button(cx))
-                    .child(self.render_sidebar(cx))
-                    .child(self.render_settings_button(cx))
-            })
-            .into_any_element()
-        };
+                .h_full(),
+            self.gliding(cx),
+        );
         let body = div()
             .relative()
             .flex()
@@ -3035,7 +3028,7 @@ impl Render for Workspace {
                                 page
                             } else {
                                 self.hand_start_clock(start_clock, cx);
-                                self.render_panes(window, cx)
+                                self.render_panes(cx)
                             }
                         }
                     },
@@ -3067,9 +3060,6 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &DecreaseInterfaceScale, _, cx| {
                 this.step_interface_scale(false, cx);
-            }))
-            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
-                this.peek_pointer_moved(e, cx);
             }))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_command_palette))
@@ -3258,8 +3248,88 @@ impl Render for Workspace {
                         )
                     }),
             )
+            .when(crate::build_info::DEV_BUILD, |d| d.child(dev_badge()))
             .children(self.render_scale_toast(window))
             .children(crate::frame_probe::marker())
+    }
+}
+
+impl Workspace {
+    fn draw_left(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let _area = crate::liquid_glass::Area::Sidebar.enter();
+        // Left column: title row (window drag area) and sidebar, or the column of icons it
+        // collapses to.
+        self.sidebar_ui.highlight.begin_frame();
+        let left = div()
+            .id("sidebar-column")
+            .debug_selector(|| "sidebar-column".to_owned())
+            .w(theme::sidebar_width())
+            .flex_none()
+            .h_full()
+            .relative()
+            .flex()
+            .flex_col();
+        if let Some((collapsing, serial)) = self.sidebar_ui.motion {
+            // Sliding: the width moves while the full sidebar (clipped) and the column of icons
+            // crossfade. Their icons sit in different places, so swapping one for the other at
+            // the end would read as a jump.
+            let (from, to) = if collapsing {
+                (theme::sidebar_full_width(), theme::rail_w())
+            } else {
+                (theme::rail_w(), theme::sidebar_full_width())
+            };
+            let full = div()
+                .id("sidebar-slide-full")
+                .debug_selector(|| "sidebar-slide-full".to_owned())
+                .w(theme::sidebar_full_width())
+                .flex_none()
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(self.render_brand_row(cx))
+                .child(self.render_home_button(cx))
+                .child(self.render_sidebar(cx))
+                .child(self.render_settings_button(cx));
+            let rail = div()
+                .id("sidebar-slide-rail")
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(theme::rail_w())
+                .child(self.render_rail(cx));
+            let fade = |el: gpui::Stateful<gpui::Div>, name: &'static str, going: bool| {
+                gpui::AnimationExt::with_animation(
+                    el,
+                    gpui::ElementId::NamedInteger(name.into(), serial),
+                    gpui::Animation::new(crate::motion::BASE),
+                    move |el, t| el.opacity(crossfade(t, going)),
+                )
+            };
+            gpui::AnimationExt::with_animation(
+                left.overflow_hidden()
+                    .child(fade(full, "sidebar-fade-full", collapsing))
+                    .child(fade(rail, "sidebar-fade-rail", !collapsing)),
+                gpui::ElementId::NamedInteger("sidebar-slide".into(), serial),
+                gpui::Animation::new(crate::motion::BASE),
+                move |el, t| {
+                    let progress = t * t * (3. - 2. * t);
+                    el.w(from + (to - from) * progress)
+                },
+            )
+            .into_any_element()
+        } else {
+            left.when(theme::sidebar_collapsed(), |d| {
+                d.child(self.render_rail(cx))
+            })
+            .when(!theme::sidebar_collapsed(), |d| {
+                d.child(self.render_brand_row(cx))
+                    .child(self.render_home_button(cx))
+                    .child(self.render_sidebar(cx))
+                    .child(self.render_settings_button(cx))
+            })
+            .into_any_element()
+        }
     }
 }
 
@@ -3376,6 +3446,7 @@ impl Workspace {
     }
 
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.tab_layout.borrow_mut().clear();
         let change = self.sidebar_ui.strip_change.get().and_then(|(change, start)| {
             let duration = match change {
                 StripChange::Opening(_) => crate::motion::FAST,
@@ -3623,7 +3694,7 @@ pub(crate) struct TooltipBelow {
 impl Render for TooltipBelow {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().when(!self.text.is_empty() && !tooltips_hidden(window), |d| {
-            d.pt(self.pad).child(tooltip_card(&self.text))
+            d.pt(self.pad).child(tooltip_appearing(&self.text))
         })
     }
 }
@@ -3680,7 +3751,7 @@ impl Render for Tooltip {
         // gpui puts a tooltip 1 px below the mouse, where the pointer's own arrow covers its
         // corner (#246). Like File Explorer's, it goes below the pointer instead.
         div().when(!tooltips_hidden(window), |d| {
-            d.pt(POINTER_CLEARANCE).child(tooltip_card(&self.0))
+            d.pt(POINTER_CLEARANCE).child(tooltip_appearing(&self.0))
         })
     }
 }
@@ -3688,6 +3759,11 @@ impl Render for Tooltip {
 /// How far below the mouse a tooltip starts: the height of the standard arrow pointer, which
 /// Gho's interface scale doesn't change.
 const POINTER_CLEARANCE: gpui::Pixels = px(20.);
+
+/// The tooltip bubble, fading in where it is.
+fn tooltip_appearing(text: &SharedString) -> AnyElement {
+    crate::motion::appear(tooltip_card(text), "tooltip-appear", 0., 0.)
+}
 
 /// The tooltip bubble itself.
 fn tooltip_card(text: &SharedString) -> gpui::Div {
@@ -3705,4 +3781,28 @@ fn tooltip_card(text: &SharedString) -> gpui::Div {
         .text_size(theme::fs_12())
         .text_color(theme::text())
         .child(text.clone())
+}
+
+/// The permanent, slightly see-through badge of a development build.
+fn dev_badge() -> impl IntoElement {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(theme::s_12())
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .id("dev-version-toast")
+                .a11y(gpui::Role::Status, "Dev version")
+                .rounded(theme::R_FULL)
+                .bg(theme::dev_badge_fill())
+                .text_color(theme::dev_badge_text())
+                .px(theme::s_12())
+                .py(theme::s_4())
+                .text_size(theme::fs_12())
+                .font_weight(theme::FW_STRONG)
+                .child("Dev version"),
+        )
 }

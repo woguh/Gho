@@ -32,7 +32,11 @@ const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const PATH_MULTISAMPLE_COUNT: u32 = 4;
 // A reserved, out-of-range hue on a zero-width border transports an optical quad
 // through GPUI without changing its primitive ABI. Other renderers see a normal fill.
+// Everything at or below this is glass; a lens counts down from here to say where its light is.
 const GLASS_MARKER: f32 = -475.;
+const GLASS_LENS: f32 = -1000.;
+// Glass on a popup window of its own: nothing of the scene shows through it, so nothing is copied.
+const GLASS_SHEET_MARKER: f32 = -476.;
 static LIQUID_GLASS: AtomicBool = AtomicBool::new(false);
 pub fn set_liquid_glass_enabled(enabled: bool) {
     LIQUID_GLASS.store(enabled, Ordering::Relaxed);
@@ -44,15 +48,31 @@ pub fn liquid_glass_quad(
     tint: Rgba,
     strength: f32,
     frost: f32,
-    focus: f32,
+    light: Point<f32>,
+    shine: f32,
 ) -> PaintQuad {
+    // Both parts of the light's place, each from 0 to 1, fit one number.
+    let light = (light.x.clamp(0., 1.) * 1023.).floor() + light.y.clamp(0., 0.99);
     fill(bounds, tint).corner_radii(radius).border_color(Hsla {
-        h: GLASS_MARKER,
+        h: GLASS_LENS - light,
         s: strength.clamp(0., 2.),
-        l: frost.clamp(0., 1.),
-        // Glass quads have no border. Carry the light position in its unused alpha.
-        a: focus.clamp(0., 1.),
+        // Frost, and above it how strong the reflections are, in whole percents.
+        l: frost.clamp(0., 1.) + 2. * (shine.clamp(0., 1.) * 100.).round(),
+        // GPUI multiplies this by the element's opacity, so the glass fades with what it is under.
+        a: 1.,
     })
+}
+
+pub fn liquid_glass_sheet(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    tint: Rgba,
+    strength: f32,
+    shine: f32,
+) -> PaintQuad {
+    let mut quad = liquid_glass_quad(bounds, radius, tint, strength, 0., Point::default(), shine);
+    quad.border_color.h = GLASS_SHEET_MARKER;
+    quad
 }
 
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -730,7 +750,7 @@ impl DirectXRenderer {
         let mut start = range.start;
         for index in range
             .clone()
-            .filter(|&index| quads[index].border_color.h == GLASS_MARKER)
+            .filter(|&index| quads[index].border_color.h <= GLASS_MARKER)
         {
             self.draw_quads(start, index - start)?;
             if !self.try_draw_glass(index, &quads[index]) {
@@ -754,16 +774,18 @@ impl DirectXRenderer {
         if visible.size.width.0 <= 0. || visible.size.height.0 <= 0. {
             return true;
         }
-        // Maximum ray travel is sqrt(1.5² - 1) times the shader's lens scale.
-        let scale = (quad.bounds.size.width.0.min(quad.bounds.size.height.0) * 0.32).min(8.);
-        let padding = (1.12 * scale * quad.border_color.s + 5. * quad.border_color.l).ceil() + 2.;
+        // The bezel pulls from up to 12 px away, a little further for red, and frost reaches
+        // two deviations around that point.
+        let bezel = (quad.bounds.size.width.0.min(quad.bounds.size.height.0) * 0.34).clamp(3., 12.);
+        let padding = (1.12 * bezel * quad.border_color.s + 8. * (quad.border_color.l % 2.)).ceil() + 2.;
         let x = (visible.left().0.floor() - padding).max(0.) as u32;
         let y = (visible.top().0.floor() - padding).max(0.) as u32;
         let right = ((visible.right().0.ceil() + padding) as u32).min(self.width);
         let bottom = ((visible.bottom().0.ceil() + padding) as u32).min(self.height);
         let width = right.saturating_sub(x);
         let height = bottom.saturating_sub(y);
-        if width == 0 || height == 0 || width > 2048 || height > 384 {
+        let sheet = quad.border_color.h == GLASS_SHEET_MARKER;
+        if width == 0 || height == 0 || (!sheet && (width > 2048 || height > 384)) {
             return false;
         }
         let result = (|| -> Result<()> {
@@ -771,8 +793,10 @@ impl DirectXRenderer {
                 resources.glass = Some(GlassResources::new(&devices.device)?);
             }
             let glass = resources.glass.as_mut().unwrap();
-            glass.texture(&devices.device, width, height)?;
-            let texture = glass.scratch.as_ref().unwrap();
+            if !sheet {
+                glass.texture(&devices.device, width, height)?;
+            }
+            let texture = glass.scratch.as_ref().filter(|_| !sheet);
             let ctx = &devices.device_context;
             update_batch_start(
                 ctx,
@@ -787,26 +811,28 @@ impl DirectXRenderer {
                 &glass.parameters,
                 &[[x as f32, y as f32, width as f32, height as f32]],
             )?;
-            let source = resources
-                .render_target
-                .as_ref()
-                .context("render target missing")?;
-            let region = D3D11_BOX {
-                left: x,
-                top: y,
-                front: 0,
-                right,
-                bottom,
-                back: 1,
-            };
-            // Explicitly unbind the sampled scratch before writing it again. Keep the
-            // swap-chain target out of the output merger during the region copy.
-            unsafe {
-                ctx.PSSetShaderResources(0, Some(&[None]));
-                ctx.VSSetShaderResources(0, Some(&[None]));
-                ctx.OMSetRenderTargets(None, None);
-                ctx.CopySubresourceRegion(&texture.texture, 0, 0, 0, 0, source, 0, Some(&region));
-                ctx.OMSetRenderTargets(Some(slice::from_ref(&resources.render_target_view)), None);
+            if let Some(texture) = texture {
+                let source = resources
+                    .render_target
+                    .as_ref()
+                    .context("render target missing")?;
+                let region = D3D11_BOX {
+                    left: x,
+                    top: y,
+                    front: 0,
+                    right,
+                    bottom,
+                    back: 1,
+                };
+                // Explicitly unbind the sampled scratch before writing it again. Keep the
+                // swap-chain target out of the output merger during the region copy.
+                unsafe {
+                    ctx.PSSetShaderResources(0, Some(&[None]));
+                    ctx.VSSetShaderResources(0, Some(&[None]));
+                    ctx.OMSetRenderTargets(None, None);
+                    ctx.CopySubresourceRegion(&texture.texture, 0, 0, 0, 0, source, 0, Some(&region));
+                    ctx.OMSetRenderTargets(Some(slice::from_ref(&resources.render_target_view)), None);
+                }
             }
             let quad = &self.pipelines.quad_pipeline;
             set_pipeline_state(
@@ -820,7 +846,7 @@ impl DirectXRenderer {
             unsafe {
                 ctx.PSSetConstantBuffers(2, Some(slice::from_ref(&Some(glass.parameters.clone()))));
                 ctx.PSSetSamplers(0, Some(slice::from_ref(&self.globals.sampler)));
-                ctx.PSSetShaderResources(0, Some(slice::from_ref(&Some(texture.view.clone()))));
+                ctx.PSSetShaderResources(0, Some(&[texture.map(|t| t.view.clone())]));
                 ctx.DrawInstanced(4, 1, 0, 0);
                 ctx.PSSetShaderResources(0, Some(&[None]));
                 ctx.PSSetConstantBuffers(2, Some(&[None]));

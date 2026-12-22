@@ -16,7 +16,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use arke_core::dirsize::Category;
-use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Rgba, point, px};
+use gpui::{
+    BoxShadow, FontWeight, Hsla, Pixels, Rgba, StatefulInteractiveElement, Styled, point, px,
+};
 
 use crate::assets::Icon;
 use crate::settings::DarkShade;
@@ -313,7 +315,7 @@ pub(crate) fn sidebar_width() -> Pixels {
 }
 // Search options panel below the filter box (scope, filters, contents): wide enough for every
 // control on one line in each language.
-scaled!(search_panel_w, 320.);
+scaled!(search_panel_w, 440.);
 // Widest value shown on a filter button (a long hand-typed term is cut off).
 scaled!(filter_value_max_w, 180.);
 // Narrowest filter menu in the search panel.
@@ -853,12 +855,10 @@ fn custom_surface(color: Rgba, paper: bool) -> Rgba {
     in_gamut(base + lightness * 0.087, chroma.min(max_chroma), hue)
 }
 
-/// Paper tinted with `color` in the current theme, for the settings preview.
-pub(crate) fn paper_preview(color: Option<u32>) -> Rgba {
-    let surface = p().surface;
-    color.map_or(surface, |rgb| {
-        tint_like(hex(rgb & 0x00ff_ffff), surface, PAPER_TINT_CHROMA)
-    })
+/// Frame and paper of the custom theme in this color, for the settings preview.
+pub(crate) fn custom_preview(rgb: u32) -> (Rgba, Rgba) {
+    let color = hex(rgb & 0x00ff_ffff);
+    (custom_surface(color, false), custom_surface(color, true))
 }
 
 /// Frame tinted with `color` in the current theme, for the settings preview (`None` is neutral gray).
@@ -994,15 +994,6 @@ pub(crate) fn frame_solid() -> Rgba {
     mix(ground(), signal(), p().frame_tint)
 }
 
-/// A soft highlight on rounded controls. Alpha lets the existing backdrop show through.
-pub(crate) fn control_glass() -> gpui::Background {
-    gpui::linear_gradient(
-        180.,
-        gpui::linear_color_stop(wash_strong(), 0.),
-        gpui::linear_color_stop(wash(), 1.),
-    )
-}
-
 /// The content pane and the active top tab use the same background.
 pub(crate) fn paper() -> Rgba {
     surface()
@@ -1010,9 +1001,6 @@ pub(crate) fn paper() -> Rgba {
 
 // Fixed artwork and overlay colors must remain legible over arbitrary media.
 pub(crate) fn media_white() -> Rgba { gpui::rgb(0xffffff) }
-pub(crate) fn preview_arrow_fill() -> Rgba { gpui::rgba(0xf6f6f6e6) }
-pub(crate) fn preview_arrow_edge() -> Rgba { gpui::rgba(0x10101470) }
-pub(crate) fn preview_arrow_ink() -> Rgba { gpui::rgb(0x202026) }
 pub(crate) fn folder_liner() -> Rgba { gpui::rgb(0xffefbd) }
 pub(crate) fn film_hole() -> Rgba { gpui::rgb(0xd0d4dc) }
 pub(crate) fn film_edge() -> Rgba { gpui::rgb(0x171a21) }
@@ -1023,6 +1011,14 @@ pub(crate) fn preview_corners<T: gpui::Styled>(el: T) -> T {
 
 pub(crate) fn footer_corners<T: gpui::Styled>(el: T) -> T {
     el.rounded_tl(r_12()).rounded_tr(r_12())
+}
+/// Rounds only the left corners, for the first of several pieces side by side.
+pub(crate) fn round_left<E: Styled>(el: E, radius: Pixels) -> E {
+    el.rounded_tl(radius).rounded_bl(radius)
+}
+/// Rounds only the right corners, for the last of several pieces side by side.
+pub(crate) fn round_right<E: Styled>(el: E, radius: Pixels) -> E {
+    el.rounded_tr(radius).rounded_br(radius)
 }
 
 /// Selected items in navigation-style lists (sidebar, recycle bin rows, settings pages): a
@@ -1071,6 +1067,11 @@ pub(crate) fn card() -> Rgba {
         alpha(hex(0xffffff), 0.8)
     }
 }
+/// A tile lying right on the paper, with no outline of its own. A light card is as white as light
+/// paper, so there it gets the soft fill of a button.
+pub(crate) fn tile() -> Rgba {
+    if is_dark() { card() } else { wash() }
+}
 /// Paper: file list, preview.
 pub(crate) fn surface() -> Rgba {
     paper_tint().unwrap_or_else(|| p().surface)
@@ -1078,6 +1079,15 @@ pub(crate) fn surface() -> Rgba {
 /// Overlays: menus, tooltips, dialogs.
 pub(crate) fn overlay() -> Rgba {
     p().overlay
+}
+/// The tint of a glass popup. In the dark theme it is darker than a solid menu, so text keeps its
+/// contrast with a white window behind.
+pub(crate) fn popup_glass() -> Rgba {
+    if is_dark() {
+        alpha(mix(p().overlay, hex(0x000000), 0.15), 0.72)
+    } else {
+        alpha(p().overlay, 0.76)
+    }
 }
 /// Dialog backdrop.
 pub(crate) fn veil() -> Rgba {
@@ -1363,6 +1373,23 @@ fn place_tint_in(icon: Icon, palette: &Palette, dark: bool) -> Option<(Rgba, Rgb
     Some((line, alpha(line, if dark { 0.24 } else { 0.18 })))
 }
 
+/// The color of a file type's tile in the search panel: one hue per type at this theme's fixed
+/// lightness and chroma, the same hue as that type's place in the sidebar where it has one.
+pub(crate) fn search_type_color(kind: arke_core::index_query::TypeFilter) -> Rgba {
+    use arke_core::index_query::TypeFilter as T;
+    let hue = match kind {
+        T::Folder => 75.,
+        T::Document => 260.,
+        T::Image => 325.,
+        T::Audio => 180.,
+        T::Video => 10.,
+        T::Archive => 45.,
+        T::Code => 295.,
+        T::Executable => 145.,
+    };
+    in_gamut(p().kind_l, p().kind_c, hue)
+}
+
 /// Colors for the storage breakdown in Properties.
 pub(crate) fn category_color(category: Category) -> Rgba {
     let hue = |h: f32| oklch(LIGHT.kind_l, LIGHT.kind_c, h);
@@ -1453,6 +1480,21 @@ fn to_oklch(color: Rgba) -> (f32, f32, f32) {
     let a = 1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_;
     let b = 0.025_904_037 * l_ + 0.782_771_77 * m_ - 0.808_675_77 * s_;
     (l, a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.))
+}
+
+/// The face of a button beside the main one: a soft fill that answers the pointer and the press.
+pub(crate) fn soft_button<E: StatefulInteractiveElement + Styled>(el: E) -> E {
+    el.bg(wash())
+        .hover(|s| s.bg(wash_strong()))
+        .active(|s| s.opacity(0.8))
+}
+
+/// The face of the main button, filled with `color`: the accent, or red for something that deletes.
+pub(crate) fn solid_button<E: StatefulInteractiveElement + Styled>(el: E, color: Rgba) -> E {
+    el.bg(color)
+        .text_color(on_signal())
+        .hover(|s| s.opacity(0.9))
+        .active(|s| s.opacity(0.8))
 }
 
 #[cfg(test)]
@@ -1749,4 +1791,13 @@ mod tests {
         let red = oklch(0.627_955, 0.257_683, 29.233_885);
         assert!((red.r - 1.).abs() < 0.01 && red.g < 0.01 && red.b < 0.01);
     }
+}
+
+/// The "Dev version" badge, the same in every theme so it is never mistaken for part of one.
+pub(crate) fn dev_badge_fill() -> Rgba {
+    gpui::rgba(0xf6c744d9)
+}
+
+pub(crate) fn dev_badge_text() -> Rgba {
+    gpui::rgb(0x241b06)
 }

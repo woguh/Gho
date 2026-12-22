@@ -81,12 +81,14 @@ fn main() {
     println!("cargo:rustc-env=GHO_COMMIT={commit}");
     println!("cargo:rustc-env=GHO_RELEASES_REPO={repo}");
     // Rerun on a new commit so dev builds don't show a stale hash.
+    // Outside git there is nothing to watch, and a path that does not exist would rerun this
+    // script (and rebuild the app) every time.
     let git = manifest.join("../../.git");
-    println!("cargo:rerun-if-changed={}", git.join("HEAD").display());
-    println!(
-        "cargo:rerun-if-changed={}",
-        git.join("refs/heads").display()
-    );
+    for path in [git.join("HEAD"), git.join("refs/heads")] {
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
 
     pending_changesets(&manifest, &channel);
 

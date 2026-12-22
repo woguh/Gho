@@ -203,7 +203,7 @@ impl PopupFrost {
                 .SetClip(&compositor.CreateGeometricClipWithGeometry(&shape)?)?;
             backdrop
                 .properties
-                .InsertScalar(&HSTRING::from("Blur.Amount"), 11.)?;
+                .InsertScalar(&HSTRING::from("Blur.Amount"), 18.)?;
             Ok(Self { backdrop, shape })
         })
     }

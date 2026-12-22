@@ -2748,9 +2748,10 @@ impl Explorer {
         let video = self.video_look.as_ref();
         let session = video.filter(|video| !video.failed());
         let started = session.is_some_and(|video| video.started());
-        let control = crate::video_preview::control(
+        let control = crate::video_preview::icon_control(
             "quick-look-video-control",
             video.map_or("Play video", |video| video.label()),
+            video.map_or(crate::assets::Icon::Play, |video| video.icon()),
             cx.listener(|this, _, _, cx| {
                 if let Some(video) = &this.video_look {
                     video.toggle();
@@ -2769,6 +2770,7 @@ impl Explorer {
             .min_h_0()
             .flex()
             .flex_col()
+            .map(theme::preview_corners)
             .bg(theme::stage())
             .child(
                 div()
@@ -2796,6 +2798,7 @@ impl Explorer {
                     .min_h(theme::h_bar())
                     .py(theme::s_4())
                     .bg(theme::overlay())
+                    .map(theme::preview_corners)
                     .child(toolbar),
             )
             .into_any_element()
@@ -2921,6 +2924,7 @@ impl Explorer {
             Some(ghost) => Some(ghost.id("quick-look-leave")),
             None => return None,
         };
+        let _area = crate::liquid_glass::Area::QuickLook.enter();
         let preview = self.preview.as_ref()?;
         let viewport = window.viewport_size();
         let photo = preview.is_photo();
@@ -2966,6 +2970,15 @@ impl Explorer {
             .text_size(theme::fs_14())
             .text_color(theme::text())
             .on_click(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_preview_menu(e.position, window, cx);
+                    // Else focus goes back to the list, and the menu never sees Esc.
+                    window.prevent_default();
+                }),
+            )
             .when(!expanded, |card| card.child(self.quick_look_header(preview, size.width, cover, cx)))
             .child(
                 div()
@@ -3095,19 +3108,11 @@ impl Explorer {
                 .justify_center()
                 .rounded(theme::R_FULL)
                 .occlude()
-                .border_1().cursor_pointer()
-                .when(photo, |d| d.on_hover(cx.listener(PhotoOverlay::hover)).size(theme::scaled_px(36.)).mt(-theme::scaled_px(18.))
-                    .bg(floating_fill()).border_color(theme::line_strong())
-                    .hover(|s| s.bg(theme::overlay()).border_color(theme::signal_line()))
-                    .active(|s| s.bg(theme::selection())))
-                .when(audio, |d| d.size(theme::h_ctl_sm()).rounded(theme::r_8())
-                    .border_color(theme::line()).hover(|s| s.bg(theme::wash())))
-                .when(!photo && !audio, |d| d.bg(theme::preview_arrow_fill())
-                    .border_color(theme::preview_arrow_edge())
-                    .shadow(theme::elev_float())
-                    .hover(|s| s.bg(theme::media_white()))
-                    .active(|s| s.bg(theme::preview_arrow_fill()))
-                    .children(crate::liquid_glass::soft_hover(theme::R_FULL)))
+                .cursor_pointer()
+                .when(photo, |d| d.on_hover(cx.listener(PhotoOverlay::hover)))
+                .when(!audio, |d| floating_glass(d.size(theme::scaled_px(36.)).mt(-theme::scaled_px(18.)), theme::R_FULL))
+                .when(audio, |d| d.relative().size(theme::h_ctl_sm()).rounded(theme::r_8()))
+                .when(available, |d| crate::liquid_glass::hover(d, if audio { theme::r_8() } else { theme::R_FULL }))
                 .a11y_button(label.clone()).a11y_disabled(!available)
                 .tooltip(super::tooltip(label.into_owned()))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3120,7 +3125,7 @@ impl Explorer {
                     gpui::svg()
                         .path(crate::assets::Icon::ChevronRight.path())
                         .size(theme::icon())
-                        .text_color(if photo || audio { theme::text() } else { theme::preview_arrow_ink() })
+                        .text_color(theme::text())
                         .with_transformation(gpui::Transformation::rotate(gpui::radians(rotation))),
                 )
                 .into_any_element(),
@@ -3700,20 +3705,29 @@ fn floating_fill() -> gpui::Rgba {
     gpui::Rgba { a: 0.82, ..theme::paper() }
 }
 
+/// The face of a control that floats over a preview: a pane of glass that bends and frosts what is
+/// under it, or a plain fill where glass is off.
+fn floating_glass(el: gpui::Stateful<gpui::Div>, radius: Pixels) -> gpui::Stateful<gpui::Div> {
+    // Tinted enough to read its text over a white page.
+    let tint = crate::liquid_glass::tint(theme::paper(), 0.68);
+    match crate::liquid_glass::surface(radius, tint, 1., 1.) {
+        Some(glass) => el.rounded(radius).child(glass),
+        None => el.rounded(radius).bg(floating_fill()).border_1().border_color(theme::line_strong()),
+    }
+}
+
 fn photo_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div().id(id).debug_selector(move || id.into()).a11y_button(label)
-        .tooltip(super::tooltip(label))
+    let button = div().id(id).debug_selector(move || id.into()).a11y_button(label)
+        .tooltip(super::tooltip(label)).relative()
         .size(theme::h_ctl_sm()).flex().items_center().justify_center()
-        .rounded(theme::r_4()).cursor_pointer()
-        .hover(|s| s.bg(theme::wash_strong()))
-        .active(|s| s.bg(theme::selection()))
+        .rounded(theme::r_8()).cursor_pointer();
+    crate::liquid_glass::hover(button, theme::r_8())
 }
 
 fn floating_panel(id: &'static str, cx: &mut Context<Explorer>) -> gpui::Stateful<gpui::Div> {
-    div().id(id).occlude().flex().items_center().flex_none()
+    floating_glass(div().id(id).relative(), theme::r_12())
+        .occlude().flex().items_center().flex_none()
         .on_hover(cx.listener(PhotoOverlay::hover))
-        .rounded(theme::r_8()).bg(floating_fill())
-        .border_1().border_color(theme::line_strong())
         .text_color(theme::text()).text_size(theme::fs_12())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
@@ -3793,8 +3807,7 @@ fn quiet_button(
         .justify_center()
         .rounded(theme::r_8())
         .when(enabled, |d| {
-            d.cursor_pointer()
-                .hover(|s| s.bg(theme::wash()))
+            crate::liquid_glass::hover(d.cursor_pointer(), theme::r_8())
                 .on_click(on_click)
         })
         .child(
@@ -3906,9 +3919,7 @@ fn open_button(
                 .hover(|s| s.opacity(0.9))
         })
         .when(!primary, |d| {
-            d.border_1()
-                .border_color(theme::line_strong())
-                .hover(|s| s.bg(theme::wash()))
+            crate::liquid_glass::hover(d.bg(theme::wash()), theme::r_8())
         })
         .on_click(on_click)
         .child(label)
@@ -3956,8 +3967,7 @@ fn key_cap(key: &'static str) -> impl IntoElement {
         .flex()
         .justify_center()
         .rounded(theme::r_4())
-        .border_1()
-        .border_color(theme::line_strong())
+        .bg(theme::wash_strong())
         .text_size(theme::fs_11())
         .child(key)
 }
@@ -5694,8 +5704,6 @@ fn media_placeholder(since: std::time::Instant, entry: &Entry) -> AnyElement {
         .items_center()
         .justify_center()
         .rounded(theme::r_8())
-        .border_1()
-        .border_color(theme::line())
         .bg(theme::wash())
         .child(
             div()

@@ -439,9 +439,9 @@ fn tree_folder_that_cannot_be_listed(cx: &mut TestAppContext) {
 }
 
 /// Nested tree rows are full paths everywhere a path is built from the folder shown plus a row
-/// name: the shelf (Ctrl+Shift+A), drags onto it, and redo of an operation on a nested item.
+/// name: drags, and redo of an operation on a nested item.
 #[gpui::test]
-fn tree_rows_feed_the_shelf_drags_and_redo(cx: &mut TestAppContext) {
+fn tree_rows_feed_drags_and_redo(cx: &mut TestAppContext) {
     let fs = tree_fs();
     let shell = Arc::new(FakeShell::default());
     apply_to_fake_fs(&fs, &shell);
@@ -455,19 +455,8 @@ fn tree_rows_feed_the_shelf_drags_and_redo(cx: &mut TestAppContext) {
         view.update(cx, |v, _| selected_name(v)),
         Some(sep(&["alpha", "inner"]))
     );
-    let inner = (PathBuf::from(r"C:\t\alpha\inner"), true);
-    cx.simulate_keystrokes("ctrl-shift-a");
-    let on_shelf: Vec<(PathBuf, bool)> = cx.update(|_, cx| {
-        crate::shelf::ShelfStore::global(cx)
-            .read(cx)
-            .shelf()
-            .items()
-            .iter()
-            .map(|i| (i.path.clone(), i.is_dir))
-            .collect()
-    });
-    assert_eq!(on_shelf, std::slice::from_ref(&inner));
-    assert_eq!(view.update(cx, |v, _| v.drag_items(1)), [inner]);
+    let inner = PathBuf::from(r"C:\t\alpha\inner");
+    assert_eq!(view.update(cx, |v, _| v.drag_paths(1)), [inner]);
 
     // Recycle alpha\a1.txt, undo, redo: the redo recycles the same nested file.
     cx.simulate_keystrokes("down delete");

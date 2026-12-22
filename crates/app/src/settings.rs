@@ -15,6 +15,7 @@ use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::explorer::ViewMode;
+use crate::liquid_glass::Area;
 
 /// Debounce for coalescing consecutive changes into one write.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -495,6 +496,7 @@ pub(crate) struct Settings {
     #[serde(deserialize_with = "deserialize_window_blur")]
     pub(crate) window_blur: u8,
     pub(crate) window_blur_color: Option<u32>,
+    pub(crate) glass: GlassLevels,
     /// UI font name; empty means default.
     pub(crate) font: String,
     /// Fonts explicitly added to the short font picker.
@@ -688,6 +690,7 @@ impl Default for Settings {
             window_transparency: 20,
             window_blur: DEFAULT_WINDOW_BLUR,
             window_blur_color: None,
+            glass: GlassLevels::default(),
             dark_shade: DarkShade::Black,
             sidebar_collapsed: false,
             font: String::new(),
@@ -1038,6 +1041,50 @@ pub(crate) enum FrameControl {
     Transparency(u8),
     Blur(u8),
     Tint(Option<u32>),
+    Glass(Area, u8),
+    ResetGlass,
+}
+
+/// How strong the Liquid Glass reflections are in each part of Gho, in percent. Read through
+/// [`Self::get`], which keeps a hand-edited file in range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct GlassLevels {
+    general: u8,
+    sidebar: u8,
+    quick_look: u8,
+    settings: u8,
+    menus: u8,
+}
+
+impl Default for GlassLevels {
+    fn default() -> Self {
+        // Many panes at once, or panes over a picture, need less to look the same.
+        Self { general: 50, sidebar: 100, quick_look: 45, settings: 40, menus: 100 }
+    }
+}
+
+impl GlassLevels {
+    pub(crate) fn get(self, area: Area) -> u8 {
+        match area {
+            Area::General => self.general,
+            Area::Sidebar => self.sidebar,
+            Area::QuickLook => self.quick_look,
+            Area::Settings => self.settings,
+            Area::Menus => self.menus,
+        }
+        .min(100)
+    }
+
+    fn slot(&mut self, area: Area) -> &mut u8 {
+        match area {
+            Area::General => &mut self.general,
+            Area::Sidebar => &mut self.sidebar,
+            Area::QuickLook => &mut self.quick_look,
+            Area::Settings => &mut self.settings,
+            Area::Menus => &mut self.menus,
+        }
+    }
 }
 
 pub(crate) struct SettingsStore {
@@ -1234,8 +1281,11 @@ impl SettingsStore {
             FrameControl::Transparency(p) => replace(&mut s.window_transparency, p.min(100)),
             FrameControl::Blur(p) => replace(&mut s.window_blur, p.min(100)),
             FrameControl::Tint(color) => replace(&mut s.window_blur_color, color),
+            FrameControl::Glass(area, p) => replace(s.glass.slot(area), p.min(100)),
+            FrameControl::ResetGlass => replace(&mut s.glass, GlassLevels::default()),
         };
         if changed {
+            crate::liquid_glass::set_levels(self.settings.glass);
             cx.emit(FrameChanged);
             if self.loaded {
                 self.schedule_save(cx);
@@ -1663,6 +1713,17 @@ mod tests {
         let restored: Settings = serde_json::from_str(&saved).unwrap();
         assert!(!restored.blur_enabled);
         assert_eq!((restored.window_blur, restored.window_transparency), (64, 42));
+    }
+
+    #[test]
+    fn glass_levels_fill_in_what_a_file_leaves_out_and_stay_in_range() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.glass, GlassLevels::default());
+        let edited: Settings =
+            serde_json::from_str(r#"{"glass":{"sidebar":20,"menus":250}}"#).unwrap();
+        assert_eq!(edited.glass.get(Area::Sidebar), 20);
+        assert_eq!(edited.glass.get(Area::Menus), 100);
+        assert_eq!(edited.glass.get(Area::Settings), GlassLevels::default().get(Area::Settings));
     }
 
     #[gpui::test]

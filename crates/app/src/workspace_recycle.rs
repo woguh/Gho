@@ -56,6 +56,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// "Empty Recycle Bin" from a menu: shows the page, which asks before deleting.
+    pub(super) fn empty_recycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_recycle(false, window, cx);
+        if let Some(page) = &self.recycle_page {
+            page.view.update(cx, RecycleBin::ask_empty);
+        }
+    }
+
+    /// The menu of the Recycle Bin's card on Home, where it isn't in the sidebar.
+    pub(super) fn open_recycle_menu(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let items = vec![
+            (t!("menu.open").into_owned().into(), SidebarAction::OpenRecycle),
+            (t!("sidebar.open_in_new_tab").into_owned().into(), SidebarAction::OpenRecycleInNewTab),
+            (t!("sidebar.add_favorite").into_owned().into(), SidebarAction::SetRecyclePinned(true)),
+            (t!("recycle.empty_bin").into_owned().into(), SidebarAction::EmptyRecycle),
+        ];
+        self.open_sidebar_menu(position, items, cx);
+    }
+
     pub(super) fn recycle_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
         use gpui::Focusable as _;
         self.recycle_page.as_ref().map(|p| p.view.focus_handle(cx))
@@ -129,6 +148,7 @@ impl Workspace {
             settings.sidebar_row_size()
         };
         let menu = vec![
+            (t!("menu.open").into_owned().into(), SidebarAction::OpenRecycle),
             (
                 t!("sidebar.open_in_new_tab").to_string().into(),
                 SidebarAction::OpenRecycleInNewTab,
@@ -147,6 +167,7 @@ impl Workspace {
                 t!("sidebar.remove_favorite").to_string().into(),
                 SidebarAction::SetRecyclePinned(false),
             ),
+            (t!("recycle.empty_bin").into_owned().into(), SidebarAction::EmptyRecycle),
         ];
         div()
             .id("open-recycle")
@@ -251,7 +272,15 @@ impl Workspace {
                         .bg(theme::paper())
                         .shadow(theme::elev_2())
                         .overflow_hidden()
-                        .child(page.view.clone()),
+                        .child(
+                            self.page_swap
+                                .apply(div(), window)
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .child(page.view.clone()),
+                        ),
                 )
                 .into_any_element(),
         )

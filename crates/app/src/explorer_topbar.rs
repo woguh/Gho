@@ -39,6 +39,10 @@ fn search_rest_min() -> gpui::Pixels {
 fn search_rest_max() -> gpui::Pixels {
     crate::theme::scaled_px(600.)
 }
+/// Width the search box opens to when clicked, where the row has the room.
+fn search_open_w() -> gpui::Pixels {
+    crate::theme::scaled_px(440.)
+}
 /// A path bar narrower than this shows only "… › current folder" (no trailing ›, little blank
 /// end), so the current folder's name keeps some room.
 fn path_compact_below() -> gpui::Pixels {
@@ -80,6 +84,17 @@ pub(crate) struct TopRow {
     pub(super) search_focused_on_press: bool,
     /// The folder the search box's placeholder names, and whether it is the short one.
     placeholder_for: Option<(Option<String>, bool)>,
+    /// The search panel as drawn last ([`Explorer::search_panel_form`]), and, once closed, when
+    /// it started to fade out.
+    panel: Option<bool>,
+    panel_left: Option<(Instant, bool)>,
+}
+
+impl TopRow {
+    /// The placeholder was set elsewhere: work it out again at the next render.
+    pub(super) fn forget_placeholder(&mut self) {
+        self.placeholder_for = None;
+    }
 }
 
 /// Records `bounds` of the element it's drawn in; draws once more when they change (they don't
@@ -181,6 +196,8 @@ impl Explorer {
                 (measured_row * SEARCH_SHARE).clamp(search_rest_min(), search_rest_max()),
             )
         };
+        // In use it opens up toward the tabs, so its panel has room for the filters in one row.
+        let rest = if state == SearchBox::Typing { rest.max(search_open_w()) } else { rest };
         let target = layout::search_width(room, state, rest, content);
         let now = Instant::now();
         if let Some((last, drawn)) = self.top_row.last
@@ -221,6 +238,11 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // The other scopes name themselves (`refresh_placeholders`), and there is no shortcut hint.
+        if self.scope() != super::scope::Scope::Here {
+            self.top_row.placeholder_for = None;
+            return false;
+        }
         let folder = self.folder_label();
         let full = folder.as_ref().map_or_else(
             || t!("filter.placeholder_short").into_owned(),
@@ -364,7 +386,7 @@ impl Explorer {
             .when(state == SearchBox::Typing, |d| {
                 d.on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if event.button == MouseButton::Left
-                        && !(this.search_panel_open(cx)
+                        && !(this.search_panel_open(window, cx)
                             && this.panel_geometry.borrow().contains(&event.position))
                     {
                         this.cancel_path_edit(window, cx);
@@ -373,6 +395,41 @@ impl Explorer {
             })
             .child(self.render_filter_box(state, width, shortcut, window, cx))
             .into_any_element()
+    }
+
+    /// The search panel under the box: it drops in when the box is clicked and fades out when the
+    /// box is left. Closed for keys and clicks at once either way.
+    pub(super) fn render_search_panel(
+        &mut self,
+        focused: bool,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let form = self.search_panel_form(focused, window, cx);
+        let last = std::mem::replace(&mut self.top_row.panel, form);
+        if let Some(suggestions) = form {
+            self.top_row.panel_left = None;
+            let card = self.render_scope_strip(width, suggestions, window, cx);
+            let card = crate::motion::appear(card, "search-panel-appear", 0., -crate::motion::SLIDE);
+            return Some(super::scope::float_under_box(width, card));
+        }
+        if let Some(suggestions) = last
+            && crate::motion::enabled()
+        {
+            self.top_row.panel_left = Some((Instant::now(), suggestions));
+        }
+        let (since, suggestions) = self.top_row.panel_left?;
+        let t = since.elapsed().as_secs_f32() / crate::motion::EXIT.as_secs_f32();
+        // Suggestions that ran out while typing have nothing left to draw.
+        if t >= 1. || (suggestions && !self.has_suggestions(cx)) {
+            self.top_row.panel_left = None;
+            return None;
+        }
+        window.request_animation_frame();
+        let card = self.render_scope_strip(width, suggestions, window, cx);
+        let card = crate::motion::slide_out(card, t, 0., -crate::motion::NUDGE);
+        Some(super::scope::float_under_box(width, crate::motion::inert(card)))
     }
 
     /// Empty title bar between controls: drags the window and maximizes on double click (the

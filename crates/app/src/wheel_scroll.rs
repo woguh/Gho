@@ -5,15 +5,21 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    Along as _, AnyElement, Axis, DispatchPhase, Div, EntityId, InteractiveElement, IntoElement, ParentElement,
+    Along as _, AnyElement, App, Axis, DispatchPhase, Div, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
     Pixels, ScrollDelta, ScrollEvent, ScrollHandle, Styled, Window, canvas, div, px,
 };
 
 #[derive(Clone, Default)]
 pub(crate) struct WheelScroll(Rc<WheelState>);
 
+/// How often a glide still redraws the whole window ([`WheelScroll::for_list`]).
+const FULL_FRAME: std::time::Duration = std::time::Duration::from_millis(150);
+
 #[derive(Default)]
 struct WheelState {
+    /// Notified by the glide in place of the view the list is in, and when that view was last.
+    tick: Option<Entity<()>>,
+    full_frame: Cell<Option<Instant>>,
     motion: Cell<Option<WheelMotion>>,
     frame_pending: Cell<bool>,
     generation: Cell<u64>,
@@ -29,6 +35,17 @@ struct WheelMotion {
 }
 
 impl WheelScroll {
+    /// For a file list: most frames of a glide notify `tick` rather than the pane, so the parts
+    /// around the list can be replayed ([`crate::part`]). The pane must read `tick` when it renders.
+    pub(crate) fn for_list(tick: Entity<()>) -> Self {
+        Self(Rc::new(WheelState { tick: Some(tick), ..WheelState::default() }))
+    }
+
+    /// Whether the wheel is easing the list right now.
+    pub(crate) fn gliding(&self) -> bool {
+        self.0.motion.get().is_some_and(|motion| motion.reveal.is_none())
+    }
+
     pub(crate) fn cancel(&self) {
         self.0.motion.set(None);
         if self.0.frame_pending.replace(false) {
@@ -106,30 +123,6 @@ impl WheelScroll {
         )
     }
 
-    /// Reuse the frame scheduler so a wheel event or scrollbar drag can interrupt a jump.
-    pub(crate) fn reveal_section(
-        &self, scroll: &ScrollHandle, index: usize, owner: EntityId, window: &Window,
-    ) {
-        self.cancel();
-        let Some(item) = scroll.bounds_for_item(index).filter(|_| crate::motion::enabled()) else {
-            scroll.scroll_to_top_of_item(index);
-            return;
-        };
-        let position = scroll.offset().y;
-        let target = (scroll.bounds().top() - item.top()).clamp(-scroll.max_offset().y, px(0.));
-        if position != target {
-            let now = Instant::now();
-            self.0.motion.set(Some(WheelMotion {
-                position, target, last_frame: now, reveal: Some((position, now)),
-            }));
-            self.schedule(scroll.clone(), Axis::Vertical, owner, window);
-        }
-    }
-
-    pub(crate) fn revealing(&self) -> bool {
-        self.0.motion.get().is_some_and(|motion| motion.reveal.is_some())
-    }
-
     /// Bring a newly selected horizontal tab into view using the same easing as the wheel.
     pub(crate) fn reveal_tab(
         &self,
@@ -158,6 +151,31 @@ impl WheelScroll {
                 reveal: Some((from, now)),
             }));
             self.schedule(scroll.clone(), Axis::Horizontal, owner, window);
+        }
+    }
+
+    /// Glides vertically to `target`, an offset, with the same easing.
+    pub(crate) fn reveal(
+        &self,
+        scroll: &ScrollHandle,
+        target: Pixels,
+        owner: EntityId,
+        window: &Window,
+    ) {
+        let from = scroll.offset().y;
+        let target = target.clamp(-scroll.max_offset().y, px(0.));
+        self.cancel();
+        if !crate::motion::enabled() {
+            scroll.set_offset(gpui::point(scroll.offset().x, target));
+        } else if from != target {
+            let now = Instant::now();
+            self.0.motion.set(Some(WheelMotion {
+                position: from,
+                target,
+                last_frame: now,
+                reveal: Some((from, now)),
+            }));
+            self.schedule(scroll.clone(), Axis::Vertical, owner, window);
         }
     }
 
@@ -198,6 +216,18 @@ impl WheelScroll {
         self.schedule(scroll.clone(), axis, owner, window);
     }
 
+    /// Redraws after a glide step: only the list, or everything on the last one and now and then.
+    fn notify(&self, owner: EntityId, done: bool, now: Instant, cx: &mut App) {
+        let recent = self.0.full_frame.get().is_some_and(|at| now.duration_since(at) < FULL_FRAME);
+        match &self.0.tick {
+            Some(tick) if !done && recent => cx.notify(tick.entity_id()),
+            _ => {
+                self.0.full_frame.set(Some(now));
+                cx.notify(owner);
+            }
+        }
+    }
+
     fn schedule(&self, scroll: ScrollHandle, axis: Axis, owner: EntityId, window: &Window) {
         if self.0.frame_pending.replace(true) {
             return;
@@ -233,11 +263,47 @@ impl WheelScroll {
                 motion.position = motion.target;
             }
             scroll.set_offset(offset.apply_along(axis, |_| motion.position));
-            cx.notify(owner);
+            wheel.notify(owner, done, now, cx);
             wheel.0.motion.set((!done).then_some(motion));
             if !done {
                 wheel.schedule(scroll, axis, owner, window);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::*;
+
+    /// A file list's glide redraws the pane on its first and last frame and every [`FULL_FRAME`];
+    /// the frames between only ask for the list.
+    #[gpui::test]
+    fn a_list_glide_redraws_the_pane_now_and_then_and_at_its_end(cx: &mut TestAppContext) {
+        let (tick, pane) = cx.update(|cx| (cx.new(|_| ()), cx.new(|_| ())));
+        let counts = [&tick, &pane].map(|entity| {
+            let count = Rc::new(Cell::new(0));
+            let seen = Rc::clone(&count);
+            cx.update(|cx| cx.observe(entity, move |_, _| seen.set(seen.get() + 1)).detach());
+            count
+        });
+        let wheel = WheelScroll::for_list(tick.clone());
+        let start = Instant::now();
+        let step = |ms: u64, done: bool| {
+            let now = start + Duration::from_millis(ms);
+            cx.update(|cx| wheel.notify(pane.entity_id(), done, now, cx));
+            cx.run_until_parked();
+            (counts[0].get(), counts[1].get())
+        };
+        assert_eq!(step(0, false), (0, 1));
+        assert_eq!(step(5, false), (1, 1));
+        assert_eq!(step(10, false), (2, 1));
+        assert_eq!(step(200, false), (2, 2));
+        assert_eq!(step(205, false), (3, 2));
+        assert_eq!(step(210, true), (3, 3));
     }
 }

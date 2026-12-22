@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "arke-app"
-version = "1.4.2"
+version = "2.0.0"
 dependencies = [
  "arke-core",
  "arke-indexd",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "arke-core"
-version = "1.4.2"
+version = "2.0.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -361,6 +361,7 @@ dependencies = [
  "notify",
  "nucleo",
  "parking_lot 0.13.0",
+ "png 0.18.1",
  "pulldown-cmark",
  "quick-xml 0.42.0",
  "rayon-core",
@@ -378,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "arke-indexd"
-version = "1.4.2"
+version = "2.0.0"
 dependencies = [
  "arke-core",
  "env_logger",
@@ -391,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "arke-remote"
-version = "1.4.2"
+version = "2.0.0"
 dependencies = [
  "arke-core",
  "base64",
@@ -8879,7 +8880,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.4.2"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "serde_json",

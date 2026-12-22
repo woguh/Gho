@@ -73,8 +73,6 @@ mod path_bar;
 mod preview;
 #[path = "explorer_scope.rs"]
 pub(crate) mod scope;
-#[path = "explorer_shelf.rs"]
-mod shelf_ops;
 #[path = "explorer_sizes.rs"]
 mod sizes;
 #[path = "explorer_topbar.rs"]
@@ -86,12 +84,13 @@ mod tree;
 pub(crate) use sizes::FolderSize;
 #[path = "explorer_view.rs"]
 mod view;
+pub(crate) use view::segment;
 #[path = "explorer_viewopts.rs"]
 mod viewopts;
 
 pub(crate) use dnd::{
-    DragPreview, DraggedFiles, DraggingOutside, PendingDragOut, RightDrag, ShelfDrag, accepts_drop,
-    drop_external_into, drop_into, hold_temp_drop, new_drop_folder, report_drop_target, stop_drag,
+    DragPreview, DraggedFiles, DraggingOutside, PendingDragOut, RightDrag, accepts_drop,
+    drop_external_into, drop_into, new_drop_folder, report_drop_target, stop_drag,
 };
 pub(crate) use icons::IconSize;
 pub(crate) use layout::{SharedPreview, shared_preview};
@@ -109,7 +108,7 @@ pub(crate) use ops::{
 #[cfg(test)]
 pub(crate) use ops::{changes_share_list, typing_problem};
 pub(crate) use view::{
-    caption_buttons, error_toast, ghost_button, kind_icon, kind_icon_for_extension, tooltip,
+    bar, bar_style, caption_buttons, error_toast, ghost_button, kind_icon, kind_icon_for_extension, tooltip,
 };
 
 use crate::bench::{Bench, BenchStep};
@@ -173,8 +172,6 @@ actions!(
         CopyToPeer,
         MoveToPeer,
         FocusOtherPane,
-        /// Ctrl+Shift+A: put the selection on the shelf.
-        AddToShelf,
         /// Ctrl+= / Ctrl+- / Ctrl+0 in Quick Look: zoom the preview in, out, back to normal.
         LookZoomIn,
         LookZoomOut,
@@ -243,7 +240,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-s", ToggleSearchMode, root),
         KeyBinding::new("ctrl-h", ToggleHidden, root),
         KeyBinding::new("ctrl-shift-c", CopyAsPath, root),
-        KeyBinding::new("ctrl-shift-a", AddToShelf, root),
     ]);
     // Same as Explorer: Ctrl+Shift+6 details, Ctrl+Shift+1/2/3/4 extra large, large, medium and
     // small icons.
@@ -700,6 +696,10 @@ pub(crate) struct Explorer {
     scroll_to_cursor: Option<ScrollStrategy>,
     scroll: UniformListScrollHandle,
     wheel_scroll: crate::wheel_scroll::WheelScroll,
+    /// What a wheel glide notifies between full frames, and the parts it leaves as they are.
+    glide_tick: Entity<()>,
+    pane_row: Entity<crate::part::Part>,
+    header: Entity<crate::part::Part>,
     list_focus: FocusHandle,
     path_input: Entity<TextInput>,
     pub(crate) editing_path: bool,
@@ -857,6 +857,8 @@ pub(crate) struct Explorer {
     pub(crate) preview_cue: crate::motion::Cue,
     /// The user just picked another layout: the list brightens in.
     pub(crate) view_cue: crate::motion::Cue,
+    /// The user just came to this tab: its list settles in.
+    pub(crate) tab_swap: crate::motion::Swap,
     /// Space-bar Quick Look is open.
     pub(crate) quick_look: bool,
     audio_look: Option<crate::audio_preview::AudioPreview>,
@@ -1051,6 +1053,7 @@ impl Explorer {
             let s = &settings.read(cx).settings;
             (s.default_sort(), s.default_view)
         };
+        let glide_tick = cx.new(|_| ());
 
         let mut this = Self {
             services,
@@ -1096,7 +1099,7 @@ impl Explorer {
             cursor: None,
             scroll_to_cursor: None,
             scroll: UniformListScrollHandle::new(),
-            wheel_scroll: Default::default(),
+            wheel_scroll: crate::wheel_scroll::WheelScroll::for_list(glide_tick.clone()),
             list_focus,
             path_input,
             editing_path: false,
@@ -1137,7 +1140,10 @@ impl Explorer {
             global_watch: None,
             scope_strip_open: false,
             search_scroll: UniformListScrollHandle::new(),
-            search_wheel_scroll: Default::default(),
+            search_wheel_scroll: crate::wheel_scroll::WheelScroll::for_list(glide_tick.clone()),
+            glide_tick,
+            pane_row: crate::part::Part::new(cx, Self::draw_pane_row),
+            header: crate::part::Part::new(cx, Self::draw_header),
             typeahead: TypeAhead::default(),
             // The grid scroll benchmark starts in large icons.
             view_mode: if grid_bench {
@@ -1196,6 +1202,7 @@ impl Explorer {
             preview_pane: settings.read(cx).settings.preview_pane,
             preview_cue: crate::motion::Cue::default(),
             view_cue: crate::motion::Cue::default(),
+            tab_swap: crate::motion::Swap::default(),
             quick_look: false,
             audio_look: None,
             video_look: None,
@@ -1678,10 +1685,11 @@ impl Explorer {
         .detach();
     }
 
-    /// On returning to Gho, recheck network folders since SMB change notifications are sometimes
-    /// missed. No-op for local folders.
+    /// On returning to Gho, recheck what Windows may not have reported: network folders, since SMB
+    /// change notifications are sometimes missed, and the dates of local subfolders.
     pub(crate) fn recheck_network(&self) {
         self.dir_service.recheck();
+        self.tree_recheck();
     }
 
     /// Whether the path is inside a cloud-synced folder such as OneDrive: a sync root listed in the
@@ -2745,6 +2753,7 @@ impl Explorer {
         }
         .to_string();
         let path = t!("path.placeholder", locale = locale).to_string();
+        self.top_row.forget_placeholder();
         self.filter_input
             .update(cx, |input, cx| input.set_placeholder(filter, cx));
         self.path_input
@@ -3411,6 +3420,12 @@ impl Explorer {
     }
 
     fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+        // Several selected: all of them, as the menu's Open.
+        let targets = self.menu_targets();
+        if (2..=menu::MAX_OPEN).contains(&targets.len()) {
+            self.open_targets(&targets, cx);
+            return;
+        }
         if let Some(ix) = self.current_cursor() {
             self.open_index(ix, cx);
         }

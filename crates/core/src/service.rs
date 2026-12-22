@@ -135,6 +135,8 @@ pub struct DirService {
 /// What a watch thread waits for.
 enum WatchMsg {
     Event(WatchEvent),
+    /// Look at the subfolders' dates again ([`Job::stale_folders`]).
+    Folders,
     Stop,
 }
 
@@ -199,6 +201,8 @@ const WATCH_DEBOUNCE: Duration = Duration::from_millis(120);
 const WATCH_MAX_LATENCY: Duration = Duration::from_millis(500);
 /// A coalesced batch with more changes than this requests a relist instead.
 const WATCH_MAX_BATCH: usize = 512;
+/// Folders with more subfolders keep the dates as listed (each one is asked for its own).
+const FOLDER_DATES_MAX: usize = 2_000;
 
 impl DirService {
     /// Creates the service without network handling (see [`Self::with_probe`]); spawns nothing yet.
@@ -216,11 +220,22 @@ impl DirService {
         }
     }
 
-    /// If the current folder is on the network, relists it and sends differences (call when
-    /// Gho regains focus). Returns without touching the network; listing runs in the background.
+    /// Call when Gho regains focus. If the current folder is on the network, relists it and sends
+    /// differences; if it is local and watched, sends the subfolders whose date the listing had
+    /// wrong. Returns without touching the disk or the network; the work runs in the background.
     pub fn recheck(&self) {
         if let Some(tx) = self.recheck.lock().as_ref() {
             let _ = tx.try_send(());
+        } else if let Some(tx) = self.watch_stop.lock().as_ref() {
+            let _ = tx.send(WatchMsg::Folders);
+        }
+    }
+
+    /// Reads the item at `path` in the current folder again, as if the watcher had reported it.
+    /// For a subfolder known to have changed: Windows doesn't report its new date by itself.
+    pub fn touch(&self, path: PathBuf) {
+        if let Some(tx) = self.watch_stop.lock().as_ref() {
+            let _ = tx.send(WatchMsg::Event(WatchEvent::Changed(vec![path])));
         }
     }
 
@@ -571,6 +586,7 @@ impl Job {
         if network {
             self.remember_network(&path, &entries, opts, hidden_count);
         }
+        let dated = (opts.watch && self.is_local(&path)).then(|| (path.clone(), Arc::clone(&entries)));
         self.send(IoEvent::Listing {
             generation,
             path,
@@ -585,6 +601,61 @@ impl Job {
             },
             cached: false,
         });
+        // The list is on screen; now correct the folder dates Windows had wrong.
+        if let Some((path, entries)) = dated {
+            self.correct_folder_dates(&path, entries.iter());
+        }
+    }
+
+    /// Subfolders whose modified time differs from the one listed. A listing takes the times from
+    /// the parent folder's own records, which NTFS brings up to date only once someone opens the
+    /// subfolder: after a file is added to it, the parent can list the old date for good.
+    fn stale_folders<'a>(
+        &self,
+        dir: &Path,
+        entries: impl Iterator<Item = &'a Entry>,
+    ) -> Vec<Entry> {
+        let folders: Vec<&Entry> = entries
+            .filter(|e| e.kind == crate::entry::EntryKind::Dir)
+            .take(FOLDER_DATES_MAX + 1)
+            .collect();
+        if folders.len() > FOLDER_DATES_MAX {
+            return Vec::new();
+        }
+        let mut stale = Vec::new();
+        for listed in folders {
+            if self.is_stale() {
+                return Vec::new();
+            }
+            if let Ok(now) = self.fs.stat(&dir.join(&*listed.name))
+                && now.kind == listed.kind
+                && now.modified.is_some()
+                && now.modified != listed.modified
+            {
+                let mut entry = listed.clone();
+                entry.modified = now.modified;
+                stale.push(entry);
+            }
+        }
+        stale
+    }
+
+    fn correct_folder_dates<'a>(&self, dir: &Path, entries: impl Iterator<Item = &'a Entry>) {
+        // In parts, so that a long list takes them in without being listed again.
+        for part in self.stale_folders(dir, entries).chunks(100) {
+            self.send(IoEvent::Delta {
+                generation: self.generation,
+                delta: Delta {
+                    upserts: part.to_vec(),
+                    removed: Vec::new(),
+                },
+            });
+        }
+    }
+
+    /// On this PC's drives: asking each folder for its date costs microseconds, not a round trip.
+    fn is_local(&self, path: &Path) -> bool {
+        !crate::remote::is_remote(path) && self.probe.as_ref().and_then(|p| p.unc(path)).is_none()
     }
 
     #[cfg(test)]
@@ -653,6 +724,18 @@ impl Job {
                     rescan = true;
                     last_event = Instant::now();
                     first_pending.get_or_insert(last_event);
+                }
+                Ok(WatchMsg::Folders) => {
+                    if !self.is_stale()
+                        && self.is_local(dir)
+                        && let Ok(iter) = self.fs.read_dir(dir)
+                    {
+                        let entries: Vec<Entry> = iter
+                            .filter_map(Result::ok)
+                            .filter(|e| !e.concealed(show_hidden))
+                            .collect();
+                        self.correct_folder_dates(dir, entries.iter());
+                    }
                 }
                 Err(flume::RecvTimeoutError::Timeout) => {}
                 Ok(WatchMsg::Stop) | Err(flume::RecvTimeoutError::Disconnected) => return,
@@ -1543,6 +1626,53 @@ mod tests {
             "shown: {:?}",
             shown(&events)
         );
+        svc.cancel();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file added to a subfolder changes the subfolder's date, but NTFS leaves the old one in the
+    /// parent's listing and reports nothing. Listing the parent, and coming back to Gho, show the new
+    /// date. Only touches the temp directory.
+    #[cfg(windows)]
+    #[test]
+    fn subfolder_dates_are_current_after_changes_inside() {
+        let dir = std::env::temp_dir().join(format!("arke-core-dates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        // The date shown for `sub` once every event so far is applied, and the real one.
+        let shown = |events: &Arc<Mutex<Vec<IoEvent>>>| {
+            let mut shown = None;
+            for event in events.lock().iter() {
+                let list = match event {
+                    IoEvent::Listing { entries, .. } => entries.as_slice(),
+                    IoEvent::Delta { delta, .. } => delta.upserts.as_slice(),
+                    _ => continue,
+                };
+                if let Some(e) = list.iter().find(|e| &*e.name == "sub") {
+                    shown = e.modified;
+                }
+            }
+            shown
+        };
+        let real = || std::fs::symlink_metadata(&sub).unwrap().modified().ok();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(sub.join("a.txt"), b"x").unwrap();
+
+        let (svc, events) = service(Arc::new(RealFs));
+        svc.navigate(dir.clone(), opts(true));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(shown(&events), real(), "opening the parent folder");
+
+        std::fs::write(sub.join("b.txt"), b"x").unwrap();
+        svc.recheck();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(shown(&events), real(), "coming back to Gho");
+
+        std::fs::write(sub.join("c.txt"), b"x").unwrap();
+        svc.touch(sub.clone());
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(shown(&events), real(), "told about the subfolder");
         svc.cancel();
         std::fs::remove_dir_all(&dir).unwrap();
     }

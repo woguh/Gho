@@ -37,13 +37,13 @@ Their original notices are in `crates/app/assets/fonts/` and ship with the insta
 
 ## Liquid Glass UI and Glisse
 
-Gho’s HLSL lens adapts the rounded bevel profile described in the
+Gho’s HLSL glass adapts the bezel bend, color split, frost and rim light described in the
 [Liquid Glass UI engine](https://github.com/bilalgursen/liquid-glass/blob/main/src/components/liquid-glass/engine.ts),
 which credits [Glisse](https://github.com/0kzh/glisse). The native renderer and
 Rust spring implementation are Gho code. The reference’s full-screen Sweep and
 its Distortion Waves implementation were studied but are not distributed in Gho.
 
-Gho also adapts the squircle bevel and refraction math from
+Gho 1.4.8 and earlier also adapted the squircle bevel and refraction math from
 [Liquid Rust](https://github.com/al1h3n/liquid-rust/blob/e5558cea5c52d5c73ab4a3e01056868ab4a0d1f4/src/shaders/glass.wgsl).
 See the [MIT license notices](crates/app/assets/Liquid-Glass-MIT.txt).
 

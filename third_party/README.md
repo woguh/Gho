@@ -41,6 +41,14 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   contact now wakes the window, and the window keeps drawing while the gesture runs or glides
   on (`RUNNING`, `INERTIA`). Before, a two-finger scroll over a window that hadn't been clicked
   read one update and stopped until a click woke the window. (#258)
+- Liquid Glass (`src/directx_renderer.rs` `liquid_glass_quad`, `liquid_glass_sheet`, `try_draw_glass`;
+  `src/shaders.hlsl` `liquid_glass_fragment`): quads marked by an out-of-range border hue are drawn as
+  glass over a copy of what is already on screen. A sheet is glass on a popup window, which copies
+  nothing.
+- Early GPU devices (`src/directx_devices.rs` `EarlyDevices`; `src/platform.rs` `WindowsPlatform::new`
+  and `attach_gpu`): the DirectX devices are created on a thread while the platform sets up fonts and
+  OLE, instead of after it. Loading the GPU driver is over half of a cold start. The app's own setup
+  runs meanwhile too: `run` leaves connecting to the first window that opens (`connect_if_pending`).
 - `src/window.rs` `impl Drop for WindowsWindow`: a window closed from its title bar has already
   been destroyed by Windows when GPUI drops it, so hiding it, revoking its drop target and
   destroying it again each failed and logged an "invalid window handle" error (four per closed

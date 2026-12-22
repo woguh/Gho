@@ -8,6 +8,7 @@ use rust_i18n::t;
 use std::sync::Arc;
 
 use super::Workspace;
+use super::sidebar::SidebarAction;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::home::{HomeEvent, HomePage};
@@ -173,6 +174,18 @@ impl Workspace {
         }
     }
 
+    /// A recent file's menu: opens it, or goes to its folder (`reveal`).
+    pub(super) fn home_file(&mut self, path: &std::path::Path, reveal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.home_page.as_ref().map(|p| p.view.clone()) else {
+            return;
+        };
+        if reveal {
+            self.on_home_event(&view, &HomeEvent::Reveal(path.to_path_buf()), window, cx);
+        } else {
+            view.update(cx, |home, cx| home.open_file(path.to_path_buf(), cx));
+        }
+    }
+
     fn on_home_event(
         &mut self,
         source: &Entity<HomePage>,
@@ -186,6 +199,23 @@ impl Workspace {
         // Right click on a drive or network card: its menu, Home stays.
         if let HomeEvent::PlaceMenu { path, position } = event {
             self.open_place_menu(*position, path, 0, cx);
+            return;
+        }
+        if let HomeEvent::RecycleMenu(position) = event {
+            self.open_recycle_menu(*position, cx);
+            return;
+        }
+        if let HomeEvent::FileMenu { path, position } = event {
+            let row = |label: std::borrow::Cow<'static, str>, action| (label.into_owned().into(), action);
+            let items = vec![
+                row(t!("menu.open"), SidebarAction::OpenFile(path.clone())),
+                row(t!("menu.choose_app"), SidebarAction::ChooseApp(path.clone())),
+                row(t!("menu.open_file_location"), SidebarAction::RevealFile(path.clone())),
+                row(t!("menu.copy_path"), SidebarAction::CopyDrivePath(path.clone())),
+                row(t!("menu.reveal_in_explorer"), SidebarAction::FileInExplorer(path.clone())),
+                row(t!("menu.properties"), SidebarAction::ItemProperties(path.clone(), false)),
+            ];
+            self.open_sidebar_menu(*position, items, cx);
             return;
         }
         // Middle click: a new tab in the background; Home stays.
@@ -210,7 +240,10 @@ impl Workspace {
                 });
             }
             HomeEvent::OpenRecycle => self.open_recycle(false, window, cx),
-            HomeEvent::OpenInNewTab(_) | HomeEvent::PlaceMenu { .. } => {}
+            HomeEvent::OpenInNewTab(_)
+            | HomeEvent::PlaceMenu { .. }
+            | HomeEvent::RecycleMenu(_)
+            | HomeEvent::FileMenu { .. } => {}
             HomeEvent::Reveal(path) => {
                 let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
                     return;
@@ -242,7 +275,11 @@ impl Workspace {
                 ),
                 _ => return false,
             },
-            HomeEvent::OpenRecycle | HomeEvent::OpenInNewTab(_) | HomeEvent::PlaceMenu { .. } => {
+            HomeEvent::OpenRecycle
+            | HomeEvent::OpenInNewTab(_)
+            | HomeEvent::PlaceMenu { .. }
+            | HomeEvent::RecycleMenu(_)
+            | HomeEvent::FileMenu { .. } => {
                 return false;
             }
         };
@@ -406,7 +443,15 @@ impl Workspace {
                         .bg(theme::paper())
                         .shadow(theme::elev_2())
                         .overflow_hidden()
-                        .child(page.view.clone()),
+                        .child(
+                            self.page_swap
+                                .apply(div(), window)
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .child(page.view.clone()),
+                        ),
                 )
                 .into_any_element(),
         )

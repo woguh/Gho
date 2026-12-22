@@ -232,13 +232,17 @@ impl Explorer {
             if let Some(pick) = self.zip_pick.as_deref_mut() {
                 pick.ready = Some(stage.clone());
                 pick.message = "Ready · drag selection to a folder".into();
-                // Leave the entity update before entering OLE's nested event loop.
+                // Enter Windows' drag loop from a task. A deferred callback still holds the app, so
+                // nothing in the window could draw or react until the drop.
                 if crate::win_fileops::left_down() {
-                    cx.defer(move |_| {
-                        if crate::win_fileops::left_down() {
-                            let _ = crate::win_fileops::drag_zip_members(&stage.paths);
+                    cx.spawn(async move |_, _| {
+                        if crate::win_fileops::left_down()
+                            && let Err(err) = crate::win_fileops::drag_zip_members(&stage.paths)
+                        {
+                            log::warn!("dragging files out of a ZIP failed: {err}");
                         }
-                    });
+                    })
+                    .detach();
                 }
             }
         } else if let Some(dir) = self.current_path().map(Path::to_owned) {
@@ -362,7 +366,9 @@ impl Explorer {
                                     .cursor_pointer()
                                     .rounded(theme::r_8())
                                     .px(theme::s_8())
+                                    .shadow(theme::elev_1())
                                     .text_color(theme::text())
+                                    .hover(|s| s.text_color(theme::signal()))
                                     .child("Extract here")
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()

@@ -1480,8 +1480,9 @@ impl TextInput {
             .min_w(crate::theme::scaled_px(220.))
             .py(theme::s_4())
             .rounded(theme::r_12())
-            .bg(theme::overlay())
-            .shadow(theme::elev_float())
+            .shadow(theme::elev_1())
+            .relative()
+            .child(crate::liquid_glass::popup_pane(theme::r_12()))
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text());

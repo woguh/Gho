@@ -57,6 +57,10 @@ pub struct WindowsPlatform {
     raw_window_handles: Arc<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     /// The windowing mode to start in, applied when `run` starts. Windowed when unset.
     initial_windowing: RefCell<Option<WindowingRequest>>,
+    /// Arke: GPU devices on their way since startup, until the first `attach_gpu`.
+    early_devices: RefCell<Option<EarlyDevices>>,
+    /// Arke: `connect_initially` is still to be done, by the first thing that needs it.
+    connect_pending: Cell<bool>,
     /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
     vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
     /// Arke: wakes the `VSyncProvider` thread when it sleeps because no window needs frames.
@@ -187,6 +191,8 @@ impl Drop for PowerRequest {
 
 impl WindowsPlatform {
     pub fn new(headless: bool) -> Result<Self> {
+        // Arke: runs while fonts and OLE are set up below; `attach_gpu` collects it.
+        let early_devices = (!headless).then(EarlyDevices::start).flatten();
         unsafe {
             OleInitialize(None).context("unable to initialize Windows OLE")?;
         }
@@ -286,6 +292,8 @@ impl WindowsPlatform {
             handle,
             raw_window_handles,
             initial_windowing: RefCell::new(None),
+            early_devices: RefCell::new(early_devices),
+            connect_pending: Cell::new(false),
             vsync_stop: RefCell::new(None),
             vsync_wake: VSyncWake::new()?,
             headless,
@@ -398,7 +406,14 @@ impl WindowsPlatform {
             .map(|hwnd| hwnd.as_raw())
     }
 
+    fn connect_if_pending(&self) {
+        if self.connect_pending.replace(false) {
+            self.connect_initially();
+        }
+    }
+
     fn is_windowed(&self) -> bool {
+        self.connect_if_pending();
         self.inner.state.directx_devices.borrow().is_some()
     }
 
@@ -427,7 +442,11 @@ impl WindowsPlatform {
 
     /// Creates the DirectX devices that windows draw with, and starts vsync.
     fn attach_gpu(&self) -> Result<()> {
-        let devices = DirectXDevices::new().context("Creating DirectX devices")?;
+        let early = self.early_devices.borrow_mut().take();
+        let devices = match early.and_then(EarlyDevices::finish) {
+            Some(devices) => devices,
+            None => DirectXDevices::new().context("Creating DirectX devices")?,
+        };
         if let Some(text_system) = &self.direct_write_text_system {
             text_system.handle_gpu_lost(&devices)?;
         }
@@ -633,10 +652,11 @@ impl Platform for WindowsPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
-        if !self.headless {
-            self.connect_initially();
-        }
+        // Arke: the app sets itself up while the GPU devices are still being made. Opening a window
+        // waits for them (`is_windowed`).
+        self.connect_pending.set(!self.headless);
         on_finish_launching();
+        self.connect_if_pending();
 
         let mut msg = MSG::default();
         unsafe {

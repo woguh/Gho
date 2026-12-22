@@ -567,7 +567,7 @@ pub(crate) fn field(input: &Entity<TextInput>, window: &Window, cx: &App) -> gpu
             d.bg(theme::surface()).border_color(theme::signal_line())
         })
         .when(!focused, |d| {
-            d.bg(theme::wash()).border_color(theme::line())
+            d.bg(theme::wash()).border_color(theme::clear())
         })
         .child(input.clone())
 }
@@ -598,12 +598,10 @@ pub(crate) fn button(
         .rounded(theme::r_8())
         .cursor_pointer()
         .when(primary, |d| {
-            d.bg(theme::signal()).text_color(theme::on_signal())
+            theme::solid_button(d, theme::signal())
         })
         .when(!primary, |d| {
-            d.border_1()
-                .border_color(theme::line_strong())
-                .hover(|s| s.bg(theme::wash()))
+            theme::soft_button(d)
         })
         .child(text)
 }
@@ -624,7 +622,7 @@ fn chip(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme::r_4())
+        .rounded(theme::r_8())
         .cursor_pointer()
         .text_size(theme::fs_12())
         .when(on, |d| {
@@ -633,8 +631,9 @@ fn chip(
                 .font_weight(theme::FW_STRONG)
         })
         .when(!on, |d| {
-            d.text_color(theme::text_muted())
-                .hover(|s| s.bg(theme::wash_strong()))
+            d.bg(theme::wash())
+                .text_color(theme::text_muted())
+                .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
         })
         .child(text)
 }
@@ -1013,7 +1012,7 @@ impl Render for NetDialog {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.cancel(cx)),
             )
-            .child(panel)
+            .child(crate::motion::appear(panel, "net-dialog-rise", 0., crate::motion::SLIDE))
             .with_animation("net-dialog-appear", crate::motion::enter(), |el, t| {
                 crate::motion::slide_in(el, t, 0., 0.)
             })
