@@ -111,11 +111,14 @@ impl Explorer {
         } else {
             return None;
         };
-        Some(layout::columns(
-            self.pane_width - layout::list_chrome(),
-            crate::prefs::user_width(Col::Name).or(held_name),
-            &others,
-        ))
+        let room = self.pane_width - layout::list_chrome();
+        let mut name = crate::prefs::user_width(Col::Name);
+        // Beside the preview pane or another pane, a Name sized for the whole window would push the
+        // last columns out of view.
+        if self.pane.split || (self.preview_pane && self.fit.preview) {
+            name = name.map(|w| w.min(layout::name_room(room, &others)));
+        }
+        Some(layout::columns(room, name.or(held_name), &others))
     }
 
     /// Width of `col` as laid out now (Name's follows the pane until the user sizes it).

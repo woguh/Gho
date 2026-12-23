@@ -2,8 +2,8 @@
 //! where the switcher is hidden, from a button showing the current view). Like the Files app's
 //! layout flyout, it gathers everything about how the folder is shown:
 //!
-//! - the layout (Details, Icons, Columns);
-//! - Icons: the icon size slider, any size from small to extra large (`explorer_icons.rs`);
+//! - the layout (Details, Icons, Pictures, and Columns where it is turned on);
+//! - Icons and Pictures: the size slider, any size from small to extra large (`explorer_icons.rs`);
 //!   Details: row density (not in split panes, which always use compact rows);
 //! - switches for grouping, the Details tree, hidden items and file name extensions. They are the
 //!   same settings as in Settings, so every tab follows.
@@ -19,7 +19,7 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use super::{Explorer, IconSize, ViewColumns, ViewDetails, ViewMode};
+use super::{Explorer, IconSize, ViewColumns, ViewDetails, ViewMode, ViewPictures};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::settings::{Density, Settings};
@@ -180,12 +180,8 @@ impl Explorer {
             .bg(theme::segment_track())
             .child(crate::motion::segment_pill(
                 "vo-layout-pill",
-                match mode {
-                    ViewMode::Details => 0,
-                    ViewMode::Icons => 1,
-                    ViewMode::Columns => 2,
-                },
-                3,
+                view_place(mode),
+                3 + usize::from(self.columns_on),
                 theme::s_2(),
                 theme::s_2(),
                 theme::r_4(),
@@ -205,14 +201,25 @@ impl Explorer {
                 cx.listener(|this, _: &ClickEvent, _, cx| this.show_icons(cx)),
             ))
             .child(layout_tile(
-                "vo-columns",
-                ViewMode::Columns,
-                t!("settings.view_columns"),
+                "vo-pictures",
+                ViewMode::Pictures,
+                t!("view.pictures"),
                 mode,
-                cx.listener(|this, _: &ClickEvent, w, cx| this.view_columns(&ViewColumns, w, cx)),
-            ));
+                cx.listener(|this, _: &ClickEvent, w, cx| this.view_pictures(&ViewPictures, w, cx)),
+            ))
+            .when(self.columns_on, |d| {
+                d.child(layout_tile(
+                    "vo-columns",
+                    ViewMode::Columns,
+                    t!("settings.view_columns"),
+                    mode,
+                    cx.listener(|this, _: &ClickEvent, w, cx| {
+                        this.view_columns(&ViewColumns, w, cx);
+                    }),
+                ))
+            });
         let size_block = match mode {
-            ViewMode::Icons => Some(self.icon_size_block(cx)),
+            ViewMode::Icons | ViewMode::Pictures => Some(self.icon_size_block(cx)),
             // Split panes always use compact rows.
             ViewMode::Details if !self.pane.split => Some(density_block(settings.density)),
             ViewMode::Details | ViewMode::Columns => None,
@@ -281,6 +288,12 @@ impl Explorer {
 
     /// Icons: label with the current size, and the slider between a small and a large grid glyph.
     fn icon_size_block(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (title, value, icon) = if self.view_mode == ViewMode::Pictures {
+            (t!("view.picture_size"), self.gallery_columns_label(), Icon::ViewPictures)
+        } else {
+            (t!("view.icon_size"), self.icon_size.label().into_owned(), Icon::ViewGrid)
+        };
+        let title = title.into_owned();
         let this = cx.entity().downgrade();
         let on_slide: crate::slider::OnSlide = Rc::new(move |fraction, _, cx: &mut App| {
             let size = IconSize::from_fraction(fraction);
@@ -290,11 +303,11 @@ impl Explorer {
                     store.update(|settings| settings.icon_grid_size = Some(size), cx);
                 });
             }
-            let _ = this.update(cx, |this, cx| this.pick_icon_size(size, cx));
+            let _ = this.update(cx, |this, cx| this.resize_items(size, cx));
         });
-        let glyph = |size: Pixels| {
+        let glyph = move |size: Pixels| {
             svg()
-                .path(Icon::ViewGrid.path())
+                .path(icon.path())
                 .size(size)
                 .flex_none()
                 .text_color(theme::text_subtle())
@@ -308,18 +321,18 @@ impl Explorer {
                     .flex()
                     .items_center()
                     .px(theme::s_8())
-                    .child(div().flex_1().child(t!("view.icon_size").into_owned()))
+                    .child(div().flex_1().child(title.clone()))
                     .child(
                         div()
                             .text_size(theme::fs_12())
                             .text_color(theme::text_muted())
-                            .child(self.icon_size.label().into_owned()),
+                            .child(value),
                     ),
             )
             .child(
                 div()
                     .id("vo-icon-size")
-                    .a11y(gpui::Role::Slider, t!("view.icon_size"))
+                    .a11y(gpui::Role::Slider, title)
                     .flex()
                     .items_center()
                     .gap(theme::s_8())
@@ -345,6 +358,17 @@ const fn view_icon(mode: ViewMode) -> Icon {
         ViewMode::Details => Icon::ViewList,
         ViewMode::Icons => Icon::ViewGrid,
         ViewMode::Columns => Icon::ViewColumns,
+        ViewMode::Pictures => Icon::ViewPictures,
+    }
+}
+
+/// Place in the view switcher. Columns comes last: it is only there when turned on.
+pub(super) const fn view_place(mode: ViewMode) -> usize {
+    match mode {
+        ViewMode::Details => 0,
+        ViewMode::Icons => 1,
+        ViewMode::Pictures => 2,
+        ViewMode::Columns => 3,
     }
 }
 

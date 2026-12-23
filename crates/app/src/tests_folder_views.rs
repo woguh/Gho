@@ -155,6 +155,7 @@ fn setting_off_keeps_views_per_tab(cx: &mut TestAppContext) {
     // Defaults: a tab changed by hand keeps its sort; the view it never changed from the
     // default (Details) follows.
     change_settings(cx, |s| {
+        s.columns_view = true;
         s.default_view = ViewMode::Columns;
         s.sort_by = crate::settings::SortBy::Modified;
     });
@@ -174,6 +175,7 @@ fn defaults_reach_folders_without_a_remembered_view(cx: &mut TestAppContext) {
     go(&view, cx, r"C:\deep\b");
 
     change_settings(cx, |s| {
+        s.columns_view = true;
         s.default_view = ViewMode::Columns;
         s.sort_descending = true;
     });
@@ -255,6 +257,7 @@ fn folders_match_regardless_of_case_and_trailing_separators(cx: &mut TestAppCont
     cx.simulate_keystrokes("ctrl-shift-2");
     assert!(remembered(cx, r"c:\DATA\").is_some());
 
+    columns_view_on(cx);
     // Recorded under an odd spelling, applied to the real one
     let columns = FolderView {
         view: ViewMode::Columns,
@@ -285,6 +288,7 @@ fn columns_view_keeps_columns_while_browsing(cx: &mut TestAppContext) {
     fs.insert_many(r"C:\elsewhere", 1);
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m\one");
     wait_until(cx, &view, "load", loaded(r"C:\m\one"));
+    columns_view_on(cx);
     cx.dispatch_action(crate::explorer::ViewColumns);
     cx.simulate_keystrokes("down right");
     wait_until(cx, &view, "into inner", loaded(r"C:\m\one\inner"));

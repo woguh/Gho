@@ -22,6 +22,7 @@ fn open_columns(
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\m\one"));
     cx.simulate_resize(gpui::size(px(1800.), px(800.)));
+    columns_view_on(cx);
     cx.dispatch_action(crate::explorer::ViewColumns);
     wait_until(cx, &view, "parent column", |v| {
         v.parent_column_names().len() == 3

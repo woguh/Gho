@@ -202,6 +202,8 @@ ctx.view_icons_medium:
   en: Medium icons (Ctrl+Shift+3)
 ctx.view_icons_small:
   en: Small icons (Ctrl+Shift+4)
+ctx.view_pictures:
+  en: Pictures (Ctrl+Shift+5)
 ctx.view_icons_custom:
   en: "Icons, %{px} px"
 view.options:
@@ -212,6 +214,14 @@ view.icons:
   en: Icons
 view.icon_size:
   en: Icon size
+view.pictures:
+  en: Pictures
+view.picture_size:
+  en: Picture size
+view.columns_count:
+  en: "%{n} columns"
+view.one_column:
+  en: 1 column
 view.icon_px:
   en: "%{px} px"
 view.density:
@@ -508,6 +518,8 @@ group.year:
   en: "%{year}"
 group.future:
   en: In the future
+group.months:
+  en: January February March April May June July August September October November December
 group.unknown:
   en: Unknown
 group.other:
@@ -824,6 +836,10 @@ settings.view_details:
   en: "Details"
 settings.view_icons:
   en: "Large icons"
+settings.columns_view:
+  en: "Columns view"
+settings.columns_view_desc:
+  en: "Adds Columns to the view buttons: parent folder, folder and preview side by side"
 settings.view_columns:
   en: "Columns"
 settings.sort_by:
@@ -904,6 +920,8 @@ settings.win_e:
   en: "Use Gho for Win+E"
 settings.win_e_desc:
   en: "Also redirects the File Explorer shortcut while folder integration is on"
+settings.win_e_running_desc:
+  en: "Windows only hands over Win+E while Gho runs, so this also keeps Gho in the background and starts it when you sign in"
 settings.nav_scope:
   en: "Back and forward go"
 settings.nav_scope_desc:
@@ -1789,7 +1807,7 @@ home.days_ago_other:
 home.loading:
   en: Loading…
 home.no_recent:
-  en: No recent files yet
+  en: Files you open will show up here
 home.reveal:
   en: Show in folder
 home.space:
@@ -2437,6 +2455,8 @@ cmd.view_icons_medium:
   en: Medium icons view
 cmd.view_icons_small:
   en: Small icons view
+cmd.view_pictures:
+  en: Pictures view
 cmd.view_columns:
   en: Columns view
 cmd.toggle_tree:

@@ -154,6 +154,7 @@ pub(crate) enum MenuCommand {
     ViewDetails,
     /// Icons view at the folder's icon size.
     ViewIcons,
+    ViewPictures,
     ViewColumns,
     RevealInExplorer,
     MoreOptions,
@@ -304,6 +305,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::SelectAll => Icon::Dimensions,
         C::ViewDetails => Icon::ViewList,
         C::ViewIcons => Icon::ViewGrid,
+        C::ViewPictures => Icon::ViewPictures,
         C::ViewColumns => Icon::ViewColumns,
         C::RevealInExplorer => Icon::Explorer,
         C::TogglePin => Icon::Pin,
@@ -1291,17 +1293,25 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Background menu "View" submenu: the three layouts, the current one checked, as in
+    /// Background menu "View" submenu: the layouts, the current one checked, as in
     /// Explorer's and Files' menus.
     fn view_submenu(&self) -> MenuEntry {
         use MenuCommand as C;
         let mode = self.view_mode;
+        let columns = self.columns_on.then(|| {
+            checked_item(
+                t!("settings.view_columns"),
+                None,
+                C::ViewColumns,
+                mode == ViewMode::Columns,
+            )
+        });
         MenuEntry::Submenu {
             label: t!("menu.view").into(),
             enabled: true,
             icon: None,
             glyph: Some(Icon::ViewGrid),
-            children: vec![
+            children: [
                 checked_item(
                     t!("menu.view_details"),
                     Some("Ctrl+Shift+6"),
@@ -1315,12 +1325,15 @@ impl Explorer {
                     mode == ViewMode::Icons,
                 ),
                 checked_item(
-                    t!("settings.view_columns"),
-                    None,
-                    C::ViewColumns,
-                    mode == ViewMode::Columns,
+                    t!("view.pictures"),
+                    Some("Ctrl+Shift+5"),
+                    C::ViewPictures,
+                    mode == ViewMode::Pictures,
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(columns)
+            .collect(),
             shell: false,
             lazy: None,
         }
@@ -1916,6 +1929,9 @@ impl Explorer {
             C::Refresh => self.refresh(&Refresh, window, cx),
             C::ViewDetails => self.view_details(&ViewDetails, window, cx),
             C::ViewIcons => self.show_icons(cx),
+            C::ViewPictures => {
+                self.view_pictures(&crate::explorer::ViewPictures, window, cx);
+            }
             C::ViewColumns => self.view_columns(&crate::explorer::ViewColumns, window, cx),
             C::CopyPath => self.copy_paths(&targets),
             C::CopyRelativePath => self.copy_relative_paths(&targets),
@@ -3651,7 +3667,7 @@ const fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::RevealInExplorer => Some("reveal"),
             C::Properties => Some("properties"),
             C::ImportSettings => Some("import_settings"),
-            C::ViewDetails | C::ViewIcons | C::ViewColumns | C::Refresh => Some("view"),
+            C::ViewDetails | C::ViewIcons | C::ViewPictures | C::ViewColumns | C::Refresh => Some("view"),
             C::KeepOnDevice | C::FreeUpSpace => Some("cloud"),
             _ => None,
         },

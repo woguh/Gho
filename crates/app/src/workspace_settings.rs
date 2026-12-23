@@ -1647,9 +1647,18 @@ impl Workspace {
                             toggle(
                                 "win-e",
                                 t!("settings.win_e"),
-                                Some(t!("settings.win_e_desc")),
+                                Some(if crate::win_e_hook::needs_gho_running() {
+                                    t!("settings.win_e_running_desc")
+                                } else {
+                                    t!("settings.win_e_desc")
+                                }),
                                 s.win_e_opens_arke,
-                                |st| st.win_e_opens_arke = !st.win_e_opens_arke,
+                                |st| {
+                                    crate::win_e_hook::switch(
+                                        st,
+                                        crate::win_e_hook::needs_gho_running(),
+                                    );
+                                },
                             ),
                         ),
                         toggle(
@@ -1827,12 +1836,25 @@ impl Workspace {
                                 "default-view",
                                 &[
                                     (ViewMode::Details, t!("settings.view_details")),
-                                    (ViewMode::Icons, t!("settings.view_icons")),
+                                    (ViewMode::Icons, t!("view.icons")),
+                                    (ViewMode::Pictures, t!("view.pictures")),
                                     (ViewMode::Columns, t!("settings.view_columns")),
-                                ],
+                                ][..3 + usize::from(s.columns_view)],
                                 s.default_view,
                                 |st, v| st.default_view = v,
                             ),
+                        ),
+                        toggle(
+                            "columns-view",
+                            t!("settings.columns_view"),
+                            Some(t!("settings.columns_view_desc")),
+                            s.columns_view,
+                            |st| {
+                                st.columns_view = !st.columns_view;
+                                if !st.columns_view && st.default_view == ViewMode::Columns {
+                                    st.default_view = ViewMode::Details;
+                                }
+                            },
                         ),
                         card(
                             t!("settings.sort_by"),

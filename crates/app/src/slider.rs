@@ -25,13 +25,33 @@ pub(crate) fn slider(
     dragging: Rc<Cell<bool>>,
     on_slide: OnSlide,
 ) -> impl IntoElement + Styled {
-    slider_with_mark(fraction, None, dragging, on_slide)
+    draw(fraction, None, theme::signal(), dragging, on_slide)
+}
+
+/// A slider in a color of its own in place of the accent.
+pub(crate) fn slider_in(
+    color: gpui::Rgba,
+    fraction: f32,
+    dragging: Rc<Cell<bool>>,
+    on_slide: OnSlide,
+) -> impl IntoElement + Styled {
+    draw(fraction, None, color, dragging, on_slide)
 }
 
 /// Optional reference mark uses the same inset and travel as the thumb.
 pub(crate) fn slider_with_mark(
     fraction: f32,
     mark: Option<f32>,
+    dragging: Rc<Cell<bool>>,
+    on_slide: OnSlide,
+) -> impl IntoElement + Styled {
+    draw(fraction, mark, theme::signal(), dragging, on_slide)
+}
+
+fn draw(
+    fraction: f32,
+    mark: Option<f32>,
+    color: gpui::Rgba,
     dragging: Rc<Cell<bool>>,
     on_slide: OnSlide,
 ) -> impl IntoElement + Styled {
@@ -55,7 +75,7 @@ pub(crate) fn slider_with_mark(
             window
                 .paint_quad(gpui::fill(track, theme::wash_strong()).corner_radii(px(TRACK_H / 2.)));
             let filled = Bounds::new(track.origin, size(width * fraction, px(TRACK_H)));
-            window.paint_quad(gpui::fill(filled, theme::signal()).corner_radii(px(TRACK_H / 2.)));
+            window.paint_quad(gpui::fill(filled, color).corner_radii(px(TRACK_H / 2.)));
             if let Some(mark) = mark {
                 let tick = Bounds::new(
                     point(left + width * mark - px(1.), mid - px(6.)),
@@ -87,7 +107,7 @@ pub(crate) fn slider_with_mark(
             }
             let dot = px(if dragging.get() { 8. } else { 10. });
             let center = Bounds::new(point(x - dot / 2., mid - dot / 2.), size(dot, dot));
-            window.paint_quad(gpui::fill(center, theme::signal()).corner_radii(dot / 2.));
+            window.paint_quad(gpui::fill(center, color).corner_radii(dot / 2.));
 
             let at = move |x: Pixels| ((x - left) / width).clamp(0., 1.);
             let (d, slide) = (Rc::clone(&dragging), Rc::clone(&on_slide));

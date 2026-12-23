@@ -17,7 +17,7 @@ pub const THUMBNAIL_SIZE: u32 = 192;
 /// Sizes thumbnails are decoded at. A few fixed steps rather than the exact pixel size, so
 /// switching icon sizes or moving between monitors reuses what is cached, and every step is at
 /// least as large as what it is drawn at.
-pub const SOURCE_SIZES: [u32; 6] = [96, 128, 192, 256, 384, 512];
+pub const SOURCE_SIZES: [u32; 8] = [96, 128, 192, 256, 384, 512, 768, 1024];
 
 /// Decode size for a thumbnail drawn `logical` pixels wide on a display scaled by `scale`: the
 /// smallest of [`SOURCE_SIZES`] that covers the physical size, so it stays sharp on high DPI.
@@ -28,6 +28,12 @@ pub fn source_size(logical: f32, scale: f32) -> u32 {
         .find(|&s| f64::from(s) >= f64::from(physical))
         .unwrap_or(SOURCE_SIZES[SOURCE_SIZES.len() - 1])
 }
+
+/// Width over height a picture is shown with in the photo wall. Outside it, a very tall picture (a
+/// long screenshot) shows its top and a very wide one its middle, instead of a sliver.
+pub const WALL_SHAPES: Range<f32> = 0.45..2.4;
+/// Longest side decoded on the way to a wall picture, for shapes like 100 × 50,000.
+const WALL_MAX_SIDE: f32 = 16_384.;
 
 /// Decode allocation cap, to reject tiny files that expand into huge images (malicious or corrupt).
 const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
@@ -107,6 +113,37 @@ impl ThumbnailDecoder {
         }
         decode(bytes, max_side, false).map(|p| p.image)
     }
+
+    /// For the photo wall, whose columns are `width` wide: the picture is sized by its width, so a
+    /// tall one is as sharp as the others, and cut to [`WALL_SHAPES`]. Never enlarged.
+    pub fn decode_wall(&self, bytes: &[u8], width: u32) -> Result<Thumbnail, DecodeError> {
+        let width = width.max(1);
+        let side = shape(Cursor::new(bytes)).map_or(width, |(w, h)| {
+            let (w, h) = (w as f32, h as f32);
+            let scale = (width as f32 / w.min(h * WALL_SHAPES.end)).min(1.);
+            (w.max(h) * scale).ceil().clamp(1., WALL_MAX_SIDE) as u32
+        });
+        self.decode(bytes, side).map(crop_to_wall)
+    }
+}
+
+/// Cuts what the wall doesn't show: the bottom of a very tall picture, both ends of a very wide one.
+fn crop_to_wall(picture: Thumbnail) -> Thumbnail {
+    let (w, h) = (picture.width, picture.height);
+    let width = w.min((h as f32 * WALL_SHAPES.end).round() as u32).max(1);
+    let height = h.min((w as f32 / WALL_SHAPES.start).round() as u32).max(1);
+    if (width, height) == (w, h) {
+        return picture;
+    }
+    let left = ((w - width) / 2) as usize * 4;
+    let rgba = picture
+        .rgba
+        .chunks_exact(w as usize * 4)
+        .take(height as usize)
+        .flat_map(|row| &row[left..left + width as usize * 4])
+        .copied()
+        .collect();
+    Thumbnail { width, height, rgba }
 }
 
 #[cfg(windows)]
@@ -165,6 +202,97 @@ fn grid_jpeg(worker: &ThumbnailDecoder, bytes: &[u8], side: u32) -> Option<Thumb
         height: image.height(),
         rgba: image.into_rgba8().into_raw(),
     })
+}
+
+/// Width and height of an image as shown (turned the way its EXIF says), from the first few
+/// kilobytes: the photo wall places a whole folder by these, so no pixels are read.
+pub fn shape(mut file: impl std::io::BufRead + std::io::Seek) -> Option<(u32, u32)> {
+    let mut magic = [0u8; 12];
+    file.read_exact(&mut magic).ok()?;
+    let (size, turn) = if magic.starts_with(&[0xFF, 0xD8]) {
+        jpeg_shape(&mut file)?
+    } else if &magic[4..8] == b"ftyp" {
+        return heif_shape(&mut file);
+    } else if magic.starts_with(b"8BPS") {
+        let mut sides = [0u8; 10];
+        file.read_exact(&mut sides).ok()?;
+        let side = |at: usize| Some(u32::from_be_bytes(sides.get(at..at + 4)?.try_into().ok()?));
+        ((side(6)?, side(2)?), None)
+    } else {
+        file.rewind().ok()?;
+        let mut decoder =
+            ImageReader::new(file).with_guessed_format().ok()?.into_decoder().ok()?;
+        let turn = decoder.orientation().ok();
+        (decoder.dimensions(), turn)
+    };
+    let (w, h) = if turn.is_some_and(turns_sideways) { (size.1, size.0) } else { size };
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Walks the JPEG segments up to the frame header, seeking over everything but the EXIF turn.
+/// `image` would read the whole file first.
+fn jpeg_shape(
+    file: &mut (impl std::io::BufRead + std::io::Seek),
+) -> Option<((u32, u32), Option<Orientation>)> {
+    file.seek(std::io::SeekFrom::Start(2)).ok()?;
+    let mut turn = None;
+    // Real files have a few dozen segments before the frame.
+    for _ in 0..512 {
+        let mut head = [0u8; 2];
+        file.read_exact(&mut head).ok()?;
+        if head[0] != 0xFF {
+            return None;
+        }
+        // Any number of FF may pad a marker.
+        while head[1] == 0xFF {
+            file.read_exact(&mut head[1..]).ok()?;
+        }
+        if matches!(head[1], 0x01 | 0xD0..=0xD8) {
+            continue;
+        }
+        let mut len = [0u8; 2];
+        file.read_exact(&mut len).ok()?;
+        let len = usize::from(u16::from_be_bytes(len)).checked_sub(2)?;
+        match head[1] {
+            0xC0..=0xCF if !matches!(head[1], 0xC4 | 0xC8 | 0xCC) => {
+                let mut frame = [0u8; 5];
+                file.read_exact(&mut frame).ok()?;
+                let side = |a, b| u32::from(u16::from_be_bytes([a, b]));
+                return Some(((side(frame[3], frame[4]), side(frame[1], frame[2])), turn));
+            }
+            // The picture data or its end before any frame header.
+            0xD9 | 0xDA => return None,
+            0xE1 if turn.is_none() && len > 14 => {
+                // The turn sits in the first directory, right after the header.
+                let mut exif = vec![0u8; len.min(4096)];
+                file.read_exact(&mut exif).ok()?;
+                turn = exif.strip_prefix(b"Exif\0\0").and_then(Orientation::from_exif_chunk);
+                file.seek_relative((len - exif.len()) as i64).ok()?;
+            }
+            _ => file.seek_relative(len as i64).ok()?,
+        }
+    }
+    None
+}
+
+/// HEIC and AVIF: the largest size named in the header (tiles and the built-in preview are
+/// smaller), turned as its rotation says.
+fn heif_shape(file: &mut impl std::io::Read) -> Option<(u32, u32)> {
+    let mut head = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, 64 * 1024), &mut head).ok()?;
+    let boxes = |name: &'static [u8; 4]| {
+        let head = &head;
+        (4..=head.len()).filter(move |&end| head[end - 4..end] == *name).map(move |end| &head[end..])
+    };
+    let (w, h) = boxes(b"ispe")
+        .filter_map(|b| {
+            let side = |at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
+            Some((side(4)?, side(8)?))
+        })
+        .filter(|&(w, h)| (1..65_536).contains(&w) && (1..65_536).contains(&h))
+        .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))?;
+    let quarter = boxes(b"irot").next().and_then(|b| b.first()).is_some_and(|turn| turn & 1 == 1);
+    Some(if quarter { (h, w) } else { (w, h) })
 }
 
 /// Like [`decode_thumbnail`], plus original size and capture info for the preview pane.
@@ -536,6 +664,65 @@ mod tests {
     use super::*;
     use image::{ImageFormat, Rgba, RgbaImage};
 
+    /// Every picture is as sharp as its column is wide, however long it is.
+    #[test]
+    fn wall_pictures_are_sized_by_width_and_cut_to_shape() {
+        let _turn = BIG.lock();
+        let worker = ThumbnailDecoder::default();
+        let size = |bytes: &[u8], width| {
+            let t = worker.decode_wall(bytes, width).unwrap();
+            assert_eq!(t.rgba.len(), (t.width * t.height * 4) as usize);
+            (t.width, t.height)
+        };
+        assert_eq!(size(&png_bytes(1012, 4960), 256), (256, 569), "a long screenshot");
+        assert_eq!(size(&png_bytes(3000, 300), 256), (257, 107), "a panorama");
+        assert_eq!(size(&png_bytes(600, 900), 256), (256, 384));
+        assert_eq!(size(&jpeg_bytes(1600, 1200, Some(6)), 256), (257, 342), "turned upright");
+        assert_eq!(size(&png_bytes(40, 30), 256), (40, 30), "never enlarged");
+
+        // The top of a tall picture, the middle of a wide one.
+        let paint = |w: u32, h: u32| {
+            let rgba = (0..h).flat_map(|y| (0..w).flat_map(move |x| [x as u8, y as u8, 0, 255]));
+            crop_to_wall(Thumbnail { width: w, height: h, rgba: rgba.collect() })
+        };
+        assert_eq!(paint(45, 200).rgba[..2], [0, 0]);
+        assert_eq!(paint(200, 50).rgba[..2], [40, 0]);
+    }
+
+    /// The wall places pictures by [`shape`], so it has to agree with the decoded picture.
+    #[test]
+    fn shape_matches_the_picture_for_every_format_and_turn() {
+        let of = |bytes: &[u8]| shape(Cursor::new(bytes));
+        assert_eq!(of(&png_bytes(40, 30)), Some((40, 30)));
+        assert_eq!(of(&jpeg_bytes(64, 32, None)), Some((64, 32)));
+        for turn in 1..=8 {
+            let bytes = jpeg_bytes(64, 32, Some(turn));
+            let photo = decode_photo(&bytes, 512).unwrap();
+            assert_eq!(of(&bytes), Some((photo.width, photo.height)), "orientation {turn}");
+        }
+        for format in [ImageFormat::Gif, ImageFormat::Bmp, ImageFormat::WebP, ImageFormat::Tiff] {
+            let mut out = Cursor::new(Vec::new());
+            RgbaImage::new(21, 34).write_to(&mut out, format).unwrap();
+            assert_eq!(of(out.get_ref()), Some((21, 34)), "{format:?}");
+        }
+        let mut heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic".to_vec();
+        for (w, h) in [(512u32, 512u32), (4032, 3024)] {
+            heic.extend(b"\0\0\0\x14ispe\0\0\0\0");
+            heic.extend(w.to_be_bytes());
+            heic.extend(h.to_be_bytes());
+        }
+        assert_eq!(of(&heic), Some((4032, 3024)));
+        heic.extend(b"\0\0\0\x09irot\x03");
+        assert_eq!(of(&heic), Some((3024, 4032)));
+        let mut psd = b"8BPS\0\x01\0\0\0\0\0\0\0\x03".to_vec();
+        psd.extend(200u32.to_be_bytes());
+        psd.extend(300u32.to_be_bytes());
+        assert_eq!(of(&psd), Some((300, 200)));
+        for bad in [&b""[..], b"hello", b"\xFF\xD8\xFF\xE1\0", b"\xFF\xD8\xFF\xDA\0\x08123456789"] {
+            assert_eq!(of(bad), None);
+        }
+    }
+
     /// Tests that decode big images take turns, so the allocation peak measured is one test's.
     static BIG: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
@@ -888,7 +1075,8 @@ mod tests {
         assert_eq!(source_size(192., 1.), 192);
         assert_eq!(source_size(192., 1.25), 256);
         assert_eq!(source_size(192., 2.), 384);
-        assert_eq!(source_size(256., 3.), 512, "capped at the largest step");
+        assert_eq!(source_size(256., 3.), 768);
+        assert_eq!(source_size(665., 3.), 1024, "capped at the largest step");
         // A scale below 1 still decodes at least the logical size.
         assert_eq!(source_size(120., 0.5), 128);
     }

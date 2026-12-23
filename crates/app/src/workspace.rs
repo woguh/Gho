@@ -2562,6 +2562,7 @@ impl Workspace {
         let settings = SettingsStore::global(cx).read(cx).settings.clone();
         let command_rows = crate::commands::palette_order(&settings.recent_commands)
             .into_iter()
+            .filter(|c| c.offered(&settings))
             .map(|c| Command {
                 id: c.id,
                 label: c.label(),
@@ -3503,6 +3504,10 @@ impl Workspace {
                 let pinned = tab.pinned;
                 let minimum = theme::scaled_px(if tab.is_split() { 132. } else { 96. });
                 let mut width = if pinned { pinned_width } else { tab_width };
+                // Two names to show.
+                if tab.is_split() {
+                    width *= 1.5;
+                }
                 let mut slot = div();
                 if let Some((change, t)) = change {
                     match change {

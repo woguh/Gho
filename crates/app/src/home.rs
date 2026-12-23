@@ -370,7 +370,24 @@ impl HomePage {
             return note(t!("home.loading").into_owned());
         };
         if recent.is_empty() {
-            return note(t!("home.no_recent").into_owned());
+            return div()
+                .h(recent_row_h())
+                .px(theme::s_16())
+                .flex()
+                .items_center()
+                .gap(theme::s_12())
+                .rounded(theme::r_8())
+                .bg(theme::tile())
+                .text_size(theme::fs_13())
+                .text_color(theme::text_muted())
+                .child(
+                    svg()
+                        .path(Icon::History.path())
+                        .size(theme::icon())
+                        .text_color(theme::text_subtle()),
+                )
+                .child(t!("home.no_recent").into_owned())
+                .into_any_element();
         }
         let rows = recent.iter().enumerate().map(|(ix, file)| {
             let name = file
@@ -511,7 +528,8 @@ impl HomePage {
         let card = div()
             .id(("home-quick", ix))
             .a11y_lazy(gpui::Role::Link, || place.label.clone())
-            .w(quick_w())
+            .flex_1()
+            .min_w(quick_w())
             .h(quick_h())
             .flex()
             .flex_col()
@@ -601,7 +619,10 @@ impl HomePage {
             .a11y_lazy(gpui::Role::Link, || {
                 crate::a11y::item_label(&text, &[detail.as_deref().unwrap_or_default()])
             })
-            .w(place_w())
+            .flex_1()
+            .min_w(place_w())
+            // One or two drives don't stretch over the whole row.
+            .max_w((page_max_w() - theme::s_12()) / 2.)
             .h(place_h())
             .px(theme::s_16())
             .flex()

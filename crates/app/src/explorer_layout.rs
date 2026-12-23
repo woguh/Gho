@@ -109,6 +109,12 @@ pub(super) fn columns(room: Pixels, name: Option<Pixels>, others: &[Pixels]) -> 
     }
 }
 
+/// The widest Name that leaves `others` in view in `room`, never below its minimum.
+pub(super) fn name_room(room: Pixels, others: &[Pixels]) -> Pixels {
+    let rest = others.iter().fold(px(0.), |sum, w| sum + col_gap() + *w);
+    (room - row_pad_l() - row_pad_r() - rest).max(theme::col_name())
+}
+
 /// Whether the preview pane fits at the current width, decided before each render. In a narrow
 /// pane it narrows (down to [`preview_min()`]) and then hides so the list keeps its minimum; the
 /// Details columns keep their widths and scroll sideways instead.

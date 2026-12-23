@@ -453,7 +453,7 @@ pub(crate) fn selection(
                 if moving {
                     window.request_animation_frame();
                 }
-                let slide = position.clamp(0., 2.);
+                let slide = position.max(0.);
                 let stretch = (slide.fract() * std::f32::consts::PI).sin();
                 let swell = width * (0.08 * stretch);
                 let lift = padding * (0.25 * stretch);

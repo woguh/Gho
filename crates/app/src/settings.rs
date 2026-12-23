@@ -573,6 +573,8 @@ pub(crate) struct Settings {
     /// Group rows in details view by the sort column.
     pub(crate) group_rows: bool,
     pub(crate) group_downloads: bool,
+    /// Offer the Columns view beside Details, Icons and Pictures.
+    pub(crate) columns_view: bool,
     /// Details view: folders get an expand arrow and list their contents indented below them.
     pub(crate) details_tree: bool,
     /// Full date and time for modified dates instead of the short form ("Today 07:49").
@@ -787,6 +789,7 @@ impl Default for Settings {
             show_checkboxes: false,
             group_rows: false,
             group_downloads: true,
+            columns_view: false,
             details_tree: true,
             autostart: false,
             start_menu: false,

@@ -221,16 +221,6 @@ impl Entry {
         }
     }
 
-    /// The same item shown as `shown` (`None`: by its file name); it sorts by that name.
-    #[must_use]
-    pub fn with_shown(&self, shown: Option<Arc<str>>) -> Self {
-        Self {
-            shown,
-            collation: OnceLock::new(),
-            ..self.clone()
-        }
-    }
-
     /// The same item under another name (the lowercase sort key follows it).
     #[must_use]
     pub fn renamed(&self, name: &str) -> Self {

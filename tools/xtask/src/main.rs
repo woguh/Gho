@@ -1,11 +1,6 @@
 //! Gho release tool: `cargo xtask <command>`.
 //!
 //! ```text
-//! cargo xtask change <patch|minor|major> <text>
-//!                                                 record a change (.changeset/*.md, knope format,
-//!                                                 see notes.rs)
-//! cargo xtask status                              next version and pending changes
-//! cargo xtask version                             bump version from changesets, write CHANGELOG.md
 //! cargo xtask release-version <stable|rc|nightly> [--number N]
 //!                                                 print the version a build would get
 //! cargo xtask licenses                            regenerate THIRD_PARTY_LICENSES.md (cargo-about)
@@ -25,8 +20,7 @@
 //! `GHO_REQUIRE_SETUP` makes a missing Inno Setup an error, as the release workflow wants. ARM64 needs the MSVC ARM64 build tools (Visual Studio component
 //! "MSVC ARM64/ARM64EC build tools") and `rustup target add aarch64-pc-windows-msvc`.
 //!
-//! Versions: stable is the `Cargo.toml` version; RC is the version the pending changesets lead to
-//! plus `-rc.N`; nightly is that version plus `-nightly.YYYYMMDD`. So 0.2.0-nightly < 0.2.0-rc.1
+//! Versions: stable is the `Cargo.toml` version; RC is the patch version after it plus `-rc.N`; nightly is that version plus `-nightly.YYYYMMDD`. So 0.2.0-nightly < 0.2.0-rc.1
 //! < 0.2.0, which is how the update check compares them.
 
 #![allow(
@@ -42,8 +36,6 @@ use std::process::{Command, ExitCode};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use sha2::{Digest, Sha256};
 
-use notes::{Bump, ChangeText};
-
 #[allow(
     dead_code,
     reason = "the reading half is for Gho's What's new page (whats_new.rs)"
@@ -56,43 +48,6 @@ fn root() -> PathBuf {
         .ancestors()
         .nth(2)
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-}
-
-/// On 0.x a major change only bumps the minor version, as in Cargo.
-const fn apply(bump: Bump, (major, minor, patch): (u64, u64, u64)) -> (u64, u64, u64) {
-    match bump {
-        Bump::Major if major == 0 => (0, minor + 1, 0),
-        Bump::Major => (major + 1, 0, 0),
-        Bump::Minor => (major, minor + 1, 0),
-        Bump::Patch => (major, minor, patch + 1),
-    }
-}
-
-/// One changeset.
-struct Change {
-    path: PathBuf,
-    text: ChangeText,
-}
-
-fn changesets() -> Vec<Change> {
-    let dir = root().join(".changeset");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "md"))
-        .filter(|p| p.file_name().is_some_and(|n| n != "README.md"))
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .filter_map(|path| {
-            let text = std::fs::read_to_string(&path).ok()?;
-            ChangeText::parse(&text).map(|text| Change { path, text })
-        })
-        .collect()
 }
 
 fn cargo_toml() -> PathBuf {
@@ -123,14 +78,10 @@ fn fmt_triple((a, b, c): (u64, u64, u64)) -> String {
     format!("{a}.{b}.{c}")
 }
 
-/// Version the pending changesets lead to (patch if there are none).
-fn next_version(changes: &[Change]) -> Result<(u64, u64, u64)> {
-    let bump = changes
-        .iter()
-        .map(|c| c.text.bump)
-        .max()
-        .unwrap_or(Bump::Patch);
-    Ok(apply(bump, current_version()?))
+/// The version an RC or nightly build leads to: the next patch.
+fn next_version() -> Result<(u64, u64, u64)> {
+    let (major, minor, patch) = current_version()?;
+    Ok((major, minor, patch + 1))
 }
 
 /// Today's date (UTC) as YYYYMMDD.
@@ -226,18 +177,10 @@ fn cmd_licenses() -> Result<()> {
 
 /// Full version for this build.
 fn release_version(channel: &str, args: &[String]) -> Result<String> {
-    let changes = changesets();
     match channel {
-        "stable" => {
-            ensure!(
-                changes.is_empty(),
-                "{} unused changesets: run cargo xtask version before a stable release",
-                changes.len()
-            );
-            Ok(fmt_triple(current_version()?))
-        }
+        "stable" => Ok(fmt_triple(current_version()?)),
         "rc" => {
-            let next = fmt_triple(next_version(&changes)?);
+            let next = fmt_triple(next_version()?);
             // Not given: number of local v<version>-rc.* tags plus one.
             let number = if let Some(n) = value_of(args, "--number") {
                 n.parse::<u32>()
@@ -250,135 +193,35 @@ fn release_version(channel: &str, args: &[String]) -> Result<String> {
         }
         "nightly" => Ok(format!(
             "{}-nightly.{}",
-            fmt_triple(next_version(&changes)?),
+            fmt_triple(next_version()?),
             today()
         )),
         other => bail!("unknown channel: {other} (stable, rc, nightly)"),
     }
 }
 
-/// Release notes: this version's CHANGELOG section for stable, pending changesets for RC and
-/// nightly.
+/// Release notes: this version's CHANGELOG section for stable, what is under "Unreleased" for RC
+/// and nightly.
 fn release_notes(channel: &str, version: &str) -> String {
-    if channel == "stable" {
-        let changelog = std::fs::read_to_string(root().join(notes::CHANGELOG_FILE)).unwrap_or_default();
-        let head = format!("## {version}");
-        if let Some(at) = changelog.find(&head) {
-            let rest = &changelog[at + head.len()..];
-            let end = rest.find("\n## ").unwrap_or(rest.len());
-            return rest[..end].trim().to_string();
+    let changelog = std::fs::read_to_string(root().join(notes::CHANGELOG_FILE)).unwrap_or_default();
+    let stable = channel == "stable";
+    section(&changelog, if stable { version } else { notes::UNRELEASED }).unwrap_or_else(|| {
+        if stable {
+            String::new()
+        } else {
+            "(No changes recorded for this build.)".into()
         }
-        return String::new();
-    }
-    let changes = changesets();
-    if changes.is_empty() {
-        return "(No changes recorded for this build.)".into();
-    }
-    section(&changes)
+    })
 }
 
-fn section(changes: &[Change]) -> String {
-    notes::section(changes.iter().map(|c| &c.text))
-}
-
-fn cmd_change(args: &[String]) -> Result<()> {
-    const USAGE: &str = "usage: cargo xtask change <patch|minor|major> <summary>";
-    let bump = args.first().and_then(|b| Bump::parse(b)).context(USAGE)?;
-    let summary = args[1..].join(" ");
-    ensure!(!summary.trim().is_empty(), "a summary is required");
-    let dir = root().join(".changeset");
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let slug: String = summary
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(24)
-        .collect::<String>()
-        .to_lowercase();
-    let name = if slug.is_empty() {
-        format!("{stamp}.md")
-    } else {
-        format!("{stamp}-{slug}.md")
-    };
-    let path = dir.join(name);
-    std::fs::write(&path, ChangeText::to_file(bump, &summary))
-        .with_context(|| format!("writing {}", path.display()))?;
-    println!("recorded: {}", path.display());
-    Ok(())
-}
-
-fn cmd_status() -> Result<()> {
-    let changes = changesets();
-    let current = fmt_triple(current_version()?);
-    let next = fmt_triple(next_version(&changes)?);
-    println!("current version: {current}");
-    println!(
-        "these changes bump to: {next} ({} changesets)",
-        changes.len()
-    );
-    if !changes.is_empty() {
-        println!("\n{}", section(&changes));
-    }
-    Ok(())
-}
-
-fn cmd_version() -> Result<()> {
-    let changes = changesets();
-    ensure!(
-        !changes.is_empty(),
-        "no changesets: record what changed with cargo xtask change first"
-    );
-    let current = fmt_triple(current_version()?);
-    let next = fmt_triple(next_version(&changes)?);
-    // Cargo.toml: replace only the [workspace.package] line.
-    let path = cargo_toml();
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let old = format!("version = \"{current}\"");
-    ensure!(text.contains(&old), "{old} not found in Cargo.toml");
-    std::fs::write(
-        &path,
-        text.replacen(&old, &format!("version = \"{next}\""), 1),
-    )
-    .with_context(|| format!("writing {}", path.display()))?;
-    // The English changelog: newest version on top.
-    let date = today();
-    let entry = format!(
-        "## {next} ({}-{}-{})\n\n{}\n\n",
-        &date[..4],
-        &date[4..6],
-        &date[6..],
-        section(&changes)
-    );
-    let changelog_path = root().join(notes::CHANGELOG_FILE);
-    let changelog = std::fs::read_to_string(&changelog_path)
-        .unwrap_or_else(|_| notes::CHANGELOG_HEADER.into());
-    std::fs::write(&changelog_path, with_entry(&changelog, &entry))
-        .with_context(|| format!("writing {}", changelog_path.display()))?;
-    for c in &changes {
-        std::fs::remove_file(&c.path).with_context(|| format!("removing {}", c.path.display()))?;
-    }
-    println!(
-        "{current} -> {next}: updated Cargo.toml and the changelog, used {} changesets",
-        changes.len()
-    );
-    println!("next: git commit, git tag v{next}, cargo xtask publish stable");
-    Ok(())
-}
-
-/// `changelog` with `entry` above its newest version.
-fn with_entry(changelog: &str, entry: &str) -> String {
-    let (head, rest) = changelog
-        .find("\n## ")
-        .map_or((changelog, ""), |at| changelog.split_at(at + 1));
-    let head = if head.trim().is_empty() {
-        notes::CHANGELOG_HEADER
-    } else {
-        head
-    };
-    format!("{}\n\n{entry}{rest}", head.trim_end())
+/// What `changelog` says under `## <name>`.
+fn section(changelog: &str, name: &str) -> Option<String> {
+    let head = format!("## {name}");
+    let rest = &changelog[changelog.find(&head)? + head.len()..];
+    // The rest of the heading line is the date.
+    let rest = rest.split_once('\n').map_or("", |(_, body)| body);
+    let end = rest.find("\n## ").unwrap_or(rest.len());
+    Some(rest[..end].trim().to_string())
 }
 
 /// A Windows architecture Gho ships for.
@@ -689,9 +532,6 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
-        Some("change") => cmd_change(rest),
-        Some("status") => cmd_status(),
-        Some("version") => cmd_version(),
         Some("release-version") => {
             let channel = rest.first().map_or_default(String::as_str);
             release_version(channel, rest).map(|v| println!("{v}"))
@@ -700,7 +540,7 @@ fn main() -> ExitCode {
         Some("build") => cmd_build(rest).map(|_| ()),
         Some("publish") => cmd_publish(rest),
         _ => Err(anyhow!(
-            "usage: cargo xtask <change|status|version|release-version|licenses|build|publish> ..."
+            "usage: cargo xtask <release-version|licenses|build|publish> ..."
         )),
     };
     match result {
@@ -716,15 +556,6 @@ fn main() -> ExitCode {
 #[allow(clippy::unwrap_used, reason = "a failing test should stop right there")]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bumps_follow_cargo_for_zero_versions() {
-        assert_eq!(apply(Bump::Patch, (0, 1, 0)), (0, 1, 1));
-        assert_eq!(apply(Bump::Minor, (0, 1, 3)), (0, 2, 0));
-        assert_eq!(apply(Bump::Major, (0, 1, 3)), (0, 2, 0));
-        assert_eq!(apply(Bump::Major, (1, 2, 3)), (2, 0, 0));
-        assert_eq!(apply(Bump::Minor, (1, 2, 3)), (1, 3, 0));
-    }
 
     #[test]
     fn parses_version_triples() {
@@ -746,14 +577,11 @@ mod tests {
     }
 
     #[test]
-    fn new_versions_go_on_top_of_the_english_changelog() {
-        let entry = "## 0.4.0 (2026-11-20)\n\n### Features\n\n- New\n\n";
-        let old = "# Changelog\n\nDescription.\n\n## 0.3.0 (2026-11-13)\n\n- Old\n";
-        assert_eq!(
-            with_entry(old, entry),
-            "# Changelog\n\nDescription.\n\n## 0.4.0 (2026-11-20)\n\n### Features\n\n- New\n\n## 0.3.0 (2026-11-13)\n\n- Old\n"
-        );
-        assert!(with_entry("", entry).starts_with("# Changelog"));
+    fn notes_are_the_versions_own_section() {
+        let log = "# Changelog\n\n## Unreleased\n\n- New\n\n## 0.3.0 (2026-11-13)\n\n- Old\n";
+        assert_eq!(section(log, "Unreleased").unwrap(), "- New");
+        assert_eq!(section(log, "0.3.0").unwrap(), "- Old");
+        assert_eq!(section(log, "0.4.0"), None);
     }
 
     #[test]

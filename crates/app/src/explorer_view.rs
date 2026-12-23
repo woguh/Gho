@@ -32,7 +32,7 @@ use gpui::{
 use super::layout;
 use super::{
     CopyFiles, CutFiles, DeleteFiles, ErrorAction, Escape, Explorer, ExplorerEvent, FocusOtherPane,
-    GoBack, GoForward, GoUp, NewFolder, OpenSelected, PasteFiles, RenameFile, ViewColumns,
+    GoBack, GoForward, GoUp, NewFolder, OpenSelected, PasteFiles, RenameFile, ViewColumns, ViewPictures,
     ViewDetails, ViewMode,
 };
 use super::sizes::FolderSize;
@@ -58,7 +58,7 @@ fn list_tail() -> gpui::Pixels {
 
 /// Number of blank trailing items of height `item` that make up [`list_tail()`]. The row callbacks
 /// draw nothing for indexes past the real items, so these are just empty space.
-fn tail_items(item: Pixels) -> usize {
+pub(super) fn tail_items(item: Pixels) -> usize {
     if item <= px(0.) {
         return 0;
     }
@@ -345,7 +345,7 @@ impl Explorer {
                     // current view as a raised pill.
                     .bg(theme::segment_track())
                     .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::selection(
-                        match self.view_mode { ViewMode::Details => 0, ViewMode::Icons => 1, ViewMode::Columns => 2 },
+                        super::viewopts::view_place(self.view_mode),
                         theme::scaled_px(28.), theme::s_2(), theme::s_2(), theme::r_4(),
                     )))
                     .child(segment(
@@ -365,6 +365,15 @@ impl Explorer {
                         cx.listener(|this, _: &ClickEvent, _, cx| this.show_icons(cx)),
                     ))
                     .child(segment(
+                        "view-pictures",
+                        Icon::ViewPictures,
+                        self.view_mode == ViewMode::Pictures,
+                        t!("ctx.view_pictures"),
+                        cx.listener(|this, _: &ClickEvent, w, cx| {
+                            this.view_pictures(&ViewPictures, w, cx);
+                        }),
+                    ))
+                    .when(self.columns_on, |d| d.child(segment(
                         "view-columns",
                         Icon::ViewColumns,
                         self.view_mode == ViewMode::Columns,
@@ -372,7 +381,7 @@ impl Explorer {
                         cx.listener(|this, _: &ClickEvent, w, cx| {
                             this.view_columns(&ViewColumns, w, cx);
                         }),
-                    ))
+                    )))
                     .child(self.render_view_options(true, window, cx)),
             )
             })
@@ -830,7 +839,7 @@ impl Explorer {
     // ───────────────────────── List ─────────────────────────
 
     /// Screen reader name of an item: name, type, size and date modified.
-    fn item_a11y_label(&self, entry: &Entry) -> String {
+    pub(super) fn item_a11y_label(&self, entry: &Entry) -> String {
         use super::sizes::FolderSize;
         let size = if entry.is_dir_like() {
             match self.folder_size(&entry.name) {
@@ -892,7 +901,7 @@ impl Explorer {
     }
 
     /// Shared by rows and tiles: selection background, cursor ring, mouse events.
-    fn item_shell(
+    pub(super) fn item_shell(
         ix: usize,
         is_selected: bool,
         is_cursor: bool,
@@ -1153,11 +1162,13 @@ impl Explorer {
         };
         let allowed = self.media_ok(dir, cx);
         let thumb_px = (thumbnails && self.show_thumbnails).then(|| self.thumbnail_px());
+        let wall = thumb_px.filter(|_| self.gallery_active()).map(|_| self.wall_px());
         let media = self.media.read(cx);
         if let Some(page) = &media.page
             && page.entries.as_ptr() == Arc::as_ptr(entries)
             && page.range == range
             && page.px == thumb_px
+            && page.wall == wall
             && page.backwards == self.grid_backwards
             && page.allowed == allowed
             && page.dir == dir
@@ -1169,7 +1180,13 @@ impl Explorer {
             entries.get(ix).and_then(|e| {
                 if allowed {
                     MediaKey::folder_preview(&dir, e, thumb_px)
-                        .or_else(|| MediaKey::sized(&dir, e, thumb_px))
+                        .or_else(|| {
+                            let key = MediaKey::sized(&dir, e, thumb_px)?;
+                            Some(match wall.filter(|_| arke_core::filetype::can_thumbnail(e)) {
+                                Some(width) => key.on_wall(width),
+                                None => key,
+                            })
+                        })
                 } else {
                     MediaKey::type_icon(e)
                 }
@@ -1200,6 +1217,7 @@ impl Explorer {
             dir,
             range,
             px: thumb_px,
+            wall,
             allowed,
             backwards: self.grid_backwards,
             slots,
@@ -1263,7 +1281,7 @@ impl Explorer {
 
     // One clock and one animation request per grid, including search and grouped
     // views. Fade the existing tile instead of painting a second icon under it.
-    fn grid_reveal<'a>(
+    pub(super) fn grid_reveal<'a>(
         &'a self,
         window: &'a mut Window,
     ) -> impl FnMut(Option<&Arc<RenderImage>>, &App) -> Option<f32> + 'a {
@@ -1479,7 +1497,7 @@ impl Explorer {
     }
 
     /// List with an overlay scrollbar (drawn only when content exceeds one page).
-    fn with_scrollbar(
+    pub(super) fn with_scrollbar(
         &self,
         list: gpui::UniformList,
         handle: &gpui::UniformListScrollHandle,
@@ -1991,6 +2009,7 @@ impl Explorer {
                 Some(_) if self.view_mode == ViewMode::Icons => {
                     self.grid_list(view_len.unwrap_or(0), focused, cx)
                 }
+                Some(_) if self.gallery_active() => self.gallery_list(focused, cx),
                 Some(_) => {
                     let list = self.details_list(view_len.unwrap_or(0), focused, cx);
                     if self.columns_active() {
@@ -3124,7 +3143,7 @@ type NamePress = Box<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut App)>;
 /// so without a width it would shrink to its border and hide the name (#38).
 ///
 /// `on_press`: a press on the name itself (not the space after it), for click-to-rename (#89).
-fn name_cell(
+pub(super) fn name_cell(
     entry: &Entry,
     rename: Option<(Entity<TextInput>, Option<NameError>)>,
     show_ext: bool,
@@ -3609,7 +3628,8 @@ impl Render for Explorer {
                             d.child(
                                 div()
                                     .absolute()
-                                    .right_0()
+                                    // On the list, not over the preview pane's details.
+                                    .right(if self.preview_shown() { self.fit.preview_w } else { px(0.) })
                                     .bottom_0()
                                     .flex()
                                     .h(theme::h_ctl())
@@ -3972,7 +3992,7 @@ impl Explorer {
 /// Scrolls the list only along the axis of the gesture: a sideways swipe on a touchpad is back
 /// or forward (#70), and without this GPUI turns it into a scroll down a list that only scrolls
 /// vertically.
-fn sideways_is_not_down(mut list: gpui::UniformList) -> gpui::UniformList {
+pub(super) fn sideways_is_not_down(mut list: gpui::UniformList) -> gpui::UniformList {
     list.style().restrict_scroll_to_axis = Some(true);
     list
 }

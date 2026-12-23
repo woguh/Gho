@@ -2866,6 +2866,10 @@ impl Workspace {
 /// Tree row label. Drives add their free space on the right and a usage bar under both, which
 /// starts at the label's left edge and fits inside the row (its height matches the other rows).
 fn tree_label(label: String, space: Option<DriveSpace>) -> impl IntoElement {
+    // "Removable Disk (D:)": when there is little room the name is cut, never the letter.
+    let letter = label.rfind(" (").filter(|_| space.is_some() && label.ends_with(":)"));
+    let (name, letter) = label.split_at(letter.unwrap_or(label.len()));
+    let (name, letter) = (name.to_owned(), letter.trim_start().to_owned());
     div()
         .flex_1()
         .min_w_0()
@@ -2875,7 +2879,13 @@ fn tree_label(label: String, space: Option<DriveSpace>) -> impl IntoElement {
         .justify_center()
         .gap(theme::s_2())
         .line_height(gpui::relative(1.1))
-        .child(div().truncate().child(label))
+        .child(
+            div()
+                .flex()
+                .gap(theme::s_4())
+                .child(div().min_w_0().truncate().child(name))
+                .when(!letter.is_empty(), |d| d.child(div().flex_none().child(letter))),
+        )
         .when_some(space, |d, space| {
             d.child(
                 div()

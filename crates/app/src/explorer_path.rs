@@ -51,6 +51,14 @@ fn popup_w() -> gpui::Pixels {
 fn lead_w() -> gpui::Pixels {
     theme::icon() + theme::s_12()
 }
+/// The › at the end of a level.
+fn arrow_w() -> gpui::Pixels {
+    theme::s_16()
+}
+/// Space around a level's name: before it, and between it and its ›.
+fn name_pad() -> (gpui::Pixels, gpui::Pixels) {
+    (theme::s_6(), theme::s_2())
+}
 /// Autocomplete never gets wider than this, however wide the bar is.
 fn suggest_w() -> gpui::Pixels {
     crate::theme::scaled_px(460.)
@@ -558,12 +566,13 @@ impl Explorer {
         if compact && crumbs.len() > 1 {
             return Some(0..crumbs.len() - 1);
         }
-        // The bar's padding, the icon in front, the trailing › and the blank area for clicking to edit.
-        let avail = slot - theme::s_4() * 2. - lead_w() - theme::s_20() - path_blank_min();
+        // The bar's padding, the icon in front and the blank area for clicking to edit.
+        let avail = slot - theme::s_4() * 2. - lead_w() - path_blank_min();
         let text_w = |text: &str, size: Pixels, weight: gpui::FontWeight| {
             super::top_bar::text_width(text, size, weight, window)
         };
-        let pad = theme::s_6() * 2.;
+        let (before, after) = name_pad();
+        let around = before + after + arrow_w();
         let last = crumbs.len().saturating_sub(1);
         let widths: Vec<Pixels> = crumbs
             .iter()
@@ -575,11 +584,10 @@ impl Explorer {
                 } else {
                     gpui::FontWeight::NORMAL
                 };
-                let chevron = if i > 0 { theme::s_20() } else { px(0.) };
-                chevron + text_w(label, theme::fs_14(), weight) + pad
+                text_w(label, theme::fs_14(), weight) + around
             })
             .collect();
-        let more = theme::s_20() + text_w("…", theme::fs_14(), gpui::FontWeight::NORMAL) + pad;
+        let more = text_w("…", theme::fs_14(), gpui::FontWeight::NORMAL) + around;
         super::layout::collapse_crumbs(&widths, avail, more)
     }
 
@@ -597,7 +605,7 @@ impl Explorer {
         let capture = canvas(
             move |b, window, _| {
                 if slot.replace(b.size.width) != b.size.width {
-                    window.refresh();
+                    crate::motion::redraw_after(window);
                 }
             },
             |_, (), _, _| {},
@@ -627,7 +635,7 @@ impl Explorer {
         let capture = canvas(
             move |b, window, _| {
                 if bounds.replace(b) != b {
-                    window.refresh();
+                    crate::motion::redraw_after(window);
                 }
             },
             |_, (), _, _| {},
@@ -675,29 +683,8 @@ impl Explorer {
                 .into_any_element();
         }
         let crumbs = self.crumb_elements(compact, window, cx);
-        let current_dir = self.display_path().map(Path::to_path_buf);
-        // Trailing ›: subfolders of the current folder (left out while the bar is shrunk).
-        let tail_open = self.path_popup.as_ref().is_some_and(|p| p.tail);
-        let tail = current_dir.filter(|_| !compact).map(|dir| {
-            chevron_button("crumb-tail", tail_open).on_click(cx.listener(
-                move |this, e: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    if this.reopens_dismissed(true, None, e) {
-                        return;
-                    }
-                    this.show_folders(
-                        dir.clone(),
-                        None,
-                        e.position().x,
-                        e.is_keyboard(),
-                        window,
-                        cx,
-                    );
-                },
-            ))
-        });
+        // No outline of its own under the pointer: the level pointed at has one.
         bar.cursor_text()
-            .hover(|s| s.border_color(theme::line()))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.start_edit_path(window, cx);
             }))
@@ -710,7 +697,6 @@ impl Explorer {
                 }),
             )
             .child(div().flex().items_center().min_w_0().children(crumbs))
-            .children(tail)
             // The blank end: a click edits the path. Tooltip only here, so it doesn't cover the
             // menus from segments and ›.
             .child(
@@ -729,22 +715,18 @@ impl Explorer {
             .into_any_element()
     }
 
-    /// The icon in front of the path, the same while it is typed so nothing jumps: a drive at its
-    /// top level, a folder inside it.
+    /// The icon in front of the path, the same while it is typed so nothing jumps: the one the
+    /// sidebar has for this place (Desktop, a drive, ...), otherwise a folder.
     fn path_lead(&self) -> gpui::Div {
-        let root = self.display_path().filter(|p| p.parent().is_none());
-        let icon = match root {
-            Some(root) => svg()
-                .path(if root.to_string_lossy().starts_with(r"\\") {
-                    Icon::NetDrive.path()
-                } else {
-                    Icon::Drive.path()
-                })
-                .size(theme::icon())
-                .text_color(theme::text_muted())
-                .into_any_element(),
-            None => kind_icon(FileKind::Folder, theme::icon()).into_any_element(),
+        let path = self.display_path();
+        let place = path.and_then(|path| self.places.iter().find(|p| p.path == path));
+        let icon = match (place, path.filter(|p| p.parent().is_none())) {
+            (Some(place), _) => crate::workspace::place_icon(place.kind),
+            (None, Some(root)) if root.to_string_lossy().starts_with(r"\\") => Icon::NetDrive,
+            (None, Some(_)) => Icon::Drive,
+            (None, None) => Icon::Folder,
         };
+        let icon = crate::assets::tinted(icon, theme::icon(), theme::text_muted());
         div()
             .flex_none()
             .w(lead_w())
@@ -753,7 +735,8 @@ impl Explorer {
             .child(icon)
     }
 
-    /// Path segments, each preceded by ›.
+    /// The levels of the path. A level is its name and the › that lists what is in it: one shape
+    /// under the pointer, two things to press.
     fn crumb_elements(
         &self,
         compact: bool,
@@ -763,40 +746,69 @@ impl Explorer {
         let (shown, total, hidden) = self.shown_crumbs(compact, window);
         let last = total.saturating_sub(1);
         let popup_parent = self.path_popup.as_ref().and_then(|p| p.current.clone());
+        // Where each › leads: the level drawn after it (for "…", the first one it hides).
+        let next: Vec<Option<(usize, PathBuf)>> = shown
+            .iter()
+            .skip(1)
+            .map(|(i, crumb)| {
+                let path = crumb.as_ref().or_else(|| hidden.first()).map(|(_, p)| p.clone())?;
+                Some((*i, path))
+            })
+            .chain([None])
+            .collect();
         shown
             .into_iter()
-            .enumerate()
-            .map(|(pos, (i, crumb))| {
+            .zip(next)
+            .map(|((i, crumb), next)| {
                 let is_last = i == last;
-                // The › before a segment lists the folders of the level to its left, with this one
-                // highlighted.
-                let here = crumb
-                    .as_ref()
-                    .map(|(_, p)| p.clone())
-                    .or_else(|| hidden.first().map(|(_, p)| p.clone()));
-                // Not before the first piece shown (the root, "…", or the current folder alone).
-                let chevron = (pos > 0).then(|| {
-                    let open = here.is_some() && popup_parent == here;
-                    chevron_button(("crumb-sep", i), open).on_click(cx.listener({
-                        let here = here.clone();
-                        move |this, e: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            if let Some(here) = here.clone()
-                                && !this.reopens_dismissed(false, Some(&here), e)
-                                && let Some(parent) = here.parent().map(Path::to_path_buf)
-                            {
-                                this.show_folders(
-                                    parent,
-                                    Some(here),
-                                    e.position().x,
-                                    e.is_keyboard(),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }
-                    }))
-                });
+                let (open, arrow) = match next {
+                    // The folders in this level, with the one the path goes through highlighted.
+                    Some((next, here)) => {
+                        let open = popup_parent.as_ref() == Some(&here);
+                        let arrow = chevron_button(("crumb-sep", next), open).on_click(cx.listener(
+                            move |this, e: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                if !this.reopens_dismissed(false, Some(&here), e)
+                                    && let Some(parent) = here.parent().map(Path::to_path_buf)
+                                {
+                                    this.show_folders(
+                                        parent,
+                                        Some(here.clone()),
+                                        e.position().x,
+                                        e.is_keyboard(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            },
+                        ));
+                        (open, Some(arrow))
+                    }
+                    // Left out while the bar is shrunk.
+                    None if compact => (false, None),
+                    None => {
+                        let open = self.path_popup.as_ref().is_some_and(|p| p.tail);
+                        let arrow = self.display_path().map(Path::to_path_buf).map(|dir| {
+                            chevron_button("crumb-tail", open).on_click(cx.listener(
+                                move |this, e: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    if this.reopens_dismissed(true, None, e) {
+                                        return;
+                                    }
+                                    this.show_folders(
+                                        dir.clone(),
+                                        None,
+                                        e.position().x,
+                                        e.is_keyboard(),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            ))
+                        });
+                        (open, arrow)
+                    }
+                };
                 // Every level can shrink, so a name too long for the bar truncates instead of
                 // running over what's next to it; the current folder gives way last. The "…"
                 // never shrinks: squeezed, it would leave a stray ›.
@@ -810,15 +822,23 @@ impl Explorer {
                     None => more_piece(i, hidden.clone(), cx),
                     Some((label, target)) => crumb_piece(i, label, target, is_last, cx),
                 };
-                div()
+                let level = div()
+                    .id(("crumb-level", i))
                     .debug_selector(move || format!("crumb-{i}"))
+                    .relative()
+                    .h(theme::s_24())
                     .flex()
                     .items_center()
                     .min_w_0()
                     .flex_shrink(shrink)
-                    .children(chevron)
-                    .child(piece)
-                    .into_any_element()
+                    .rounded(theme::r_8());
+                // The level whose folders are listed stays lit.
+                let level = if open {
+                    level.bg(theme::wash())
+                } else {
+                    crate::liquid_glass::hover(level, theme::r_8())
+                };
+                level.child(piece).children(arrow).into_any_element()
             })
             .collect()
     }
@@ -1005,12 +1025,14 @@ fn more_piece(i: usize, hidden: Vec<(String, PathBuf)>, cx: &mut Context<Explore
         .id(("crumb-more", i))
         .a11y_button(t!("a11y.more_folders"))
         .flex_none()
-        .px(theme::s_6())
-        .py(theme::s_2())
-        .rounded(theme::r_8())
+        .h_full()
+        .flex()
+        .items_center()
+        .pl(name_pad().0)
+        .pr(name_pad().1)
         .cursor_pointer()
-        .text_color(theme::text_subtle())
-        .map(|d| crate::liquid_glass::hover_with(d, theme::r_8(), |s| s.text_color(theme::text())))
+        .text_color(theme::text_muted())
+        .hover(|s| s.text_color(theme::text()))
         .child("…")
         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -1045,8 +1067,10 @@ fn crumb_piece(
         .id(("crumb", i))
         .a11y_lazy(gpui::Role::Link, || label.clone())
         .relative()
-        .px(theme::s_6())
-        .py(theme::s_2())
+        .h_full()
+        .line_height(theme::s_24())
+        .pl(name_pad().0)
+        .pr(name_pad().1)
         .rounded(theme::r_8())
         .cursor_pointer()
         .whitespace_nowrap()
@@ -1056,8 +1080,9 @@ fn crumb_piece(
         .when(is_last, |d| {
             d.font_weight(theme::FW_STRONG).text_color(theme::text())
         })
-        .when(!is_last, |d| d.text_color(theme::text_muted()))
-        .map(|d| crate::liquid_glass::hover_with(d, theme::r_8(), |s| s.text_color(theme::text())))
+        .when(!is_last, |d| {
+            d.text_color(theme::text_muted()).hover(|s| s.text_color(theme::text()))
+        })
         .active(|s| s.bg(theme::signal_wash()))
         .can_drop({
             let check = target.clone();
@@ -1114,31 +1139,34 @@ fn crumb_piece(
         .into_any_element()
 }
 
-/// The › between segments: clickable (lists folders) and rotates to ⌄ while open.
+/// The › after a level: lists its folders, and points down while they are shown.
 fn chevron_button(id: impl Into<gpui::ElementId>, open: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .a11y_button(t!("a11y.subfolders"))
         .aria_expanded(open)
+        .group("crumb-arrow")
+        .relative()
         .flex_none()
-        .size(theme::s_20())
+        .w(arrow_w())
+        .h_full()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme::r_4())
+        .rounded(theme::r_8())
         .cursor_pointer()
-        .when(open, |d| d.bg(theme::signal_wash()))
-        .when(!open, |d| crate::liquid_glass::hover(d, theme::r_4()))
-        .active(|s| s.bg(theme::wash_strong()))
+        .when(!open, |d| d.hover(|s| s.bg(theme::wash_strong())))
+        .active(|s| s.bg(theme::signal_wash()))
         .child(
             svg()
                 .path(Icon::ChevronRight.path())
-                .size(theme::icon_sm())
+                .size(theme::s_12())
                 .text_color(if open {
                     theme::text()
                 } else {
                     theme::text_subtle()
                 })
+                .group_hover("crumb-arrow", |s| s.text_color(theme::text()))
                 .with_transformation(gpui::Transformation::rotate(gpui::radians(if open {
                     std::f32::consts::FRAC_PI_2
                 } else {

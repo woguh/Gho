@@ -80,6 +80,7 @@ icons![
     ViewList => "view-list" [0, 1, 2],
     ViewGrid => "view-grid" [0, 1, 2, 3],
     ViewColumns => "view-columns" [0, 1, 2],
+    ViewPictures => "view-pictures" [0, 1, 2, 3],
     Split => "split" [0, 1],
     Preview => "preview" [0, 1],
     Cloud => "cloud",

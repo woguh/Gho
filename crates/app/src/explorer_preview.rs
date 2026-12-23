@@ -41,7 +41,7 @@ use arke_core::format::{format_size, type_label};
 use arke_core::highlight::Token;
 use arke_core::text::{TextEncoding, decode_text};
 use arke_core::{Entry, Fs};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use arke_core::exif::PhotoInfo;
@@ -2738,9 +2738,10 @@ impl Explorer {
             }),
         );
         let toolbar = match video {
-            Some(video) if video.failed() => div().text_color(theme::text_muted()).child(video.label()).into_any_element(),
-            Some(video) => video.toolbar(control, width, cx),
-            None => control.into_any_element(),
+            // Nothing to control; the stage says why.
+            Some(video) if video.failed() => None,
+            Some(video) => Some(video.toolbar(control, width, cx)),
+            None => Some(control.into_any_element()),
         };
         div()
             .flex_1()
@@ -2766,7 +2767,7 @@ impl Explorer {
                         .flex_col()
                         .child(video.render()))),
             )
-            .child(
+            .children(toolbar.map(|toolbar| {
                 div()
                     .flex_none()
                     .flex()
@@ -2776,8 +2777,8 @@ impl Explorer {
                     .py(theme::s_4())
                     .bg(theme::overlay())
                     .map(theme::preview_corners)
-                    .child(toolbar),
-            )
+                    .child(toolbar)
+            }))
             .into_any_element()
     }
 
@@ -2791,8 +2792,8 @@ impl Explorer {
         let edge = theme::scaled_px(if card.width >= theme::scaled_px(900.) { 48. } else { 40. });
         let gap = theme::s_4();
         let stacked = card.width < theme::scaled_px(730.);
-        let room = if stacked { card.width } else { card.width - theme::scaled_px(580.) };
-        let slots = [5usize, 3].into_iter()
+        let room = if stacked { card.width } else { card.width - theme::scaled_px(460.) };
+        let slots = [7usize, 5, 3].into_iter()
             .find(|&count| (edge + gap) * count as f32 + theme::s_16() <= room)?;
         let view = if self.search_mode { None } else { self.view() };
         let results = self.search_results.as_ref();
@@ -2923,7 +2924,7 @@ impl Explorer {
         let cover = if !photo && self.quick_look {
             let owner = cx.entity_id();
             let key = self.audio_look.as_ref().and_then(|_| {
-                crate::media::MediaKey::at(preview.path.clone(), &preview.entry, Some(128))
+                crate::media::MediaKey::at(preview.path.clone(), &preview.entry, Some(192))
             });
             self.media.update(cx, |store, _| {
                 let image = key.as_ref().and_then(|k| store.get_or_nearby(k));
@@ -2931,6 +2932,7 @@ impl Explorer {
                 image
             })
         } else { None };
+        let audio_cover = cover.clone().filter(|_| audio);
         let card = div()
             .id("quick-look")
             .debug_selector(|| "quick-look".into())
@@ -2940,7 +2942,8 @@ impl Explorer {
             .flex()
             .flex_col()
             .rounded(theme::r_12())
-            .bg(theme::overlay())
+            // The player is one piece, without a bar on top.
+            .bg(if audio { theme::paper() } else { theme::overlay() })
             .shadow(theme::elev_3())
             .overflow_hidden()
             .ui_font()
@@ -2956,7 +2959,7 @@ impl Explorer {
                     window.prevent_default();
                 }),
             )
-            .when(!expanded, |card| card.child(self.quick_look_header(preview, size.width, cover, cx)))
+            .when(!expanded, |card| card.child(self.quick_look_header(preview, size, cover, cx)))
             .child(
                 div()
                     .relative()
@@ -2965,7 +2968,7 @@ impl Explorer {
                     .flex()
                     .flex_col()
                     .child(if let Some(audio) = &self.audio_look {
-                        audio.render(size)
+                        audio.render(size, audio_cover.as_deref())
                     } else if crate::video_preview::supports(&preview.path, &preview.entry) {
                         self.quick_look_video(preview, size.width, window, cx)
                     } else {
@@ -2983,7 +2986,7 @@ impl Explorer {
                             .children(strip)
                             .when(expanded, |layer| layer.child(div().absolute().top_0().left_0()
                                 .w_full().bg(floating_fill())
-                                .child(self.quick_look_header(preview, size.width, None, cx))))
+                                .child(self.quick_look_header(preview, size, None, cx))))
                     )),
             )
             .when(!photo && !audio && self.video_look.is_none(), |card| {
@@ -3287,9 +3290,6 @@ impl Explorer {
 
     fn photo_tools(&self, preview: &Preview, card_width: Pixels, scale: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let PreviewBody::Image { width, height, .. } = preview.body else { return None };
-        let size = format_size(preview.entry.size);
-        let details = if preview.entry.extension() == "svg" { size }
-            else { format!("{size}  ·  {width} × {height}") };
         let position = self.item_position();
         let (width, height) = self.zoom.rotation.dimensions(width, height);
         let tight = card_width < theme::scaled_px(400.);
@@ -3357,10 +3357,8 @@ impl Explorer {
         };
         let summary = floating_panel("ql-file-details", cx)
             .debug_selector(|| "ql-file-details".into()).p(theme::s_4())
-            .tooltip(super::tooltip(format!("{details}  ·  {position}")))
-            .when(card_width >= theme::scaled_px(555.), |d| d
-                .child(div().ml(theme::s_4()).max_w(theme::scaled_px(138.)).truncate().child(details))
-                .child(separator()))
+            .when(!tight, |d| d
+                .child(div().mx(theme::s_6()).max_w(theme::scaled_px(96.)).truncate().child(position)))
             .child(photo_button("ql-expand", expand)
                 .child(gpui::svg().path(icon.path()).size(theme::icon()).text_color(theme::text()))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -3369,9 +3367,7 @@ impl Explorer {
                     this.show_photo_controls(cx);
                     cx.notify();
                     cx.stop_propagation();
-                })))
-            .when(!tight, |d| d.child(separator())
-                .child(div().max_w(theme::scaled_px(70.)).mr(theme::s_4()).truncate().child(position)));
+                })));
         Some(div().absolute().bottom(theme::s_12()).left_0().w_full()
             .px(theme::s_12()).flex().items_center().justify_between()
             .child(tools).child(summary).into_any_element())
@@ -3381,7 +3377,7 @@ impl Explorer {
     /// Open, Open with, Show in folder (search results) and Close. A name too long for the bar
     /// shows whole on hover.
     fn quick_look_header(
-        &self, preview: &Preview, width: Pixels, cover: Option<Arc<RenderImage>>, cx: &mut Context<Self>,
+        &self, preview: &Preview, card: gpui::Size<Pixels>, cover: Option<Arc<RenderImage>>, cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let leaf = arke_core::tree::leaf(&preview.entry.name);
         let name = if leaf.len() == preview.entry.name.len() {
@@ -3390,23 +3386,37 @@ impl Explorer {
             SharedString::from(leaf.to_owned())
         };
         let is_dir = preview.entry.is_dir_like();
-        let compact = width < theme::scaled_px(440.);
+        let compact = card.width < theme::scaled_px(440.);
         let audio = self.audio_look.is_some();
+        // A song's cover and title are the top of the player rather than a title bar.
+        let small = card.width < theme::scaled_px(510.) || crate::audio_preview::is_short(card);
+        let picture = match audio {
+            true if small => theme::h_ctl(),
+            true => theme::scaled_px(72.),
+            false => theme::h_ctl(),
+        };
         div()
-            .h(theme::h_bar())
+            .map(|d| if audio {
+                let pad = crate::audio_preview::pad(card);
+                d.pt(if small { theme::s_8() } else { pad }).pb(if small { theme::s_4() } else { theme::s_16() })
+            } else {
+                d.h(theme::h_bar())
+            })
             .flex_none()
             .flex()
-            .items_center()
-            .gap(if compact { theme::s_4() } else { theme::s_12() })
-            .pl(if compact { theme::s_8() } else { theme::s_16() })
-            .pr(theme::s_8())
+            .map(|d| if audio && !small { d.items_start() } else { d.items_center() })
+            .gap(if compact { theme::s_4() } else if audio && !small { theme::s_16() } else { theme::s_12() })
+            .pl(if audio { crate::audio_preview::pad(card) } else if compact { theme::s_8() } else { theme::s_16() })
+            .pr(if audio && !small { theme::s_16() } else { theme::s_8() })
             .when(!compact, |d| d.child(match cover {
-                Some(image) => img(image).size(theme::h_ctl()).flex_none()
-                    .rounded(theme::r_4()).object_fit(ObjectFit::Cover).into_any_element(),
+                Some(image) => img(image).size(picture).flex_none()
+                    .rounded(if audio && !small { theme::r_8() } else { theme::r_4() }).object_fit(ObjectFit::Cover).into_any_element(),
                 None => kind_icon_for_extension(file_kind(&preview.entry),
-                    preview.entry.extension(), if audio { theme::h_ctl() } else { theme::icon_lg() }),
+                    preview.entry.extension(), if audio { picture } else { theme::icon_lg() }),
             }))
-            .child(
+            .child(if let Some(player) = &self.audio_look {
+                player.heading(name, &preview.entry, small)
+            } else {
                 div()
                     .flex_1()
                     .min_w_0()
@@ -3426,8 +3436,9 @@ impl Explorer {
                             .text_size(theme::fs_12())
                             .text_color(theme::text_subtle_raised())
                             .child(self.look_meta(preview)),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            })
             .child(
                 div()
                     .flex()
@@ -3491,9 +3502,6 @@ impl Explorer {
     /// The details under the name: type, document information, and modified date.
     fn look_meta(&self, preview: &Preview) -> String {
         let entry = &preview.entry;
-        if self.audio_look.is_some() {
-            return format!("{} · {}", entry.extension().to_ascii_uppercase(), format_size(entry.size));
-        }
         let mut parts = vec![type_label(entry)];
         // Keep the stage as tall as possible. The native transport replaces
         // the usual footer, so keep size and item position by the file name.
@@ -3502,6 +3510,13 @@ impl Explorer {
             parts.push(self.item_position());
         }
         match &preview.body {
+            PreviewBody::Image { width, height, .. } if preview.is_photo() => {
+                // A drawing has no size of its own.
+                if entry.extension() != "svg" {
+                    parts.push(format!("{width} × {height}"));
+                }
+                parts.push(format_size(entry.size));
+            }
             PreviewBody::Folder { total, .. } => {
                 parts.push(tn!("info.items", *total).into_owned());
             }
@@ -3673,8 +3688,8 @@ fn photo_card(viewport: gpui::Size<Pixels>, expanded: bool) -> gpui::Size<Pixels
 
 fn audio_card(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
     let width = (viewport.width - theme::s_24()).clamp(px(1.), theme::scaled_px(680.));
-    let height = if width < theme::scaled_px(510.) { theme::scaled_px(284.) }
-        else { (width * 0.425).max(theme::scaled_px(252.)) };
+    let height = if width < theme::scaled_px(510.) { theme::scaled_px(292.) }
+        else { theme::scaled_px(316.) };
     gpui::size(width, height.min(viewport.height - theme::s_24()).max(px(1.)))
 }
 
@@ -3720,7 +3735,7 @@ fn look_stage(viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
 
 /// Width of the label column in the preview pane's Info list (the icon and the longest label).
 fn detail_label_w() -> gpui::Pixels {
-    crate::theme::scaled_px(96.)
+    crate::theme::scaled_px(108.)
 }
 
 /// A path that may wrap after each separator: the line breaker doesn't break after a backslash by
@@ -3909,6 +3924,15 @@ fn open_button(
 /// Quick Look's empty states: the kind icon large, a title, an optional detail line, and an Open
 /// button.
 fn look_empty(icon: AnyElement, detail: Option<SharedString>, open: AnyElement) -> AnyElement {
+    look_empty_titled(icon, t!("preview.no_preview").into_owned().into(), detail, open)
+}
+
+fn look_empty_titled(
+    icon: AnyElement,
+    title: SharedString,
+    detail: Option<SharedString>,
+    open: AnyElement,
+) -> AnyElement {
     div()
         .size_full()
         .flex()
@@ -3922,7 +3946,7 @@ fn look_empty(icon: AnyElement, detail: Option<SharedString>, open: AnyElement) 
             div()
                 .text_size(theme::fs_15())
                 .font_weight(theme::FW_STRONG)
-                .child(t!("preview.no_preview").into_owned()),
+                .child(title),
         )
         .children(detail.map(|detail| {
             div()
@@ -4078,6 +4102,8 @@ pub(crate) struct Zoom {
     press: Option<(Point<Pixels>, Point<Pixels>)>,
     /// Image area bounds, known after paint
     view: Rc<Cell<Bounds<Pixels>>>,
+    /// Whether this image needs something behind it on a stage of this color ([`lost_on`])
+    lost: RefCell<Option<(gpui::ImageId, gpui::Rgba, bool)>>,
 }
 
 impl Default for Zoom {
@@ -4097,6 +4123,7 @@ impl Default for Zoom {
             pan: Point::default(),
             press: None,
             view: Rc::default(),
+            lost: RefCell::default(),
         }
     }
 }
@@ -4282,6 +4309,73 @@ fn shown_rect(view: Bounds<Pixels>, width: u32, height: u32, scale: f32) -> Boun
     )
 }
 
+/// Where a photo rests in Quick Look before it is zoomed, in a stage of `area`: a small margin
+/// frames it, except in the expanded view, which gives it everything.
+fn photo_rest(
+    area: gpui::Size<Pixels>,
+    expanded: bool,
+    (width, height): (u32, u32),
+    scale: f32,
+) -> Bounds<Pixels> {
+    let margin = if expanded { px(0.) } else { theme::s_12() };
+    let room = gpui::size(
+        (area.width - margin * 2.).max(px(1.)),
+        (area.height - margin * 2.).max(px(1.)),
+    );
+    shown_rect(Bounds::new(point(margin, margin), room), width, height, scale)
+}
+
+/// Whether a see-through picture (BGRA pixels) would be hard to make out on a ground of `stage`:
+/// a good part of what it draws is about as light as that. A dark logo in the dark theme.
+fn lost_on(pixels: &[u8], stage: gpui::Rgba) -> bool {
+    let light = |r: f32, g: f32, b: f32| 0.3 * r + 0.59 * g + 0.11 * b;
+    let ground = light(stage.r, stage.g, stage.b) * 255.;
+    // A few thousand pixels tell; an odd step doesn't keep hitting the same column.
+    let step = (pixels.len() / 4 / 8192).max(1) | 1;
+    let (mut clear, mut solid, mut close) = (0_usize, 0_usize, 0_usize);
+    for p in pixels.chunks_exact(4).step_by(step) {
+        if p[3] < 128 {
+            clear += 1;
+            continue;
+        }
+        solid += 1;
+        if (light(p[2].into(), p[1].into(), p[0].into()) - ground).abs() < 40. {
+            close += 1;
+        }
+    }
+    clear * 50 > solid && close * 4 > solid
+}
+
+/// A checkerboard under `rect`, drawn only where it shows in the stage of `area`.
+fn checkerboard(rect: Bounds<Pixels>, area: gpui::Size<Pixels>) -> AnyElement {
+    let shown = rect.intersect(&Bounds::new(Point::default(), area));
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let (light, dark) = theme::checker();
+            window.paint_quad(gpui::fill(bounds, light));
+            let cell = theme::s_12();
+            let (columns, rows) = (
+                (bounds.size.width / cell).ceil() as usize,
+                (bounds.size.height / cell).ceil() as usize,
+            );
+            for row in 0..rows {
+                for column in (row % 2..columns).step_by(2) {
+                    let at = bounds.origin + point(cell * column as f32, cell * row as f32);
+                    let square = Bounds::new(at, gpui::size(cell, cell)).intersect(&bounds);
+                    window.paint_quad(gpui::fill(square, dark));
+                }
+            }
+        },
+    )
+    .absolute()
+    .left(shown.origin.x)
+    .top(shown.origin.y)
+    .w(shown.size.width)
+    .h(shown.size.height)
+    .into_any_element()
+}
+
 /// An image larger than the area can't be dragged past its edges; a smaller one stays centered.
 fn clamp_pan(
     pan: Point<Pixels>,
@@ -4457,7 +4551,7 @@ impl Explorer {
             return;
         }
         let actual = actual_size(width, height, scale);
-        let fit = shown_rect(Bounds::new(Point::default(), view.size), width, height, scale);
+        let fit = photo_rest(view.size, self.zoom.expanded, (width, height), scale);
         let min = fit.size.width / actual.width;
         let target = self.zoom.target(fit, actual, view.size);
         let current = target.size.width / actual.width;
@@ -4525,7 +4619,7 @@ impl Explorer {
         let area = self.zoom.view.get().size;
         let (width, height) = self.zoom.rotation.dimensions(*width, *height);
         let actual = actual_size(width, height, scale);
-        let fit = shown_rect(Bounds::new(Point::default(), area), width, height, scale);
+        let fit = photo_rest(area, self.zoom.expanded, (width, height), scale);
         let shown = self.zoom.sample(self.zoom.target(fit, actual, area), Instant::now());
         self.zoom.motion.set(None);
         self.zoom.scale = shown.size.width / actual.width;
@@ -4550,7 +4644,7 @@ impl Explorer {
     }
 
     fn photo_fit(&self, width: u32, height: u32, scale: f32) -> Bounds<Pixels> {
-        shown_rect(Bounds::new(Point::default(), self.photo_area()), width, height, scale)
+        photo_rest(self.photo_area(), self.zoom.expanded, (width, height), scale)
     }
 
     fn look_pdf_list_frame(&self) -> gpui::Size<Pixels> {
@@ -4852,13 +4946,15 @@ impl Explorer {
                 );
             }
             PreviewBody::Nothing => {
-                let mut detail = type_label(&preview.entry);
-                if !preview.entry.is_dir_like() {
-                    detail = format!("{detail} · {}", format_size(preview.entry.size));
-                }
-                return look_empty(
+                // Its type and size are in the header already. A video says why it doesn't play.
+                let failed = self.video_look.as_ref().filter(|video| video.failed());
+                return look_empty_titled(
                     kind_icon_for_extension(kind, preview.entry.extension(), theme::icon_hero()),
-                    Some(detail.into()),
+                    failed.map_or_else(
+                        || t!("preview.no_preview").into_owned().into(),
+                        |video| video.label().into(),
+                    ),
+                    None,
                     open(),
                 );
             }
@@ -4970,7 +5066,23 @@ impl Explorer {
         } else {
             image
         };
+        // Corners like the card's while all of it is in view; zoomed in it fills the stage.
+        let whole = rect.origin.x >= px(0.) && rect.origin.y >= px(0.);
+        let backing = {
+            let mut known = self.zoom.lost.borrow_mut();
+            let stage_color = theme::stage();
+            match *known {
+                Some((id, ground, lost)) if id == image.id && ground == stage_color => lost,
+                _ => {
+                    let lost = image.as_bytes(0).is_some_and(|pixels| lost_on(pixels, stage_color));
+                    *known = Some((image.id, stage_color, lost));
+                    lost
+                }
+            }
+        }
+        .then(|| checkerboard(rect, area));
         let picture = img(Arc::clone(source))
+            .when(whole && !self.zoom.expanded && backing.is_none(), |d| d.rounded(theme::r_8()))
             .absolute()
             .left(rect.origin.x)
             .top(rect.origin.y)
@@ -4985,6 +5097,7 @@ impl Explorer {
             .when(self.zoom.on, |d| d.cursor(gpui::CursorStyle::OpenHand))
             .when(!self.zoom.on, |d| d.cursor(gpui::CursorStyle::PointingHand))
             .child(capture)
+            .children(backing)
             .child(picture)
             .on_mouse_down(
                 MouseButton::Left,
@@ -5241,6 +5354,32 @@ mod pdf_tests {
 #[cfg(test)]
 mod zoom_tests {
     use super::*;
+
+    #[test]
+    fn only_a_see_through_picture_as_dark_as_the_stage_gets_a_ground() {
+        let stage = theme::stage();
+        let [r, g, b] = [stage.r, stage.g, stage.b].map(|v| (v * 255.) as u8);
+        let far = if r > 127 { 0 } else { 255 };
+        let picture = |color: [u8; 3], alpha: u8| {
+            let [r, g, b] = color;
+            [[b, g, r, 255], [0, 0, 0, alpha]].concat().repeat(4000)
+        };
+        assert!(lost_on(&picture([r, g, b], 0), stage));
+        assert!(!lost_on(&picture([far; 3], 0), stage));
+        assert!(!lost_on(&picture([r, g, b], 255), stage), "a photo without clear parts");
+        assert!(!lost_on(&[], stage));
+    }
+
+    #[test]
+    fn a_photo_rests_inside_a_margin_except_when_expanded() {
+        let area = gpui::size(px(800.), px(600.));
+        let framed = photo_rest(area, false, (4000, 3000), 1.);
+        assert_eq!(framed.origin.y, theme::s_12());
+        assert_eq!(framed.center(), point(px(400.), px(300.)));
+        assert_eq!(photo_rest(area, true, (4000, 3000), 1.).size, area);
+        // A small one keeps its own size in the middle.
+        assert_eq!(photo_rest(area, false, (40, 40), 1.).size, gpui::size(px(40.), px(40.)));
+    }
 
     #[test]
     fn photo_zoom_keeps_the_pointer_fixed_and_lands_exactly() {

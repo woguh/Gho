@@ -241,6 +241,13 @@ const DOWNLOAD_LABELS: [&str; 7] = [
     "group.older",
 ];
 
+/// "March 2024".
+fn month_label(year: i64, month: i64) -> String {
+    let names = t!("group.months");
+    let name = names.split(' ').nth(usize::try_from(month - 1).unwrap_or(0)).unwrap_or_default();
+    format!("{name} {year}")
+}
+
 fn date_group(t: Option<SystemTime>, today: Today) -> String {
     let Some(t) = t else {
         return t!("group.unknown").into_owned();
@@ -443,6 +450,63 @@ impl Explorer {
             }
     }
 
+    /// What the picture wall's sections depend on besides the list; `None` without sections.
+    pub(super) fn wall_sections_key(&self) -> Option<(SortColumn, bool, bool, i64)> {
+        let months = self.wall_months();
+        (months || self.group_rows || self.download_order().is_some())
+            .then(|| (self.sort.column, !self.sort.mixed, months, self.group_clock().day))
+    }
+
+    /// By date, pictures are sorted into months, as in every photo library.
+    fn wall_months(&self) -> bool {
+        self.download_order().is_none()
+            && matches!(self.sort.column, SortColumn::Modified | SortColumn::Created)
+    }
+
+    /// The picture wall's sections: heading, first item and item count.
+    pub(super) fn wall_sections(&self, entries: &[Entry]) -> Vec<(SharedString, usize, usize)> {
+        let Some((column, folders_apart, months, _)) = self.wall_sections_key() else {
+            return Vec::new();
+        };
+        let today = self.group_clock();
+        if !months {
+            let downloads = self.download_order();
+            return build::<true>(entries, column, folders_apart, today, downloads)
+                .0
+                .into_iter()
+                .filter_map(|row| match row {
+                    Row::Header { label, start, count } => Some((label, start, count)),
+                    Row::Item(_) => None,
+                })
+                .collect();
+        }
+        // `None` for folders, then the month; an unknown date is its own section.
+        let key = |entry: &Entry| {
+            (!(folders_apart && entry.is_dir_like())).then(|| {
+                let time = if column == SortColumn::Created { entry.created } else { entry.modified };
+                time.map(|t| year_month(today.local_day(t)))
+            })
+        };
+        let mut out: Vec<(SharedString, usize, usize)> = Vec::new();
+        let mut current = None;
+        for (ix, entry) in entries.iter().enumerate() {
+            let key = key(entry);
+            if current != Some(key) {
+                current = Some(key);
+                let label = match key {
+                    None => arke_core::format::type_label(entry),
+                    Some(None) => t!("group.unknown").into_owned(),
+                    Some(Some((year, month))) => month_label(year, month),
+                };
+                out.push((label.into(), ix, 0));
+            }
+            if let Some(section) = out.last_mut() {
+                section.2 += 1;
+            }
+        }
+        out
+    }
+
     /// Grouped grid layout, or `None` when not grouping.
     pub(crate) fn grid_groups(&self) -> Option<Rc<GridGroups>> {
         if self.view_mode != ViewMode::Icons || self.search_mode
@@ -642,7 +706,7 @@ impl Explorer {
     }
 
     /// Section header with label, count and a rule. Clicking selects the section.
-    fn group_header(
+    pub(super) fn group_header(
         &self,
         row: usize,
         label: SharedString,

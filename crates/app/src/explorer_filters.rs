@@ -104,7 +104,7 @@ fn measure(geometry: &Rc<RefCell<PanelGeometry>>, what: Measured) -> impl IntoEl
     canvas(
         move |bounds, window, _| {
             if geometry.borrow_mut().set(what, bounds) {
-                window.refresh();
+                crate::motion::redraw_after(window);
             }
         },
         |_, (), _, _| {},

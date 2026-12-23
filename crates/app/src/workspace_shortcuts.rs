@@ -166,7 +166,9 @@ pub(super) fn section(
 ) -> Vec<super::settings_panel::Section> {
     let query = page.search.read(cx).committed_text();
     let shown: Vec<(usize, &'static Command)> = {
-        let all: Vec<(usize, &'static Command)> = COMMANDS.iter().enumerate().collect();
+        let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
+        let all: Vec<(usize, &'static Command)> =
+            COMMANDS.iter().enumerate().filter(|(_, c)| c.offered(settings)).collect();
         let texts: Vec<String> = all
             .iter()
             .map(|(_, c)| {

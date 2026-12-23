@@ -49,6 +49,8 @@ mod dnd;
 mod filters;
 #[path = "explorer_folder_view.rs"]
 mod folder_view;
+#[path = "explorer_gallery.rs"]
+mod gallery;
 #[path = "explorer_groups.rs"]
 pub(crate) mod groups;
 #[path = "explorer_icons.rs"]
@@ -167,6 +169,7 @@ actions!(
         /// Small icons (Ctrl+Shift+4).
         ViewIconsSmall,
         ViewColumns,
+        ViewPictures,
         /// Details view: folders expand in the list (setting, also in the view options flyout).
         ToggleTree,
         CopyToPeer,
@@ -242,7 +245,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", CopyAsPath, root),
     ]);
     // Same as Explorer: Ctrl+Shift+6 details, Ctrl+Shift+1/2/3/4 extra large, large, medium and
-    // small icons.
+    // small icons. Ctrl+Shift+5 is Gho's own: pictures.
     // On Windows Shift+digit produces a symbol (Shift+2 = @). KeyBinding::new doesn't map that, so
     // KeyBinding::load is needed to apply the platform keyboard mapping or the keys never match.
     let platform_bindings: Vec<KeyBinding> = [
@@ -254,6 +257,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ("ctrl-shift-2", Box::new(ViewIcons)),
         ("ctrl-shift-3", Box::new(ViewIconsMedium)),
         ("ctrl-shift-4", Box::new(ViewIconsSmall)),
+        ("ctrl-shift-5", Box::new(ViewPictures)),
     ]
     .into_iter()
     .filter_map(|(keys, action)| {
@@ -401,8 +405,10 @@ pub(crate) enum ViewMode {
     Details,
     /// Large icons: grid with thumbnails for images.
     Icons,
-    /// Columns: parent | current folder | preview.
+    /// Columns: parent | current folder | preview. Only offered with the setting on.
     Columns,
+    /// Pictures: a wall of pictures in their own shapes (`explorer_gallery.rs`).
+    Pictures,
 }
 
 /// Events handled by the tab strip (`Workspace`).
@@ -792,6 +798,9 @@ pub(crate) struct Explorer {
     ui_scale: f32,
     /// Details view tree: expanded folders and their listings (`explorer_tree.rs`).
     tree: tree::Tree,
+    /// The Columns view is offered (a setting).
+    pub(crate) columns_on: bool,
+    gallery: gallery::Gallery,
     /// Current grid column count, computed from the width during render.
     pub(crate) grid_cols: usize,
     grid_first: usize,
@@ -1046,9 +1055,11 @@ impl Explorer {
         ];
 
         window.focus(&list_focus, cx);
-        let grid_bench = bench
-            .as_ref()
-            .is_some_and(|b| b.mode() == crate::bench::BenchMode::ScrollGrid);
+        let bench_view = bench.as_ref().and_then(|b| match b.mode() {
+            crate::bench::BenchMode::ScrollGrid => Some(ViewMode::Icons),
+            crate::bench::BenchMode::ScrollPictures => Some(ViewMode::Pictures),
+            _ => None,
+        });
         let defaults = {
             let s = &settings.read(cx).settings;
             (s.default_sort(), s.default_view)
@@ -1146,8 +1157,10 @@ impl Explorer {
             header: crate::part::Part::new(cx, Self::draw_header),
             typeahead: TypeAhead::default(),
             // The grid scroll benchmark starts in large icons.
-            view_mode: if grid_bench {
-                ViewMode::Icons
+            view_mode: if let Some(view) = bench_view {
+                view
+            } else if defaults.1 == ViewMode::Columns && !settings.read(cx).settings.columns_view {
+                ViewMode::Details
             } else {
                 defaults.1
             },
@@ -1165,6 +1178,8 @@ impl Explorer {
             icon_slider_drag: std::rc::Rc::default(),
             ui_scale: 1.,
             tree: tree::Tree::new(settings.read(cx).settings.details_tree),
+            columns_on: settings.read(cx).settings.columns_view,
+            gallery: gallery::Gallery::default(),
             grid_cols: 1,
             grid_first: 0,
             grid_backwards: false,
@@ -3086,7 +3101,7 @@ impl Explorer {
     }
 
     fn grid_active(&self) -> bool {
-        self.view_mode == ViewMode::Icons
+        matches!(self.view_mode, ViewMode::Icons | ViewMode::Pictures)
     }
 
     fn scroll_search_to_index(&self, ix: usize, strategy: ScrollStrategy) {
@@ -3102,6 +3117,10 @@ impl Explorer {
     /// Scrolls to item `ix` (converted to a row in grid view).
     pub(super) fn scroll_to_index(&self, ix: usize, strategy: ScrollStrategy) {
         self.wheel_scroll.cancel();
+        if self.gallery_active() {
+            self.scroll_wall_to(ix, strategy);
+            return;
+        }
         let row = if self.grid_active() {
             // Grouped grid scrolls by slot.
             self.grid_groups()
@@ -3125,12 +3144,14 @@ impl Explorer {
 
     /// Shows `mode` without recording it anywhere (defaults, remembered views).
     fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        // A folder remembered in Columns shows Details while that view is off.
+        let mode = if mode == ViewMode::Columns && !self.columns_on { ViewMode::Details } else { mode };
         if self.view_mode == mode {
             return;
         }
         self.wheel_scroll.cancel();
         self.view_mode = mode;
-        self.recenter_grid |= mode == ViewMode::Icons;
+        self.recenter_grid |= self.grid_active();
         if mode != ViewMode::Details {
             self.tree_clear();
         }
@@ -3146,6 +3167,10 @@ impl Explorer {
 
     fn view_details(&mut self, _: &ViewDetails, _: &mut Window, cx: &mut Context<Self>) {
         self.pick_view_mode(ViewMode::Details, cx);
+    }
+
+    fn view_pictures(&mut self, _: &ViewPictures, _: &mut Window, cx: &mut Context<Self>) {
+        self.pick_view_mode(ViewMode::Pictures, cx);
     }
 
     fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
@@ -3177,6 +3202,9 @@ impl Explorer {
     }
 
     fn view_columns(&mut self, _: &ViewColumns, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.columns_on {
+            return;
+        }
         self.pick_view_mode(ViewMode::Columns, cx);
     }
 
@@ -3232,6 +3260,10 @@ impl Explorer {
         self.network_thumbnails = settings.network_thumbnails;
         self.place_names = settings.place_names.clone();
         self.tree_setting(settings.details_tree);
+        self.columns_on = settings.columns_view;
+        if !self.columns_on && self.view_mode == ViewMode::Columns {
+            self.set_view_mode(ViewMode::Details, cx);
+        }
         // New default sort/view: with per-folder memory on, folders without a remembered view
         // show the defaults and remembered ones keep theirs. With it off, tabs still on the old
         // defaults follow and tabs changed by hand keep theirs.
@@ -3295,6 +3327,9 @@ impl Explorer {
     }
 
     fn target(&self, step: Step, window: &Window) -> usize {
+        if self.gallery_active() {
+            return self.wall_step(step);
+        }
         let cur = self.current_cursor();
         // Grid view: up/down moves a whole row; page moves a screen of rows.
         let (stride, page) = if self.grid_active() {
@@ -3916,7 +3951,9 @@ impl Explorer {
         }
 
         // Scroll metrics count rows; a grid row holds several items.
-        let count = if self.grid_active() {
+        let count = if self.gallery_active() {
+            self.wall_rows()
+        } else if self.grid_active() {
             self.entry_count().div_ceil(self.grid_cols.max(1))
         } else {
             self.entry_count()

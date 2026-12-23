@@ -58,6 +58,11 @@ impl Command {
         (self.make)()
     }
 
+    /// Whether the palette and the shortcuts page list it: not a view that is turned off.
+    pub(crate) fn offered(&self, settings: &crate::settings::Settings) -> bool {
+        self.id != "view_columns" || settings.columns_view
+    }
+
     /// The name in the current language.
     pub(crate) fn label(&self) -> String {
         t!(self.name).into_owned()
@@ -299,6 +304,12 @@ pub(crate) static COMMANDS: &[Command] = &[
         EXPLORER,
         ["ctrl-shift-4"],
         crate::explorer::ViewIconsSmall
+    ),
+    command!(
+        "view_pictures",
+        EXPLORER,
+        ["ctrl-shift-5"],
+        crate::explorer::ViewPictures
     ),
     command!("view_columns", EXPLORER, [], crate::explorer::ViewColumns),
     command!("toggle_tree", EXPLORER, [], crate::explorer::ToggleTree),

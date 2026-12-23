@@ -130,6 +130,7 @@ pub(crate) fn encode(req: &Request) -> Vec<u8> {
                 Some(BenchMode::Startup) => "startup",
                 Some(BenchMode::Scroll) => "scroll",
                 Some(BenchMode::ScrollGrid) => "scroll-grid",
+                Some(BenchMode::ScrollPictures) => "scroll-pictures",
             };
             push_field(&mut w, &wide(bench));
             let out: Vec<u16> = open
@@ -167,6 +168,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Request> {
                 "" => None,
                 "scroll" => Some(BenchMode::Scroll),
                 "scroll-grid" => Some(BenchMode::ScrollGrid),
+                "scroll-pictures" => Some(BenchMode::ScrollPictures),
                 _ => Some(BenchMode::Startup),
             };
             let bench_out = as_path(fields.next()?);

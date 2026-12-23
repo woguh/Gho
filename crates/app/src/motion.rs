@@ -466,6 +466,13 @@ struct HeightState {
     tween: std::cell::RefCell<Option<Tween>>,
 }
 
+/// Draws the window once more after this frame, for a measurement taken while drawing it:
+/// `Window::refresh` does nothing during a draw. Only for a value that changed, never for one that
+/// merely differs, or the window would redraw forever.
+pub(crate) fn redraw_after(window: &Window) {
+    window.on_next_frame(|window, _| window.refresh());
+}
+
 /// Contents whose height eases when they grow or shrink, so what is below moves along instead of
 /// jumping. Clips while it is there: nothing inside may reach out of it.
 #[derive(IntoElement)]
@@ -518,7 +525,7 @@ impl gpui::RenderOnce for SmoothHeight {
                                 if state.natural.replace(Some(bounds.size.height))
                                     .is_some_and(|last| last != bounds.size.height)
                                 {
-                                    window.refresh();
+                                    redraw_after(window);
                                 }
                             },
                             |_, (), _, _| {},

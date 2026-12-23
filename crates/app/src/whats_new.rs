@@ -2,18 +2,13 @@
 //!
 //! The notes come from the English changelog built into the exe (`CHANGELOG.md`), so the
 //! page works offline and matches this build exactly. An
-//! RC or nightly build also carries its pending changesets (`build.rs`), since its changes aren't in
-//! the changelog yet.
+//! RC or nightly build shows what is under "Unreleased" there as its own changes.
 //!
 //! The first time a stable or RC build runs after an update, the page opens once
 //! (`Settings::whats_new_seen` remembers the version). Not on a first install, not for nightly
 //! builds (they come daily) or dev builds, and not when Settings › About turns it off. The page
 //! is in `workspace_whats_new.rs`.
 
-#[allow(
-    dead_code,
-    reason = "the half that writes changesets and changelogs is for xtask"
-)]
 #[path = "../../../tools/xtask/src/notes.rs"]
 mod notes;
 
@@ -23,31 +18,27 @@ use crate::build_info::{self, Channel};
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-/// Changesets of an RC or nightly build, separated by U+001E lines; empty otherwise.
-const PENDING: &str = include_str!(concat!(env!("OUT_DIR"), "/pending_changesets.txt"));
-
 /// English release notes, newest first.
 pub(crate) fn releases() -> Vec<Release> {
-    notes::parse_changelog(CHANGELOG)
+    let mut all = notes::parse_changelog(CHANGELOG);
+    all.retain(|r| r.version != notes::UNRELEASED);
+    all
 }
 
 /// This build's own changes when it is an RC or nightly (`None` for stable and dev builds).
 pub(crate) fn this_build() -> Option<Release> {
-    pending_release(PENDING, build_info::VERSION)
+    matches!(build_info::built_channel(), Some(Channel::Rc | Channel::Nightly))
+        .then(|| unreleased(CHANGELOG, build_info::VERSION))?
 }
 
-fn pending_release(pending: &str, version: &str) -> Option<Release> {
-    let changes: Vec<notes::ChangeText> = pending
-        .split("\n\u{1e}\n")
-        .filter_map(notes::ChangeText::parse)
-        .collect();
-    if changes.is_empty() {
-        return None;
-    }
+/// What `changelog` has under "Unreleased", as the notes of `version`.
+fn unreleased(changelog: &str, version: &str) -> Option<Release> {
+    let release = notes::parse_changelog(changelog)
+        .into_iter()
+        .find(|r| r.version == notes::UNRELEASED && !r.blocks.is_empty())?;
     Some(Release {
         version: version.to_string(),
-        date: None,
-        blocks: notes::parse_blocks(&notes::section(changes.iter())),
+        ..release
     })
 }
 
@@ -235,20 +226,18 @@ mod tests {
     }
 
     #[test]
-    fn an_rc_carries_its_english_changesets() {
-        let pending = "---\ndefault: minor\n---\n\nA feature\n\n\u{1e}\n---\ndefault: patch\n---\n\nA fix\n";
-        let r = pending_release(pending, "0.4.0-rc.1").unwrap();
+    fn an_rc_carries_the_unreleased_notes() {
+        let log = "# Changelog\n\n## Unreleased\n\n### Views\n\n- A feature\n\n## 0.3.0\n\n- Old\n";
+        let r = unreleased(log, "0.4.0-rc.1").unwrap();
         assert_eq!(r.version, "0.4.0-rc.1");
         assert_eq!(
             r.blocks,
             [
-                Block::Heading("Features".into()),
+                Block::Heading("Views".into()),
                 Block::Item("A feature".into()),
-                Block::Heading("Fixes".into()),
-                Block::Item("A fix".into()),
             ]
         );
-        assert_eq!(pending_release("", "0.4.0"), None);
+        assert_eq!(unreleased("# Changelog\n\n## 0.3.0\n\n- Old\n", "0.4.0"), None);
     }
 
     #[test]

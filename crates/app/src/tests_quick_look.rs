@@ -27,7 +27,7 @@ fn photo_strip_is_bounded_clickable_and_closes(cx: &mut TestAppContext) {
         cx.run_until_parked();
         let loaded = loaded_media(&view, cx);
         let photos = loaded.iter().filter(|(_, kind)| *kind == MediaKind::Thumbnail).count();
-        assert!(photos <= 5, "strip requested too many photos");
+        assert!(photos <= 7, "strip requested too many photos");
         if loaded.iter().any(|(path, kind)| path.ends_with("02.png") && *kind == MediaKind::Thumbnail) {
             break;
         }

@@ -209,12 +209,12 @@ impl<'de> serde::Deserialize<'de> for IconSize {
 }
 
 /// Where `steps` Ctrl+wheel notches (positive: larger) go from `view` at `size`. Columns view and
-/// moves that end where they started stay put (`None`).
+/// moves that end where they started stay put (`None`). Pictures stop at the smallest size.
 pub(crate) fn zoom(view: ViewMode, size: IconSize, steps: i32) -> Option<ZoomTarget> {
     // Details sits one notch below small icons (`None` here).
     let start = match view {
         ViewMode::Details => None,
-        ViewMode::Icons => Some(size),
+        ViewMode::Icons | ViewMode::Pictures => Some(size),
         ViewMode::Columns => return None,
     };
     let mut at = start;
@@ -223,7 +223,7 @@ pub(crate) fn zoom(view: ViewMode, size: IconSize, steps: i32) -> Option<ZoomTar
         at = if steps > 0 {
             Some(at.map_or(IconSize::SMALL, |s| s.larger().unwrap_or(s)))
         } else {
-            at.and_then(IconSize::smaller)
+            at.and_then(IconSize::smaller).or(if view == ViewMode::Pictures { at } else { None })
         };
     }
     (at != start).then(|| at.map_or(ZoomTarget::Details, ZoomTarget::Icons))
@@ -239,10 +239,11 @@ impl Explorer {
     pub(super) fn advance_zoom(&mut self, window: &Window) {
         let Some((from, start)) = self.icon_transition else { return };
         let t = start.elapsed().as_secs_f32() / crate::motion::FAST.as_secs_f32();
-        if t >= 1. || !crate::motion::enabled() || self.view_mode != ViewMode::Icons {
+        if t >= 1. || !crate::motion::enabled() || !self.grid_active() {
             self.icon_frame = None;
             self.icon_transition = None;
-            self.recenter_grid = true;
+            // The wall keeps its place by itself.
+            self.recenter_grid |= self.view_mode != ViewMode::Pictures;
             return;
         }
         let value = f32::from(from.0)
@@ -253,13 +254,23 @@ impl Explorer {
 
     /// The user picked an icon size: show Icons at that size and remember it for this folder.
     pub(crate) fn pick_icon_size(&mut self, size: IconSize, cx: &mut Context<Self>) {
-        if self.view_mode == ViewMode::Icons && self.icon_size == size {
+        self.pick_size_in(ViewMode::Icons, size, cx);
+    }
+
+    /// The size slider and Ctrl+wheel: the view stays, unless it has no sizes.
+    pub(crate) fn resize_items(&mut self, size: IconSize, cx: &mut Context<Self>) {
+        let mode = if self.grid_active() { self.view_mode } else { ViewMode::Icons };
+        self.pick_size_in(mode, size, cx);
+    }
+
+    fn pick_size_in(&mut self, mode: ViewMode, size: IconSize, cx: &mut Context<Self>) {
+        if self.view_mode == mode && self.icon_size == size {
             return;
         }
         let from = self.icon_frame.unwrap_or(self.icon_size);
-        let tween = self.view_mode == ViewMode::Icons && crate::motion::enabled()
+        let tween = self.view_mode == mode && crate::motion::enabled()
             && from.0.abs_diff(size.0) > IconSize::GRAIN;
-        if self.view_mode != ViewMode::Icons {
+        if self.view_mode != mode {
             self.view_cue.fire();
         }
         self.set_icon_size(size);
@@ -267,7 +278,7 @@ impl Explorer {
             self.icon_transition = Some((from, std::time::Instant::now()));
             self.icon_frame = Some(from);
         }
-        self.set_view_mode(ViewMode::Icons, cx);
+        self.set_view_mode(mode, cx);
         self.remember_folder_view(cx);
         cx.notify();
     }
@@ -338,7 +349,7 @@ impl Explorer {
         // Clamped by `zoom` anyway; a wheel never sends anywhere near i32's range.
         let steps = whole.clamp(-16., 16.) as i32;
         match zoom(self.view_mode, self.icon_size, steps) {
-            Some(ZoomTarget::Icons(size)) => self.pick_icon_size(size, cx),
+            Some(ZoomTarget::Icons(size)) => self.resize_items(size, cx),
             Some(ZoomTarget::Details) => {
                 self.set_view_mode(ViewMode::Details, cx);
                 self.remember_folder_view(cx);
@@ -387,10 +398,14 @@ impl Explorer {
             .on_action(cx.listener(Self::view_icons_small))
             .on_action(cx.listener(Self::toggle_tree))
             .on_action(cx.listener(Self::view_columns))
+            .on_action(cx.listener(Self::view_pictures))
     }
 
     /// Decode size for grid thumbnails at the current icon size and display scale.
     pub(crate) fn thumbnail_px(&self) -> u32 {
+        if self.gallery_active() {
+            return self.gallery_thumbnail_px();
+        }
         arke_core::thumbs::source_size(f32::from(self.icon_size.tile().image), self.ui_scale)
     }
 }
@@ -425,6 +440,8 @@ mod tests {
         assert_eq!(zoom(details, S::LARGE, -1), None, "Details is the smallest");
         assert_eq!(zoom(details, S::LARGE, 3), Some(Z::Icons(S::MEDIUM)));
         assert_eq!(zoom(ViewMode::Columns, S::LARGE, 1), None);
+        assert_eq!(zoom(ViewMode::Pictures, S::SMALL, -3), None, "never out of the pictures");
+        assert_eq!(zoom(ViewMode::Pictures, S::MEDIUM, -9), Some(ZoomTarget::Icons(S::SMALL)));
     }
 
     #[test]

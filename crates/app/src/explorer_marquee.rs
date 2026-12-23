@@ -126,7 +126,12 @@ impl Explorer {
         let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
         let len = view.len();
         let mut hits: Vec<usize> = Vec::new();
-        if self.view_mode == ViewMode::Icons {
+        if self.gallery_active() {
+            let (left, top) = (theme::s_8(), theme::s_4());
+            if let Some(wall) = self.wall() {
+                hits = wall.within(x0 - left..x1 - left, y0 - top..y1 - top);
+            }
+        } else if self.view_mode == ViewMode::Icons {
             let cols = self.grid_cols.max(1);
             let top = theme::s_4();
             let tile = self.tile();

@@ -6,8 +6,10 @@
 //! `HKCU\...\Explorer\SessionInfo\<session>\DirectLaunchHandlers` (`microsoft.windows.explorer`)
 //! and never looks at the verb, so the registration is in place but File Explorer opens anyway.
 //!
-//! Only on those PCs, and only while Gho keeps running in the background, a low-level keyboard
-//! hook takes Win+E before Explorer sees it and opens an Gho window instead. Nothing flashes:
+//! Only on those PCs, and only while Gho runs, a low-level keyboard hook takes Win+E before
+//! Explorer sees it and opens a Gho window instead. That makes the switch useless while Gho is
+//! closed, so turning it on there also keeps Gho in the background and starts it with Windows
+//! ([`switch`]). Nothing flashes:
 //! Explorer never gets the key. The hook looks at nothing but the E key while a Windows key is
 //! held; every other key goes straight on, and nothing is recorded. When Gho isn't running, or
 //! the foreground window belongs to an elevated program (Windows doesn't pass its keys to the
@@ -45,6 +47,23 @@ const VK_MENU: u16 = 0x12;
 /// so releasing Win doesn't open Start.
 const VK_MASK: u16 = 0xE8;
 
+/// What [`direct_launch_active`] last found, for the settings page.
+static DIRECT_LAUNCH: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn needs_gho_running() -> bool {
+    DIRECT_LAUNCH.load(Ordering::Relaxed)
+}
+
+/// Flips "Use Gho for Win+E". `running`: Win+E only reaches Gho while it runs, so what keeps it
+/// running comes along; turning the switch off leaves those as they are.
+pub(crate) const fn switch(settings: &mut crate::settings::Settings, running: bool) {
+    settings.win_e_opens_arke = !settings.win_e_opens_arke;
+    if settings.win_e_opens_arke && running {
+        settings.keep_running = true;
+        settings.autostart = true;
+    }
+}
+
 /// Whether this PC sends Win+E through File Explorer's direct launch path (see the module docs).
 /// Read only; the value is rewritten by Windows each time Explorer starts.
 pub(crate) fn direct_launch_active() -> bool {
@@ -68,7 +87,9 @@ pub(crate) fn direct_launch_active() -> bool {
             None,
         )
     };
-    code == ERROR_SUCCESS
+    let active = code == ERROR_SUCCESS;
+    DIRECT_LAUNCH.store(active, Ordering::Relaxed);
+    active
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -287,6 +308,19 @@ mod tests {
         assert!(got.is_ok(), "the hook should have taken Win+E");
         assert!(rx.try_recv().is_err(), "once, not per repeat or release");
         assert!(!E_TAKEN.load(Ordering::SeqCst), "the E release was seen");
+    }
+
+    #[test]
+    fn the_switch_keeps_gho_running_only_where_win_e_needs_it() {
+        let mut s = crate::settings::Settings::default();
+        switch(&mut s, false);
+        assert!(s.win_e_opens_arke && !s.keep_running && !s.autostart);
+        switch(&mut s, true);
+        assert!(!s.win_e_opens_arke && !s.keep_running, "turning it off adds nothing");
+        switch(&mut s, true);
+        assert!(s.win_e_opens_arke && s.keep_running && s.autostart);
+        switch(&mut s, true);
+        assert!(!s.win_e_opens_arke && s.keep_running && s.autostart, "and takes nothing away");
     }
 
     fn run_keys(events: &[(u16, bool)], held: &[u16]) -> Vec<Verdict> {

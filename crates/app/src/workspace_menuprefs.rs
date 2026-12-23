@@ -492,7 +492,7 @@ fn preview_menu(s: &Settings) -> AnyElement {
     let editor_name = editor.as_ref().map_or("VS Code", |app| app.name.as_str());
     let editor_icon = editor.as_ref().and_then(|app| app.icon.clone());
     // (key, icon, label). Rows with key `None` are always shown; an empty label is a separator.
-    let rows: [(Option<&str>, Option<Icon>, String); 21] = [
+    let rows: [(Option<&str>, Option<Icon>, String); 24] = [
         (None, Some(Icon::Open), t!("menu.open").into_owned()),
         (
             Some("new_tab"),
@@ -528,6 +528,16 @@ fn preview_menu(s: &Settings) -> AnyElement {
             Some(Icon::Zip),
             t!("menu.compress", name = "Photos.zip").into_owned(),
         ),
+        (
+            None,
+            Some(Icon::FolderPlus),
+            t!("menu.move_to_new_folder").into_owned(),
+        ),
+        (
+            None,
+            Some(Icon::External),
+            t!("menu.create_shortcut").into_owned(),
+        ),
         (None, None, String::new()),
         (
             Some("new_window"),
@@ -549,6 +559,7 @@ fn preview_menu(s: &Settings) -> AnyElement {
             Some(Icon::CopyPath),
             t!("menu.copy_relative_path").into_owned(),
         ),
+        (None, Some(Icon::Tag), "Tags…".to_owned()),
         (
             Some("reveal"),
             Some(Icon::Explorer),
@@ -562,7 +573,7 @@ fn preview_menu(s: &Settings) -> AnyElement {
         (None, None, String::new()),
         (
             Some("more_options"),
-            None,
+            Some(Icon::More),
             t!("menu.more_options").into_owned(),
         ),
         (None, None, String::new()),
@@ -649,18 +660,27 @@ fn preview_menu(s: &Settings) -> AnyElement {
         .border_color(theme::line())
         .flex()
         .justify_around()
-        .children([Icon::Cut, Icon::Copy, Icon::Rename, Icon::Trash].map(|i| {
+        .children([
+            (Icon::Cut, t!("menu.cut")),
+            (Icon::Copy, t!("menu.copy")),
+            (Icon::Rename, t!("menu.rename")),
+            (Icon::Trash, t!("menu.delete")),
+        ].map(|(i, name)| {
             div()
-                .size(crate::theme::scaled_px(28.))
+                .py(theme::s_4())
                 .flex()
+                .flex_col()
                 .items_center()
-                .justify_center()
+                .gap(theme::s_4())
+                .text_size(theme::fs_11())
+                .text_color(theme::text_muted())
                 .child(
                     svg()
                         .path(i.path())
                         .size(theme::icon_sm())
                         .text_color(theme::text_muted()),
                 )
+                .child(name.into_owned())
         }));
     div()
         .py(theme::s_4())

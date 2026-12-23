@@ -104,7 +104,7 @@ fn measure(cell: &Rc<Cell<Bounds<Pixels>>>) -> AnyElement {
     canvas(
         move |b, window, _| {
             if cell.replace(b) != b {
-                window.refresh();
+                crate::motion::redraw_after(window);
             }
         },
         |_, (), _, _| {},

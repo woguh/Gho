@@ -7,7 +7,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # The workspace has two binaries (gho, gho-indexd)
 gho = "run --bin gho"
 lint = "clippy --workspace --all-targets -- -D warnings"
-# Release tooling: changesets, versioning, packaging, publishing (see RELEASING.md)
+# Release tooling: versioning, packaging, publishing (see RELEASING.md)
 xtask = "run -q -p xtask --"
 
 # Versions published less than a week ago are skipped when resolving (unless already in

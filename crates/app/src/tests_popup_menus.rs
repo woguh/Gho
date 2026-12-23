@@ -582,9 +582,9 @@ fn the_path_bar_folder_menu_closes_when_its_chevron_is_pressed_again(cx: &mut Te
     fs.insert_dir(r"C:\a\b", vec![file("x.txt", 1)]);
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\a\b");
     wait_until(cx, &view, "load", loaded(r"C:\a\b"));
-    // "C:", "a", "b": the › before "b" starts its crumb.
-    let crumb = cx.debug_bounds("crumb-2").expect("crumb drawn");
-    let chevron = gpui::point(crumb.left() + px(10.), crumb.center().y);
+    // "C:", "a", "b": the › after "a" ends its crumb.
+    let crumb = cx.debug_bounds("crumb-1").expect("crumb drawn");
+    let chevron = gpui::point(crumb.right() - px(8.), crumb.center().y);
     let open =
         |cx: &mut VisualTestContext| view.update(cx, |v, _| v.path_popup_for_test().is_some());
     cx.simulate_click(chevron, Modifiers::none());

@@ -18,7 +18,7 @@ const fn duration_ms(icon: Icon) -> u64 {
         Settings | KfDownload => 600,
         Refresh | Cut | Copy | KfMusic | Drive | Theme | Terminal | Cloud => 450,
         ArrowLeft | ArrowRight | ArrowUp | Plus => 280,
-        Search | Pin | Rename | ViewGrid | ViewList | KfDocuments | KfVideos | More | Menu | Bolt | Power
+        Search | Pin | Rename | ViewGrid | ViewPictures | ViewList | KfDocuments | KfVideos | More | Menu | Bolt | Power
         | OpenWith | GitHub => 400,
         Sidebar | FolderPlus | Paste | CopyPath | Undo | Redo | ViewColumns | Preview | Split
         | Sort | Filter | KfHome | KfDesktop | KfPictures | Folder | Info
@@ -382,6 +382,12 @@ fn pose(icon: Icon, i: usize, t: f32) -> Pose {
             );
             p.sy = p.sx;
         }
+        ViewPictures => {
+            // The tiles settle into place one after another, from above and below.
+            let v = pulse(offset(t, i, 0.14, 4));
+            p.dy = if i == 0 || i == 2 { -1.6 * v } else { 1.6 * v };
+            p.alpha = 1. - 0.35 * v;
+        }
         ViewList => {
             p.x = 2.;
             p.sx = 1. - 0.45 * pulse(offset(t, i, 0.16, 3));
@@ -593,6 +599,7 @@ mod tests {
         Icon::ViewGrid,
         Icon::ViewList,
         Icon::ViewColumns,
+        Icon::ViewPictures,
         Icon::Preview,
         Icon::Split,
         Icon::Sort,

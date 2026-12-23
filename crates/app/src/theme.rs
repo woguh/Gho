@@ -1103,10 +1103,19 @@ pub(crate) fn scrim() -> Rgba {
 pub(crate) fn scrim_strong() -> Rgba {
     alpha(p().veil, if is_dark() { 0.55 } else { 0.40 })
 }
+/// Black over a picture, under white text or a white icon. The same in every theme.
+pub(crate) fn picture_shade(strength: f32) -> Rgba {
+    alpha(gpui::rgb(0x000000), strength)
+}
 /// Quick Look's stage behind images and PDF pages: the frame color, a step below the card, so
 /// media edges stay visible without a border.
 pub(crate) fn stage() -> Rgba {
     p().ground
+}
+/// The two squares of the checkerboard behind a see-through picture that would be lost on
+/// [`stage`]: far enough from it, and from black and white.
+pub(crate) fn checker() -> (Rgba, Rgba) {
+    (mix(stage(), text(), 0.5), mix(stage(), text(), 0.56))
 }
 pub(crate) fn clear() -> Rgba {
     alpha(p().ink, 0.)
@@ -1207,6 +1216,22 @@ pub(crate) fn diff_unique() -> Rgba {
 pub(crate) fn diff_changed() -> Rgba {
     p().diff_changed
 }
+/// `color` as an accent on [`paper`]: its own hue, lighter (or darker, in the light theme) until it
+/// stands out there.
+pub(crate) fn accent_from(color: Rgba) -> Rgba {
+    let (ink, ground) = (text(), Rgba { a: 1., ..paper() });
+    (0..20)
+        .map(|step| mix(color, ink, step as f32 * 0.05))
+        .find(|c| contrast(*c, ground) >= 4.5)
+        .unwrap_or(ink)
+}
+
+/// What to draw in on a fill of `color`: black or white, whichever reads better.
+pub(crate) fn on_color(color: Rgba) -> Rgba {
+    let (black, white) = (hex(0x00_0000), hex(0xff_ffff));
+    if contrast(black, color) >= contrast(white, color) { black } else { white }
+}
+
 /// Fill behind a folder compare badge, from its text color.
 pub(crate) const fn diff_wash(color: Rgba) -> Rgba {
     alpha(color, 0.12)

@@ -50,7 +50,7 @@ pub(crate) static THUMBNAIL_LOADS: std::sync::atomic::AtomicUsize =
 /// Compressed thumbnails shared in memory by every window.
 fn thumb_cache() -> &'static ThumbCache {
     static CACHE: OnceLock<ThumbCache> = OnceLock::new();
-    CACHE.get_or_init(|| ThumbCache::new(COMPRESSED_BUDGET, None))
+    CACHE.get_or_init(|| ThumbCache::new(COMPRESSED_BUDGET))
 }
 
 #[cfg(test)]
@@ -84,8 +84,10 @@ pub(crate) struct MediaKey {
     modified: Option<SystemTime>,
     size: u64,
     pub(crate) kind: MediaKind,
-    /// Longest side to decode a thumbnail at; 0 for system icons.
+    /// Longest side to decode a thumbnail at, or its width with `wall`; 0 for system icons.
     px: u32,
+    /// A photo for the Pictures view, sized and cut for its column.
+    wall: bool,
 }
 
 /// Per extension: whether the registered icon is the file itself (so no type icon exists), as
@@ -174,6 +176,7 @@ impl MediaKey {
                 size: entry.size,
                 kind: MediaKind::SystemIcon,
                 px: 0,
+                wall: false,
             });
         }
         if let Some(key) = Self::type_icon(entry) {
@@ -197,6 +200,7 @@ impl MediaKey {
             size: entry.size,
             kind,
             px,
+            wall: false,
         })
     }
 
@@ -213,7 +217,13 @@ impl MediaKey {
             size: 0,
             kind: MediaKind::SystemIcon,
             px: 0,
+            wall: false,
         })
+    }
+
+    /// The key for the same photo in the Pictures view, in a column `width` pixels wide.
+    pub(crate) fn on_wall(self, width: u32) -> Self {
+        Self { px: width, wall: true, ..self }
     }
 
     /// A local folder preview in the icon grid, independently of the photo load queue.
@@ -234,6 +244,7 @@ impl MediaKey {
             size: 0,
             kind: MediaKind::FolderPreview,
             px: 128,
+            wall: false,
         })
     }
 
@@ -248,6 +259,7 @@ impl MediaKey {
             modified: self.modified,
             size: self.size,
             px: self.px,
+            wall: self.wall,
         }
     }
 }
@@ -302,6 +314,8 @@ pub(crate) struct MediaPage {
     pub dir: PathBuf,
     pub range: std::ops::Range<usize>,
     pub px: Option<u32>,
+    /// Column width of the Pictures view.
+    pub wall: Option<u32>,
     pub allowed: bool,
     pub backwards: bool,
     pub slots: Vec<Option<usize>>,
@@ -405,7 +419,14 @@ impl MediaStore {
                 let thumb = thumb_cache().load(&key.thumb_key(), || {
                     fs.read(&key.path, MAX_THUMBNAIL_SOURCE)
                         .ok()
-                        .and_then(|bytes| decoder.decode(&bytes, key.px.max(1)).ok())
+                        .and_then(|bytes| {
+                            let px = key.px.max(1);
+                            if key.wall {
+                                decoder.decode_wall(&bytes, px).ok()
+                            } else {
+                                decoder.decode(&bytes, px).ok()
+                            }
+                        })
                 });
                 let _ = tx.send(MediaEvent::Loaded(key.clone(), thumb.and_then(prepare)));
             })
@@ -724,8 +745,8 @@ impl MediaStore {
         self.bytes
     }
 
-    /// With no window open: frees decoded images and the in-memory compressed thumbnails. The
-    /// disk cache stays, so the next window gets its thumbnails back without decoding again.
+    /// With no window open: frees decoded images and the compressed thumbnails; the
+    /// next window decodes its own again.
     pub(crate) fn release_all(cx: &mut App) {
         if let Some(store) = cx.try_global::<GlobalMedia>().map(|g| g.0.clone()) {
             store.update(cx, |store, cx| store.drop_decoded(cx));
@@ -891,6 +912,13 @@ impl MediaStore {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |this, cx| this.evict(cx)));
         }
+    }
+
+    /// Which items of the page were tried and have no picture.
+    pub(crate) fn page_failed(&self) -> Vec<bool> {
+        self.page.iter().flat_map(|page| &page.slots).map(|slot| {
+            slot.and_then(|i| self.cache.get(self.main_wanted.get(i)?)).is_some_and(Option::is_none)
+        }).collect()
     }
 
     /// Resolve the latest worker results even if a redraw reused the same slots.

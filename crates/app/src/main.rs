@@ -3,7 +3,7 @@
 //! Usage:
 //!   arke [path]
 //!   arke --new-window [path]    a window of its own even when Settings › "Single window" is on
-//!   arke <path> --bench startup|scroll|scroll-grid [--bench-out file]
+//!   arke <path> --bench startup|scroll|scroll-grid|scroll-pictures [--bench-out file]
 //!   arke --bench index [--bench-out file]   build the search index headless, report time and
 //!                                           memory (see `bench_index.rs`)
 //!   arke --no-resident [path]   don't use or become the resident process
@@ -204,6 +204,7 @@ fn parse_args_from(mut it: impl Iterator<Item = std::ffi::OsString>) -> Args {
                     Some("index") => BenchArg::Index,
                     Some("scroll") => BenchArg::Window(BenchMode::Scroll),
                     Some("scroll-grid") => BenchArg::Window(BenchMode::ScrollGrid),
+                    Some("scroll-pictures") => BenchArg::Window(BenchMode::ScrollPictures),
                     _ => BenchArg::Window(BenchMode::Startup),
                 });
             }
@@ -838,10 +839,10 @@ fn follow_takeover_setting(
 }
 
 /// "Win+E opens Gho too" on PCs where Windows sends Win+E straight to File Explorer instead of
-/// asking the registration (`win_e_hook.rs`, #34): while the setting is on and Gho stays in the
-/// background, a keyboard hook takes Win+E there. Everywhere else the registration does the job and
-/// no hook runs. Windows can switch that path on or off when Explorer restarts, so it is looked at
-/// again every half minute (one registry read, off the UI thread).
+/// asking the registration (`win_e_hook.rs`, #34): while the setting is on and Gho runs, a keyboard
+/// hook takes Win+E there. Everywhere else the registration does the job and no hook runs. Windows
+/// can switch that path on or off when Explorer restarts, so it is looked at again every half
+/// minute (one registry read, off the UI thread).
 fn follow_win_e_hook(
     store: &gpui::Entity<settings::SettingsStore>,
     services: &Services,
@@ -875,10 +876,7 @@ fn follow_win_e_hook(
                 return;
             }
             let s = &store.settings;
-            let wanted = s.open_folders_in_arke
-                && s.win_e_opens_arke
-                && s.keep_running
-                && direct_launch.get();
+            let wanted = s.open_folders_in_arke && s.win_e_opens_arke && direct_launch.get();
             let mut hook = hook.borrow_mut();
             if wanted && hook.is_none() {
                 *hook = win_e_hook::Hook::start(tx.clone());

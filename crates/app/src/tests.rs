@@ -29,6 +29,8 @@ use crate::workspace::{CloseTab, NewTab, Workspace};
 
 #[path = "tests_archive_password.rs"]
 mod archive_password;
+#[path = "tests_gallery.rs"]
+mod gallery;
 #[path = "tests_choose.rs"]
 mod choosing;
 #[path = "tests_column_view.rs"]
@@ -1118,6 +1120,15 @@ fn setup<'a>(
     });
     let view = host.read_with(cx, |host, _| host.view.clone());
     (view, cx)
+}
+
+/// The Columns view is only there with its setting on.
+fn columns_view_on(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.columns_view = true, cx));
+    });
+    cx.run_until_parked();
 }
 
 /// One pane under the title row with its search box, as the window draws it.
@@ -6414,6 +6425,7 @@ fn column_view_moves_with_arrows_and_lists_the_parent(cx: &mut TestAppContext) {
     fs.insert_many(r"C:\m\two", 1);
     let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\m\one");
     wait_until(cx, &view, "load", loaded(r"C:\m\one"));
+    columns_view_on(cx);
     cx.dispatch_action(crate::explorer::ViewColumns);
     // The left column lists the parent, sorted like the middle column (folders first,
     // case-insensitive).
@@ -7258,6 +7270,7 @@ fn downloads_grouping_tracks_known_path_sort_filter_and_view(cx: &mut TestAppCon
     cx.dispatch_action(crate::explorer::ViewIcons);
     cx.run_until_parked();
     assert!(view.update(cx, |v, _| v.grid_groups().is_some()));
+    columns_view_on(cx);
     cx.dispatch_action(crate::explorer::ViewColumns);
     cx.run_until_parked();
     assert_eq!(view.update(cx, |v, _| v.groups().unwrap().rows.len()), 6);
@@ -9370,6 +9383,7 @@ fn click_to_rename_in_icons_and_column_views(cx: &mut TestAppContext) {
         if what == "icons" {
             cx.dispatch_action(crate::explorer::ViewIcons);
         } else {
+            columns_view_on(cx);
             cx.dispatch_action(crate::explorer::ViewColumns);
         }
         cx.run_until_parked();

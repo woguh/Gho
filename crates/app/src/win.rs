@@ -2064,6 +2064,54 @@ pub(crate) fn total_size(sources: &[PathBuf]) -> Option<u64> {
     Some(total)
 }
 
+/// Title, artist and album from a sound file's tags, as Windows reads them. Opens the file: call
+/// from a background thread.
+pub(crate) fn audio_tags(path: &Path) -> crate::audio_preview::Tags {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Storage::EnhancedStorage::{
+        PKEY_Music_AlbumTitle, PKEY_Music_Artist, PKEY_Title,
+    };
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName,
+    };
+    let name = wide(path.as_os_str());
+    // SAFETY: initializes COM on this background thread; the property handler needs it.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    let store = unsafe {
+        SHGetPropertyStoreFromParsingName::<_, _, IPropertyStore>(
+            PCWSTR(name.as_ptr()),
+            None,
+            GPS_DEFAULT,
+        )
+    };
+    let read = |key: PROPERTYKEY| -> gpui::SharedString {
+        let Ok(store) = &store else { return Default::default() };
+        // SAFETY: the store is valid; the string Windows allocates is copied, then freed here.
+        unsafe {
+            let Ok(value) = store.GetValue(&raw const key) else { return Default::default() };
+            let Ok(text) = PropVariantToStringAlloc(&raw const value) else {
+                return Default::default();
+            };
+            let copy = text.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(text.as_ptr().cast()));
+            copy.trim().to_owned().into()
+        }
+    };
+    let tags = crate::audio_preview::Tags {
+        title: read(PKEY_Title),
+        artist: read(PKEY_Music_Artist),
+        album: read(PKEY_Music_AlbumTitle),
+    };
+    drop(store);
+    if com.is_ok() {
+        // SAFETY: pairs with the successful CoInitializeEx above; the store is released.
+        unsafe { CoUninitialize() };
+    }
+    tags
+}
+
 /// Fixed drive roots (`C:\`). Only asks for the drive type, no disk access; fine on the UI thread.
 pub(crate) fn fixed_drive_roots() -> Vec<PathBuf> {
     // SAFETY: no arguments; reads the current drive letter bitmask.

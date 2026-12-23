@@ -19,6 +19,8 @@ pub(crate) enum BenchMode {
     Scroll,
     /// Scroll the large-icon grid while thumbnails load in the background.
     ScrollGrid,
+    /// The same in the Pictures view.
+    ScrollPictures,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +100,7 @@ impl Bench {
                 }
             }
             Phase::Scrolling => {
-                self.scroll_ix += if self.mode == BenchMode::ScrollGrid {
+                self.scroll_ix += if matches!(self.mode, BenchMode::ScrollGrid | BenchMode::ScrollPictures) {
                     GRID_SCROLL_STEP
                 } else {
                     SCROLL_STEP
