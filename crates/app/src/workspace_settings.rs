@@ -3180,7 +3180,7 @@ impl TileLook {
     /// The custom theme in this color, always a dark one.
     fn custom(rgb: u32) -> Self {
         let (frame, paper) = theme::custom_preview(rgb);
-        Self { frame, paper, ..Self::mode(Some(DarkShade::Gray), false) }
+        Self { frame, paper, ..Self::mode(Some(DarkShade::Dark), false) }
     }
 
     /// The light or dark theme, whatever the current one is.
@@ -3345,8 +3345,8 @@ fn theme_section(
     ];
     options.extend(
         [
-            DarkShade::Black,
-            DarkShade::Gray,
+            DarkShade::Dark,
+            DarkShade::DarkGray,
             DarkShade::Midnight,
             DarkShade::Pine,
             DarkShade::Plum,
@@ -3542,8 +3542,8 @@ fn theme_label(mode: ThemeMode, shade: DarkShade) -> String {
         (ThemeMode::System, _) => t!("settings.theme_system"),
         (ThemeMode::Light, _) => t!("settings.theme_light"),
         (ThemeMode::Custom, _) => t!("settings.theme_custom"),
-        (ThemeMode::Dark, DarkShade::Black) => t!("settings.theme_dark"),
-        (ThemeMode::Dark, DarkShade::Gray) => t!("settings.theme_gray"),
+        (ThemeMode::Dark, DarkShade::Dark) => t!("settings.theme_dark"),
+        (ThemeMode::Dark, DarkShade::DarkGray) => t!("settings.theme_gray"),
         (ThemeMode::Dark, DarkShade::Midnight) => t!("settings.theme_midnight"),
         (ThemeMode::Dark, DarkShade::Pine) => t!("settings.theme_pine"),
         (ThemeMode::Dark, DarkShade::Plum) => t!("settings.theme_plum"),

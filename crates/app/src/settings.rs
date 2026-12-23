@@ -162,9 +162,13 @@ impl From<Tint> for String {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DarkShade {
+    /// Charcoal. Stored as "gray", the name it had before 2.1.1, so saved choices keep their color.
     #[default]
-    Black,
-    Gray,
+    #[serde(rename = "gray")]
+    Dark,
+    /// #464646. Stored as "black" for the same reason.
+    #[serde(rename = "black")]
+    DarkGray,
     Midnight,
     Pine,
     Plum,
@@ -695,7 +699,7 @@ impl Default for Settings {
             window_blur: DEFAULT_WINDOW_BLUR,
             window_blur_color: None,
             glass: GlassLevels::default(),
-            dark_shade: DarkShade::Black,
+            dark_shade: DarkShade::Dark,
             sidebar_collapsed: false,
             font: String::new(),
             added_fonts: Vec::new(),
@@ -1819,14 +1823,17 @@ mod tests {
         assert!(old.shortcuts.is_empty() && old.recent_commands.is_empty());
     }
 
-    /// Missing shade uses Gho’s standard Dark theme, and explicit alternatives are kept.
+    /// A missing shade means Dark, and saved choices keep the color they had under their old names.
     #[test]
     fn dark_shade_defaults_to_dark() {
         let old = parse_settings(br#"{"theme": "dark"}"#, Path::new("settings.json")).unwrap();
-        assert_eq!(old.dark_shade, DarkShade::Black);
+        assert_eq!(old.dark_shade, DarkShade::Dark);
         let gray =
             parse_settings(br#"{"dark_shade": "gray"}"#, Path::new("settings.json")).unwrap();
-        assert_eq!(gray.dark_shade, DarkShade::Gray);
+        assert_eq!(gray.dark_shade, DarkShade::Dark);
+        let black =
+            parse_settings(br#"{"dark_shade": "black"}"#, Path::new("settings.json")).unwrap();
+        assert_eq!(black.dark_shade, DarkShade::DarkGray);
     }
 
     /// Settings from before 0.7 kept one window's tabs and the last placement: they become the one

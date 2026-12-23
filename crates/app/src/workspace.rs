@@ -769,7 +769,7 @@ pub(crate) fn apply_theme(
         .then_some(look.custom_theme_color)
         .flatten();
     theme::set_dark_shade(if custom.is_some() {
-        crate::settings::DarkShade::Gray
+        crate::settings::DarkShade::Dark
     } else {
         look.dark_shade
     });

@@ -2,6 +2,12 @@
 
 What changed in each version of Gho, newest first.
 
+## Unreleased
+
+### Themes
+
+- Dark is now the darker charcoal theme, and Dark gray is #464646. The names were the other way round. The color you already use stays the same, and new installs start with Dark.
+
 ## 2.1.0 (2026-12-22)
 
 ### Pictures view

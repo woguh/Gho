@@ -480,9 +480,9 @@ pub(crate) const LIGHT: Palette = Palette {
     kind_c: 0.15,
 };
 
-/// Dark gray keeps the frame darker than the file pane. The colored presets
+/// Dark, the default: the frame is darker than the file pane. The colored presets
 /// inherit its neutral text and control weights.
-pub(crate) const GRAY: Palette = Palette {
+pub(crate) const DARK: Palette = Palette {
     ground: hex(0x191919),
     surface: hex(0x272727),
     // Floating layers sit clearly above the paper.
@@ -511,8 +511,8 @@ pub(crate) const GRAY: Palette = Palette {
     kind_c: 0.12,
 };
 
-/// Default Dark preset. Keep the file pane distinct from the frame.
-pub(crate) const DARK: Palette = Palette {
+/// Dark gray: a lighter #464646 frame around a darker file pane.
+pub(crate) const DARK_GRAY: Palette = Palette {
     ground: hex(0x464646),
     surface: hex(0x303030),
     overlay: hex(0x505050),
@@ -527,7 +527,7 @@ pub(crate) const DARK: Palette = Palette {
     a_wash: 0.05,
     a_wash_strong: 0.09,
     a_signal_wash: 0.10,
-    ..GRAY
+    ..DARK
 };
 
 const MIDNIGHT: Palette = Palette {
@@ -537,7 +537,7 @@ const MIDNIGHT: Palette = Palette {
     ink: hex(0xe2ecfa),
     signal: hex(0x8abaff),
     on_signal: hex(0x101a2c),
-    ..GRAY
+    ..DARK
 };
 
 const PINE: Palette = Palette {
@@ -547,7 +547,7 @@ const PINE: Palette = Palette {
     ink: hex(0xe0eee6),
     signal: hex(0x73d9ad),
     on_signal: hex(0x0d2017),
-    ..GRAY
+    ..DARK
 };
 
 const PLUM: Palette = Palette {
@@ -557,15 +557,15 @@ const PLUM: Palette = Palette {
     ink: hex(0xece3f4),
     signal: hex(0xd1a7f2),
     on_signal: hex(0x22162e),
-    ..GRAY
+    ..DARK
 };
 
-const DARK_PALETTES: [Palette; 5] = [DARK, GRAY, MIDNIGHT, PINE, PLUM];
-const DARK_SELECTION: f32 = 0.11;
-const GRAY_SELECTION: f32 = 0.13;
+const DARK_PALETTES: [Palette; 5] = [DARK, DARK_GRAY, MIDNIGHT, PINE, PLUM];
+const SHADE_SELECTION: f32 = 0.11;
+const DARK_SELECTION: f32 = 0.13;
 
 static IS_DARK: AtomicBool = AtomicBool::new(false);
-static DARK_SHADE: AtomicU32 = AtomicU32::new(DarkShade::Black as u32);
+static DARK_SHADE: AtomicU32 = AtomicU32::new(DarkShade::Dark as u32);
 static BLUR_TINT: AtomicU32 = AtomicU32::new(0);
 static TRANSPARENCY: AtomicU32 = AtomicU32::new(0);
 /// Bumped on every mode or accent change. Each window remembers the version it drew and repaints fully on mismatch.
@@ -1027,10 +1027,10 @@ pub(crate) fn selection() -> Rgba {
     alpha(
         p().ink,
         if is_dark() {
-            if DARK_SHADE.load(Ordering::Relaxed) == DarkShade::Gray as u32 {
-                GRAY_SELECTION
-            } else {
+            if DARK_SHADE.load(Ordering::Relaxed) == DarkShade::Dark as u32 {
                 DARK_SELECTION
+            } else {
+                SHADE_SELECTION
             }
         } else {
             0.10
@@ -1528,7 +1528,7 @@ mod tests {
 
     #[test]
     fn frame_transparency_is_continuous_and_independent_of_tint() {
-        for base in [LIGHT.ground, GRAY.ground] {
+        for base in [LIGHT.ground, DARK.ground] {
             let tint = 0xff00_dabc;
             assert_eq!(frame_color(base, 0, tint), base);
             let mut last = 1.;
@@ -1550,7 +1550,7 @@ mod tests {
             let frame = custom_surface(hex(rgb), false);
             let paper = custom_surface(hex(rgb), true);
             assert!(luminance(frame) < luminance(paper));
-            assert!(contrast(alpha(GRAY.ink, GRAY.a_subtle), paper) >= 4.5);
+            assert!(contrast(alpha(DARK.ink, DARK.a_subtle), paper) >= 4.5);
         }
     }
 
@@ -1570,7 +1570,7 @@ mod tests {
             Icon::Cloud,
             Icon::Drive,
         ];
-        for (dark, p) in [(false, &LIGHT), (true, &DARK), (true, &GRAY)] {
+        for (dark, p) in [(false, &LIGHT), (true, &DARK_GRAY), (true, &DARK)] {
             let lines = places.map(|icon| {
                 let (line, _) = place_tint_in(icon, p, dark).expect("tinted");
                 for bg in [p.surface, p.ground] {
@@ -1594,8 +1594,8 @@ mod tests {
     #[test]
     fn dark_preset_frames_match_their_settings_tiles() {
         for (shade, frame, paper) in [
-            (DarkShade::Black, 0x464646, 0x303030),
-            (DarkShade::Gray, 0x191919, 0x272727),
+            (DarkShade::DarkGray, 0x464646, 0x303030),
+            (DarkShade::Dark, 0x191919, 0x272727),
         ] {
             let tile = mode_preview(Some(shade), false);
             assert_eq!(pack(tile.frame), frame);
@@ -1608,11 +1608,11 @@ mod tests {
         // Read the palettes directly instead of the global mode and accent, which other tests change concurrently.
         let shades = [
             (false, &LIGHT, 0.10),
+            (true, &DARK_GRAY, SHADE_SELECTION),
             (true, &DARK, DARK_SELECTION),
-            (true, &GRAY, GRAY_SELECTION),
-            (true, &MIDNIGHT, DARK_SELECTION),
-            (true, &PINE, DARK_SELECTION),
-            (true, &PLUM, DARK_SELECTION),
+            (true, &MIDNIGHT, SHADE_SELECTION),
+            (true, &PINE, SHADE_SELECTION),
+            (true, &PLUM, SHADE_SELECTION),
         ];
         for (dark, p, selection) in shades {
             for bg in [p.surface, p.ground] {
@@ -1683,7 +1683,7 @@ mod tests {
             0xfff4c2, 0x10203a, 0x808080,
         ]);
         for rgb in colors {
-            for palette in [&LIGHT, &DARK, &GRAY] {
+            for palette in [&LIGHT, &DARK_GRAY, &DARK] {
                 let (signal, on) = accent_for(hex(rgb), palette);
                 for bg in [palette.surface, palette.ground] {
                     assert!(
@@ -1710,7 +1710,7 @@ mod tests {
     /// Selected rows stand out from the paper the same with any preset accent as with Gho orange.
     #[test]
     fn accent_washes_stand_out_alike() {
-        for palette in [&LIGHT, &DARK, &GRAY] {
+        for palette in [&LIGHT, &DARK_GRAY, &DARK] {
             let arke = contrast(
                 mix(palette.surface, palette.signal, palette.a_signal_wash),
                 palette.surface,
@@ -1734,7 +1734,7 @@ mod tests {
         tints.extend((0..36).map(|i| accent_from_hue(i as f32 * 10.)));
         tints.extend([0x000000, 0xffffff, 0xff0000, 0xffff00, 0x0000ff]);
         for rgb in tints {
-            for palette in [&LIGHT, &DARK, &GRAY] {
+            for palette in [&LIGHT, &DARK_GRAY, &DARK] {
                 let bg = tint_for(hex(rgb), palette);
                 let paper = tint_like(hex(rgb), palette.surface, PAPER_TINT_CHROMA);
                 let ink = |a: f32| alpha(palette.ink, a);
@@ -1786,10 +1786,10 @@ mod tests {
         let (_, _, h_light) = to_oklch(light);
         assert!((h_light - hue).abs() < 2., "{h_light} vs {hue}");
         // Dark theme: same hue, light enough to read on the dark paper.
-        let (dark, _) = accent_for(hex(0x0078d4), &DARK);
+        let (dark, _) = accent_for(hex(0x0078d4), &DARK_GRAY);
         let (_, _, h_dark) = to_oklch(dark);
         assert!((h_dark - hue).abs() < 2., "{h_dark} vs {hue}");
-        assert!(contrast(dark, DARK.surface) >= ACCENT_CONTRAST);
+        assert!(contrast(dark, DARK_GRAY.surface) >= ACCENT_CONTRAST);
         // A dark enough color stays unchanged in the light theme.
         let (same, _) = accent_for(hex(0x8e4ec6), &LIGHT);
         assert_eq!(pack(same), 0x8e4ec6);
