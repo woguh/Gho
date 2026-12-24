@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{App, Bounds, DisplayId, Global, Pixels, Point, SharedString, Size, px};
+use gpui::{App, Bounds, DisplayId, Global, Pixels, Point, SharedString, Size, WindowBounds, px};
 use parking_lot::Mutex;
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
@@ -164,10 +164,11 @@ impl Global for Choosing {}
 pub(crate) struct Memory {
     folders: BTreeMap<String, PathBuf>,
     size: Option<(f32, f32)>,
+    maximized: bool,
 }
 
-/// The window's size, for the next time.
-static SIZE: Mutex<Option<(f32, f32)>> = Mutex::new(None);
+/// The window's size (when not maximized) and whether it is maximized, for the next time.
+static SIZE: Mutex<Option<((f32, f32), bool)>> = Mutex::new(None);
 static ANSWERED: AtomicBool = AtomicBool::new(false);
 
 impl Memory {
@@ -182,13 +183,18 @@ impl Memory {
             .unwrap_or_default()
     }
 
-    /// Notes the folder picked from, for this program, and the window's size.
-    fn learn(key: String, folder: Option<PathBuf>) {
-        let mut memory = Self::load();
-        if let Some(folder) = folder {
-            memory.folders.insert(key, folder);
+    /// Notes the folder picked from, for this program (none when cancelled), and the window's size.
+    fn learn(picked: Option<(String, PathBuf)>) {
+        let sized = *SIZE.lock();
+        if picked.is_none() && sized.is_none() {
+            return;
         }
-        memory.size = SIZE.lock().or(memory.size);
+        let mut memory = Self::load();
+        memory.folders.extend(picked);
+        if let Some((size, maximized)) = sized {
+            memory.size = Some(size);
+            memory.maximized = maximized;
+        }
         if let (Some(path), Ok(bytes)) = (Self::path(), serde_json::to_vec_pretty(&memory))
             && let Err(err) = std::fs::write(&path, bytes)
         {
@@ -202,6 +208,7 @@ pub(crate) struct Start {
     pub(crate) ask: Ask,
     pub(crate) folder: Option<PathBuf>,
     pub(crate) size: Option<(f32, f32)>,
+    pub(crate) maximized: bool,
 }
 
 /// Reads the question. Blocking; before the window. `None`: nobody asked.
@@ -224,6 +231,7 @@ pub(crate) fn start() -> Option<Start> {
     });
     Some(Start {
         size: memory.size,
+        maximized: memory.maximized,
         folder,
         ask,
     })
@@ -326,8 +334,13 @@ pub(crate) fn say(message: impl Into<SharedString>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-pub(crate) fn note_size(size: gpui::Size<gpui::Pixels>) {
-    *SIZE.lock() = Some((f32::from(size.width), f32::from(size.height)));
+pub(crate) fn note_size(bounds: WindowBounds) {
+    let maximized = !matches!(bounds, WindowBounds::Windowed(_));
+    let size = bounds.get_bounds().size;
+    // A minimized window has none.
+    if size.width > px(100.) && size.height > px(100.) {
+        *SIZE.lock() = Some(((size.width.into(), size.height.into()), maximized));
+    }
 }
 
 /// Hands `paths` to the program that asked, or says why not.
@@ -387,13 +400,15 @@ fn hand_over(paths: Vec<PathBuf>, choosing: &Choosing) {
                 }
             })
             .collect();
-        Memory::learn(key, folder);
+        Memory::learn(folder.map(|folder| (key, folder)));
         answer(&paths, filter);
     });
 }
 
 pub(crate) fn cancel() {
     if !ANSWERED.swap(true, Ordering::Relaxed) {
+        // Before the answer: the process ends once it has arrived.
+        Memory::learn(None);
         answer(&[], 0);
     }
 }

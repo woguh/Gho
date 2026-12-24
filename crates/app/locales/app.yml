@@ -1856,6 +1856,8 @@ dnd.no_target:
 # ─── Preview
 ctx.preview:
   en: "Preview pane (Space for quick look)"
+preview.font_version:
+  en: Version
 preview.dimensions:
   en: Dimensions
 preview.nothing_selected:
@@ -2245,6 +2247,10 @@ preview.zoom_fit:
   en: Fit
 preview.doc_zoom_tip:
   en: Back to 100% (Ctrl+wheel or Ctrl+= and Ctrl+- zoom)
+preview.glyphs_n_one:
+  en: "1 glyph"
+preview.glyphs_n_other:
+  en: "%{count} glyphs"
 preview.pages_n_one:
   en: "1 page"
 preview.pages_n_other:

@@ -2,11 +2,23 @@
 
 What changed in each version of Gho, newest first.
 
-## Unreleased
+## 2.1.1 (2026-12-24)
+
+### Font previews
+
+- Press Space on a font file (.ttf, .otf or .ttc) to see its letters, numbers and a sample sentence in several sizes. Symbol fonts show their symbols. The preview pane shows them too, and nothing gets installed.
 
 ### Themes
 
 - Dark is now the darker charcoal theme, and Dark gray is #464646. The names were the other way round. The color you already use stays the same, and new installs start with Dark.
+
+### Settings
+
+- The About icon turns over like a coin when you point at it. Before, only the tiny "i" moved and it was hard to see.
+
+### Pick files with Gho
+
+- The window opens at the size you left it, or maximized, also after you cancelled. Before, the size was only kept when you picked a file.
 
 ## 2.1.0 (2026-12-22)
 

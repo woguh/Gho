@@ -22,6 +22,8 @@
 //!   (Quick Look switches sheets), PowerPoint's embedded thumbnail and every slide's text in the
 //!   pane, slide text cards in Quick Look (page keys turn slides). Parsed by Gho itself; no
 //!   Office or preview handlers.
+//! - Fonts (`explorer_font.rs`): the letters and a sample sentence, drawn from the file without
+//!   installing it.
 //! - Anything else: large icon and details.
 //!
 //! Quick Look is a card over the dimmed window, sized from the window: a title bar (name, details,
@@ -55,6 +57,8 @@ use rust_i18n::t;
 use super::{AppEvent, Explorer, kind_icon, kind_icon_for_extension, spawn_thread};
 use office::{SlidesView, WorkbookView, load_office};
 
+#[path = "explorer_font.rs"]
+mod font;
 #[path = "explorer_office.rs"]
 mod office;
 #[path = "explorer_pdf_pane.rs"]
@@ -192,6 +196,8 @@ pub(crate) enum PreviewBody {
     Workbook(WorkbookView),
     /// PowerPoint slides (and the embedded thumbnail for the pane)
     Slides(SlidesView),
+    /// A font's letters
+    Font(Arc<font::FontSample>),
     /// Nothing to preview (shows a large icon and details)
     Nothing,
     /// Cloud placeholder: content isn't local and reading would trigger a download, so it's skipped
@@ -259,6 +265,7 @@ pub(crate) enum PreviewData {
         deck: arke_core::office::Presentation,
         thumb: Option<Arc<RenderImage>>,
     },
+    Font(Box<font::FontSample>),
     Unreadable(String),
     Nothing,
 }
@@ -741,6 +748,7 @@ fn load(
                 Err(_) => PreviewData::Nothing,
             }
         }
+        FileKind::Font => font::load(fs, svg, path, size),
         FileKind::Pdf => load_pdf(shell, path, 0, pdf_target),
         FileKind::Text | FileKind::Code => {
             let Ok(bytes) = fs.read_head(path, TEXT_HEAD) else {
@@ -1011,6 +1019,10 @@ impl Explorer {
                 body: PreviewBody::Slides(view),
                 ..
             }) => view.drop_thumb(cx),
+            Some(Preview {
+                body: PreviewBody::Font(sample),
+                ..
+            }) => sample.release(cx),
             _ => {}
         }
         self.preview = preview;
@@ -1093,6 +1105,7 @@ impl Explorer {
                 PreviewData::Slides { deck, thumb } => {
                     PreviewBody::Slides(SlidesView::new(deck, thumb))
                 }
+                PreviewData::Font(sample) => PreviewBody::Font(Arc::from(sample)),
                 PreviewData::Unreadable(reason) => PreviewBody::Unreadable(reason.into()),
                 PreviewData::Nothing => PreviewBody::Nothing,
             };
@@ -1754,6 +1767,11 @@ impl Explorer {
                 arke_core::format::format_count(view.render.pages as usize),
             ));
         }
+        if let PreviewBody::Font(font) = &preview.body
+            && let Some(version) = &font.version
+        {
+            rows.push((t!("preview.font_version").to_string(), version.clone()));
+        }
         rows.extend(office::details(&preview.body));
         rows.push((
             t!("col.location").to_string(),
@@ -1774,6 +1792,7 @@ impl Explorer {
                 | PreviewBody::Archive(_)
                 | PreviewBody::Folder { .. }
                 | PreviewBody::Document(_)
+                | PreviewBody::Font(_)
         )
     }
 
@@ -1883,6 +1902,7 @@ impl Explorer {
             PreviewBody::Document(doc) => office::document_body(doc, false, scroll),
             PreviewBody::Workbook(view) => office::sheet_grid(view, false, scroll, Some(bars)),
             PreviewBody::Slides(view) => office::slides_pane(view),
+            PreviewBody::Font(font) => font.render(None, scroll),
             PreviewBody::Loading(since) if media_loading(&preview.entry) => {
                 media_placeholder(*since, &preview.entry)
             }
@@ -2558,7 +2578,8 @@ impl Explorer {
         let frame_w = self.pane_frame_w();
         // PDFs get a page-shaped frame from the start, so the layout doesn't jump once it renders.
         let paged =
-            file_kind(&preview.entry) == FileKind::Pdf || office::page_shaped(&preview.entry);
+            matches!(file_kind(&preview.entry), FileKind::Pdf | FileKind::Font)
+                || office::page_shaped(&preview.entry);
         let auto_h = if paged && !matches!(preview.body, PreviewBody::Cloud) {
             self.pdf_frame_h(frame_w)
         } else {
@@ -3826,7 +3847,7 @@ fn look_backdrop(preview: &Preview) -> gpui::Rgba {
         | PreviewBody::Markdown(_)
         | PreviewBody::Document(_) => theme::stage(),
         PreviewBody::Loading(_) if media_loading(&preview.entry) => theme::stage(),
-        PreviewBody::Text { .. } => theme::surface(),
+        PreviewBody::Text { .. } | PreviewBody::Font(_) => theme::surface(),
         _ => theme::overlay(),
     }
 }
@@ -4991,6 +5012,13 @@ impl Explorer {
                     .into_any_element();
             }
             PreviewBody::Slides(view) => return self.slides_look(view, cx),
+            PreviewBody::Font(font) => {
+                return Self::with_preview_scrollbar(
+                    font.render(Some(zoom), &self.look_scroll),
+                    &self.look_scroll,
+                    &self.look_scrollbar,
+                );
+            }
             // Pictures, video frames, PDFs and slides wait on the stage with the same pulsing
             // frame as the side pane: bars would flash where the picture lands.
             PreviewBody::Loading(since) if media_loading(&preview.entry) => {

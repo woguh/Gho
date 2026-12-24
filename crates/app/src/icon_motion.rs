@@ -16,12 +16,12 @@ const fn duration_ms(icon: Icon) -> u64 {
     match icon {
         Trash => 900,
         Settings | KfDownload => 600,
-        Refresh | Cut | Copy | KfMusic | Drive | Theme | Terminal | Cloud => 450,
+        Refresh | Cut | Copy | KfMusic | Drive | Theme | Terminal | Cloud | Info => 450,
         ArrowLeft | ArrowRight | ArrowUp | Plus => 280,
         Search | Pin | Rename | ViewGrid | ViewPictures | ViewList | KfDocuments | KfVideos | More | Menu | Bolt | Power
         | OpenWith | GitHub => 400,
         Sidebar | FolderPlus | Paste | CopyPath | Undo | Redo | ViewColumns | Preview | Split
-        | Sort | Filter | KfHome | KfDesktop | KfPictures | Folder | Info
+        | Sort | Filter | KfHome | KfDesktop | KfPictures | Folder
         | External | TabOpen | Zip | Explorer | NetDrive => 350,
         _ => 0,
     }
@@ -494,7 +494,12 @@ fn pose(icon: Icon, i: usize, t: f32) -> Pose {
         }
         Power if i == 0 => p.dy = bump(3., -0.8),
         Power => p.angle = beats(t, -14., 8., -4.),
-        Info if i == 1 => p.dy = bump(-1.5, 0.5),
+        // The "i" is too small to move by itself: the whole badge turns over like a coin.
+        Info => {
+            let turn = (std::f32::consts::PI * smooth(t)).cos().abs().max(0.06);
+            p.sy = 1. + 0.14 * pulse(t);
+            p.sx = turn * p.sy;
+        }
         // The arrow sets off and comes back.
         External if i == 0 => {
             p.dx = bump(2.5, -0.6);

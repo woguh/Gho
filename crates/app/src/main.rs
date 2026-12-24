@@ -662,7 +662,7 @@ fn choose_files() {
             )),
             remotes,
         };
-        let choose::Start { ask, folder, size } = start;
+        let choose::Start { ask, folder, size, maximized } = start;
         let owner = ask.owner;
         let (bounds, display) = choose::place(owner, size, cx);
         choose::begin(ask, Arc::clone(&services.shell), cx);
@@ -674,7 +674,11 @@ fn choose_files() {
                 path: folder.unwrap_or_else(|| home_folder().join("Downloads")),
                 default: false,
                 session: None,
-                bounds: Some(WindowBounds::Windowed(bounds)),
+                bounds: Some(if maximized {
+                    WindowBounds::Maximized(bounds)
+                } else {
+                    WindowBounds::Windowed(bounds)
+                }),
                 display,
                 focus: true,
             },
@@ -692,9 +696,7 @@ fn choose_files() {
                 false
             });
             cx.observe_window_bounds(window, |_, window, _| {
-                if !window.is_maximized() {
-                    choose::note_size(window.viewport_size());
-                }
+                choose::note_size(window.window_bounds());
             })
             .detach();
             if let Some(hwnd) = explorer::Explorer::owner_from(window) {

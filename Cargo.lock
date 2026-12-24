@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "arke-app"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "arke-core",
  "arke-indexd",
@@ -333,6 +333,7 @@ dependencies = [
  "raw-window-handle",
  "rodio",
  "rust-i18n",
+ "rustybuzz",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -347,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "arke-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -379,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "arke-indexd"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "arke-core",
  "env_logger",
@@ -392,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "arke-remote"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "arke-core",
  "base64",
@@ -2544,7 +2545,7 @@ dependencies = [
 
 [[package]]
 name = "genicon"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "ico",
  "image",
@@ -8880,7 +8881,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "serde_json",

@@ -13,7 +13,7 @@ default-members = ["crates/app", "crates/indexd"]
 exclude = ["third_party"]
 
 [workspace.package]
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -65,6 +65,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 jpeg-decoder = { version = "0.3", default-features = false }
 # Thumbnails: PNGs shrunk row by row; the version `image` already uses
 png = "0.18"
+# Places the letters in font previews; the version gpui's SVG renderer already uses
+rustybuzz = "0.20"
 log = "0.4"
 env_logger = "0.11"
 unicode-segmentation = "1"
