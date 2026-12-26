@@ -135,11 +135,16 @@ fn download_tree(
     match entry.kind {
         EntryKind::Dir => {
             std::fs::create_dir_all(local)?;
+            // Names that differ on the server can be the same here: `a.txt` and `A.txt`, or `a:b`
+            // and `a_b` once the characters Windows doesn't allow are replaced.
+            let mut taken = HashSet::new();
             for child in remotes.list(url)? {
                 if child.kind == EntryKind::File {
                     sink.add_total(child.size);
                 }
                 let name = arke_remote::hub::local_name(&child.name);
+                let name = free_name(&name, child.is_dir_like(), &taken);
+                taken.insert(name.to_lowercase());
                 download_tree(
                     remotes,
                     &url.join(&child.name),

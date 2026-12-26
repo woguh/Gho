@@ -117,6 +117,9 @@ mod recorder {
         pub(super) failed: std::cell::RefCell<Vec<(Option<PathBuf>, String, HRESULT)>>,
         /// For a delete: only these items count as done (see [`super::TopItems`]).
         pub(super) top: Option<super::TopItems>,
+        /// Folders already in the destination when a copy or move reached them ([`merge_key`]):
+        /// what arrives is merged into them, so they aren't new and undo must leave them alone.
+        pub(super) merged: std::cell::RefCell<std::collections::HashSet<String>>,
     }
 
     /// One completed item.
@@ -143,6 +146,10 @@ mod recorder {
         item_name(item, SIGDN_FILESYSPATH).map(PathBuf::from)
     }
 
+    fn merge_key(path: &std::path::Path) -> String {
+        path.to_string_lossy().to_lowercase()
+    }
+
     impl Recorder {
         /// Called before each item. Returning an error after cancel makes Windows stop this
         /// item and all remaining ones.
@@ -153,6 +160,46 @@ mod recorder {
                 )),
                 _ => Ok(()),
             }
+        }
+
+        /// Before an item goes into `folder`: notes a folder already there under its name. The
+        /// engine merges the two and then reports the old one as if it were new.
+        fn note_merge(&self, item: Option<&IShellItem>, folder: Option<&IShellItem>, name: &PCWSTR) {
+            use windows::Win32::System::SystemServices::SFGAO_FOLDER;
+            let (Some(item), Some(folder)) = (item, folder.and_then(item_path)) else {
+                return;
+            };
+            // SAFETY: item is a valid interface.
+            let is_folder = unsafe { item.GetAttributes(SFGAO_FOLDER) }
+                .is_ok_and(|found| found.contains(SFGAO_FOLDER));
+            if !is_folder {
+                return;
+            }
+            let given = if name.is_null() {
+                None
+            } else {
+                // SAFETY: the engine passes a NUL-terminated string that outlives the call.
+                unsafe { name.to_string() }.ok().filter(|n| !n.is_empty())
+            };
+            let name = given
+                .map(std::ffi::OsString::from)
+                .or_else(|| Some(item_path(item)?.file_name()?.to_os_string()));
+            let Some(path) = name.map(|name| folder.join(name)) else {
+                return;
+            };
+            if std::fs::symlink_metadata(arke_core::path::verbatim(&path)).is_ok_and(|m| m.is_dir())
+            {
+                self.merged.borrow_mut().insert(merge_key(&path));
+            }
+        }
+
+        /// Whether `now` is a folder that was already there (see [`Self::note_merge`]).
+        fn was_there(&self, now: Option<&IShellItem>) -> bool {
+            let merged = self.merged.borrow();
+            !merged.is_empty()
+                && now
+                    .and_then(item_path)
+                    .is_some_and(|path| merged.contains(&merge_key(&path)))
         }
 
         /// Records a failed item. Missing items and cancellations don't count.
@@ -270,11 +317,13 @@ mod recorder {
         fn PreMoveItem(
             &self,
             _: u32,
-            _: windows::core::Ref<IShellItem>,
-            _: windows::core::Ref<IShellItem>,
-            _: &PCWSTR,
+            item: windows::core::Ref<IShellItem>,
+            folder: windows::core::Ref<IShellItem>,
+            name: &PCWSTR,
         ) -> windows::core::Result<()> {
-            self.gate()
+            self.gate()?;
+            self.note_merge(item.as_ref(), folder.as_ref(), name);
+            Ok(())
         }
         fn PostMoveItem(
             &self,
@@ -288,17 +337,21 @@ mod recorder {
             self.tick();
             self.check(hr, item.as_ref());
             self.add_bytes(hr, item.as_ref(), now.as_ref(), true);
-            self.relocated(hr, item.as_ref(), now.as_ref());
+            if !self.was_there(now.as_ref()) {
+                self.relocated(hr, item.as_ref(), now.as_ref());
+            }
             Ok(())
         }
         fn PreCopyItem(
             &self,
             _: u32,
-            _: windows::core::Ref<IShellItem>,
-            _: windows::core::Ref<IShellItem>,
-            _: &PCWSTR,
+            item: windows::core::Ref<IShellItem>,
+            folder: windows::core::Ref<IShellItem>,
+            name: &PCWSTR,
         ) -> windows::core::Result<()> {
-            self.gate()
+            self.gate()?;
+            self.note_merge(item.as_ref(), folder.as_ref(), name);
+            Ok(())
         }
         fn PostCopyItem(
             &self,
@@ -312,7 +365,9 @@ mod recorder {
             self.tick();
             self.check(hr, item.as_ref());
             self.add_bytes(hr, item.as_ref(), now.as_ref(), false);
-            self.created(hr, now.as_ref());
+            if !self.was_there(now.as_ref()) {
+                self.created(hr, now.as_ref());
+            }
             Ok(())
         }
         fn PreDeleteItem(
@@ -512,11 +567,25 @@ pub(crate) fn explain(failed: &mut [ItemFailure]) {
     }
 }
 
+/// Leaves out what is in a folder that is on the list too. The engine reports each item in a folder
+/// merged into another, and undoing the folder takes its contents along.
+fn outermost(done: Vec<Done>) -> Vec<Done> {
+    let at = |d: &Done| match d {
+        Done::Created(path) => path.clone(),
+        Done::Relocated { now, .. } => PathBuf::from(now),
+    };
+    let all: std::collections::HashSet<PathBuf> = done.iter().map(at).collect();
+    done.into_iter()
+        .filter(|d| !at(d).ancestors().skip(1).any(|folder| all.contains(folder)))
+        .collect()
+}
+
 /// Turns completed items into undo steps.
 fn undo_from(done: Vec<Done>) -> Option<Undo> {
     if done.is_empty() {
         return None;
     }
+    let done = outermost(done);
     if done.iter().all(|d| matches!(d, Done::Created(_))) {
         return Some(Undo::Remove(
             done.into_iter()
@@ -746,6 +815,16 @@ fn put_back(from: &Path, now: &Path) -> Option<PutBack> {
     })
 }
 
+/// Whether two of `sources` have the same name (case aside), so that only one of them can land in
+/// a folder under it.
+fn shared_name(sources: &[PathBuf]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    sources
+        .iter()
+        .filter_map(|s| s.file_name())
+        .any(|name| !seen.insert(name.to_string_lossy().to_lowercase()))
+}
+
 /// Check names on the transfer worker. Includes sync folders, USB drives,
 /// directory collisions and same-volume drag moves. Never follow a link to
 /// decide whether to overwrite it.
@@ -774,8 +853,9 @@ fn choose_copy(
         skip.push(index);
     }
     let Some(&first) = skip.first() else { return Ok((None, normal)) };
-    // Never grant blanket overwrite permission for a mixed batch or a folder.
-    replace &= skip.len() == sources.len();
+    // Never grant blanket overwrite permission for a mixed batch or a folder, nor when two of the
+    // sources share a name: the second would replace the first, which a move loses for good.
+    replace &= skip.len() == sources.len() && !shared_name(sources);
     let name = sources[first].file_name().unwrap_or_default().to_string_lossy();
     let summary = if skip.len() == 1 {
         format!("“{name}” already exists in {}. Keep both gives the incoming item a new name.", dest.display())
@@ -847,6 +927,7 @@ fn perform_recorded(
         progress,
         failed: std::cell::RefCell::new(Vec::new()),
         top: recycled.map(|paths| TopItems::new(paths, &shorts)),
+        merged: std::cell::RefCell::default(),
     }
     .into();
     let mut failed = Vec::new();
@@ -1045,6 +1126,7 @@ pub(crate) fn undo_tracked(
             Undo::Remove(paths) => Some(TopItems::new(paths, &[])),
             Undo::PutBack(_) => None,
         },
+        merged: std::cell::RefCell::default(),
     }
     .into();
     HIDE_PROGRESS.set(true);
@@ -1089,6 +1171,11 @@ fn undo_with(
                             }
                         })?;
                     let name = wide(std::ffi::OsStr::new(&item.name));
+                    // The folder it was in may be gone, as after a move that merged it into
+                    // another: recreate it, as restoring from the Recycle Bin does.
+                    if !item.parent.exists() {
+                        let _ = std::fs::create_dir_all(arke_core::path::verbatim(&item.parent));
+                    }
                     fo.MoveItem(
                         &now,
                         &shell_item(&item.parent)?,
@@ -2279,6 +2366,66 @@ mod tests {
             "{op:?}"
         );
         undo.unwrap_or_else(|| panic!("{op:?} has no undo step"))
+    }
+
+    /// Copying or moving a folder onto one with the same name merges them: undo takes back what
+    /// arrived and leaves what was there.
+    #[test]
+    fn undo_of_a_merged_folder_keeps_what_was_there() {
+        let sb = Sandbox::new("merge");
+        sb.file(r"src\Album\new.txt", "new");
+        sb.file(r"src\Album\deep\new.txt", "new");
+        sb.file(r"src\Album\fresh\new.txt", "new");
+        let kept = [
+            sb.file(r"dst\album\old.txt", "old"),
+            sb.file(r"dst\album\deep\old.txt", "old"),
+        ];
+        let source = sb.0.join(r"src\Album");
+        let dest = sb.0.join("dst");
+        let all_kept = || {
+            for path in &kept {
+                assert_eq!(fs::read_to_string(path).unwrap(), "old", "{path:?}");
+            }
+            assert_eq!(sb.names(r"dst\album"), ["deep", "old.txt"]);
+            assert_eq!(sb.names(r"dst\album\deep"), ["old.txt"]);
+        };
+
+        let copy = FileOp::Copy {
+            sources: vec![source.clone()],
+            dest: dest.clone(),
+        };
+        let step = run_undoable(&copy);
+        assert_eq!(sb.names(r"dst\album"), ["deep", "fresh", "new.txt", "old.txt"]);
+        let Undo::Remove(created) = &step else {
+            panic!("{step:?}");
+        };
+        let new = ["new.txt", r"deep\new.txt", "fresh"].map(|name| dest.join("Album").join(name));
+        assert_eq!(*created, new, "neither folder that was there, nor what is in a new one");
+        assert_eq!(
+            crate::explorer::ops::pair_copies(&[source.clone()], &dest, created),
+            [(source.clone(), Some(dest.join("Album")))],
+            "the check after copying finds the merged folder"
+        );
+        assert_eq!(crate::shell::redo_of(&copy, &step), Some(copy));
+        undo(&step, None, true).unwrap();
+        all_kept();
+
+        let step = run_undoable(&FileOp::Move {
+            sources: vec![source.clone()],
+            dest: dest.clone(),
+        });
+        assert_eq!(sb.names(r"dst\album"), ["deep", "fresh", "new.txt", "old.txt"]);
+        undo(&step, None, true).unwrap();
+        all_kept();
+        assert_eq!(sb.names(r"src\Album"), ["deep", "fresh", "new.txt"]);
+        assert_eq!(sb.names(r"src\Album\deep"), ["new.txt"]);
+    }
+
+    #[test]
+    fn sources_with_one_name_are_noticed() {
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert!(shared_name(&paths(&[r"C:\a\x.txt", r"C:\b\X.TXT"])));
+        assert!(!shared_name(&paths(&[r"C:\a\x.txt", r"C:\a\y.txt"])));
     }
 
     #[test]

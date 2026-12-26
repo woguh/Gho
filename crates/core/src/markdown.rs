@@ -156,6 +156,11 @@ pub fn parse(text: &str) -> Doc {
     builder.finish()
 }
 
+/// Quotes and lists inside each other that are kept as such; what is nested deeper goes into the
+/// innermost of them. Drawing a block goes as deep as its nesting, and a file can hold thousands of
+/// levels (`>>>>>>…`), more than the stack has room for.
+const MAX_DEPTH: usize = 16;
+
 /// Where the text being collected goes.
 enum Target {
     Paragraph,
@@ -185,6 +190,8 @@ struct Builder {
     stack: Vec<Container>,
     /// Open lists: their start number and the items finished so far.
     lists: Vec<(Option<u64>, Vec<Item>)>,
+    /// Open quotes, lists and items beyond [`MAX_DEPTH`], which are not on `stack` or `lists`.
+    flat: usize,
     inline: Option<(Target, Inline)>,
     code: Option<(String, String)>,
     table: Option<Table>,
@@ -274,7 +281,9 @@ impl Builder {
                 self.push_block(Block::Rule);
             }
             Event::TaskListMarker(done) => {
-                if let Some(Container::Item(item)) = self.stack.last_mut() {
+                if self.flat == 0
+                    && let Some(Container::Item(item)) = self.stack.last_mut()
+                {
                     item.task = Some(done);
                 }
             }
@@ -286,6 +295,16 @@ impl Builder {
     }
 
     fn start(&mut self, tag: Tag<'_>) {
+        let too_deep = match tag {
+            Tag::BlockQuote(_) | Tag::List(_) => self.flat > 0 || self.stack.len() > MAX_DEPTH,
+            Tag::Item => self.flat > 0,
+            _ => false,
+        };
+        if too_deep {
+            self.close_loose();
+            self.flat += 1;
+            return;
+        }
         match tag {
             Tag::Paragraph => {
                 self.close_loose();
@@ -345,6 +364,11 @@ impl Builder {
     }
 
     fn end(&mut self, tag: TagEnd) {
+        if self.flat > 0 && matches!(tag, TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item) {
+            self.close_loose();
+            self.flat -= 1;
+            return;
+        }
         match tag {
             TagEnd::Paragraph => {
                 if let Some((_, text)) = self.inline.take()
@@ -484,6 +508,49 @@ mod tests {
                 (part, run.style)
             })
             .collect()
+    }
+
+    /// Levels of quotes and lists, and all the text in them.
+    fn depth_and_text(blocks: &[Block], text: &mut String) -> usize {
+        blocks
+            .iter()
+            .map(|block| match block {
+                Block::Quote(inner) => 1 + depth_and_text(inner, text),
+                Block::List { items, .. } => {
+                    1 + items
+                        .iter()
+                        .map(|item| depth_and_text(&item.blocks, text))
+                        .max()
+                        .unwrap_or(0)
+                }
+                Block::Paragraph(inline) => {
+                    text.push_str(&inline.text);
+                    text.push('|');
+                    0
+                }
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn deep_nesting_is_flattened_and_keeps_its_text() {
+        let quotes = format!("{} deep\n\nafter", ">".repeat(20_000));
+        let mut text = String::new();
+        let depth = depth_and_text(&parse(&quotes).blocks, &mut text);
+        assert!((1..=MAX_DEPTH + 1).contains(&depth), "{depth}");
+        assert_eq!(text, "deep|after|");
+
+        let list: String = (0..60)
+            .map(|level| format!("{}- [ ] item {level}\n", "  ".repeat(level)))
+            .collect();
+        let mut text = String::new();
+        let depth = depth_and_text(&parse(&list).blocks, &mut text);
+        assert!((10..=MAX_DEPTH + 1).contains(&depth), "{depth}");
+        for level in 0..60 {
+            assert!(text.contains(&format!("item {level}|")), "{level}: {text}");
+        }
     }
 
     fn paragraph(doc: &Doc, ix: usize) -> &Inline {

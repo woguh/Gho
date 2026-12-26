@@ -881,7 +881,8 @@ pub(crate) struct ModePreview {
     pub(crate) accent: Rgba,
 }
 
-/// Other presets show their own palette. The active shade also previews custom overrides.
+/// Other presets show their own palette, with the accent the user chose (it stays when they switch).
+/// The active shade also previews custom overrides.
 pub(crate) fn mode_preview(shade: Option<DarkShade>, show_tint: bool) -> ModePreview {
     let palette = shade.map_or(&LIGHT, |shade| &DARK_PALETTES[shade as usize]);
     let slot = usize::from(shade.is_some());
@@ -897,7 +898,7 @@ pub(crate) fn mode_preview(shade: Option<DarkShade>, show_tint: bool) -> ModePre
             .unwrap_or(palette.surface),
         ink: alpha(palette.ink, palette.a_muted),
         ink_faint: alpha(palette.ink, palette.a_disabled),
-        accent: tinted(ACCENT[slot * 2].load(Ordering::Relaxed)).unwrap_or(palette.signal),
+        accent: stored(ACCENT[slot * 2].load(Ordering::Relaxed)).unwrap_or(palette.signal),
     }
 }
 
@@ -1600,6 +1601,17 @@ mod tests {
             let tile = mode_preview(Some(shade), false);
             assert_eq!(pack(tile.frame), frame);
             assert_eq!(pack(tile.paper), paper);
+        }
+    }
+
+    /// Every tile shows the accent chosen for its mode, also those of shades not in use.
+    #[test]
+    fn theme_tiles_show_the_chosen_accent() {
+        for shade in [None, Some(DarkShade::DarkGray), Some(DarkShade::Dark), Some(DarkShade::Pine)] {
+            let value = ACCENT[usize::from(shade.is_some()) * 2].load(Ordering::Relaxed);
+            if value != NO_ACCENT {
+                assert_eq!(pack(mode_preview(shade, false).accent), value, "{shade:?}");
+            }
         }
     }
 

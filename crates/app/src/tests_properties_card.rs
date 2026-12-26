@@ -379,7 +379,7 @@ fn quick_actions_show_things_in_arke(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let services = services(&fs, &shell);
     let window = cx
-        .update(|_, cx| crate::properties::open(services, vec![(PathBuf::from(r"C:\b"), true)], cx))
+        .update(|_, cx| crate::properties::open(services, vec![(PathBuf::from(r"C:\b"), true)], None, cx))
         .expect("the window opens");
     cx.run_until_parked();
     wait_for_tab(cx, &ws, r"C:\a");
@@ -577,7 +577,7 @@ fn the_window_fits_its_content_and_remembers_its_place(cx: &mut TestAppContext) 
             );
         });
     });
-    let bounds = cx.update(|_, cx| crate::properties::start_bounds(cx));
+    let (bounds, _) = cx.update(|_, cx| crate::properties::start_bounds(None, cx));
     assert_eq!(
         (
             f32::from(bounds.origin.x),
@@ -602,7 +602,7 @@ fn the_window_fits_its_content_and_remembers_its_place(cx: &mut TestAppContext) 
             );
         });
     });
-    let bounds = cx.update(|_, cx| crate::properties::start_bounds(cx));
+    let (bounds, _) = cx.update(|_, cx| crate::properties::start_bounds(None, cx));
     assert_eq!(f32::from(bounds.size.width), 760.);
     assert_eq!(f32::from(bounds.size.height), 520.);
     // A place that is on no screen any more is not used.
@@ -621,13 +621,24 @@ fn the_window_fits_its_content_and_remembers_its_place(cx: &mut TestAppContext) 
             );
         });
     });
-    let bounds = cx.update(|_, cx| crate::properties::start_bounds(cx));
+    let (bounds, _) = cx.update(|_, cx| crate::properties::start_bounds(None, cx));
     assert!(f32::from(bounds.origin.x) < 5_000., "centered instead");
     assert_eq!(
         f32::from(bounds.size.height),
         700.,
         "a height the user chose is kept"
     );
+    // Over the Gho window that asked instead, but never off its screen.
+    let at = |x: f32, y: f32| {
+        let size = gpui::size(gpui::px(1000.), gpui::px(800.));
+        Some(gpui::Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), size))
+    };
+    let (bounds, screen) =
+        cx.update(|_, cx| crate::properties::start_bounds(at(300., 100.), cx));
+    assert_eq!(bounds.center(), at(300., 100.).unwrap().center());
+    assert!(screen.is_some());
+    let (bounds, _) = cx.update(|_, cx| crate::properties::start_bounds(at(-400., 100.), cx));
+    assert_eq!(f32::from(bounds.origin.x), 0.);
 }
 
 /// A wide window puts the cards in two columns side by side, a narrow one in a single column.

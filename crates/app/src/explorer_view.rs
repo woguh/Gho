@@ -1402,7 +1402,15 @@ impl Explorer {
                     .flex()
                     .px(theme::s_8())
                     .children(tiles)
-                    .children((0..empty_slots).map(|_| div().flex_1().min_w_0().px(theme::s_4())))
+                    // The same padding and border as a tile, or the row's tiles come out wider.
+                    .children((0..empty_slots).map(|_| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(theme::s_4())
+                            .border_1()
+                            .border_color(theme::clear())
+                    }))
                     .into_any_element()
             })
             .collect()

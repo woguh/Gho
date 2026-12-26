@@ -536,7 +536,21 @@ pub(crate) fn redo_of(op: &FileOp, undo: &Undo) -> Option<FileOp> {
     };
     match op {
         FileOp::Move { sources, dest } => {
-            let sources = reached(sources);
+            // Of a folder merged into one that was already there, only what is in it is listed.
+            let mut reached = std::collections::HashSet::new();
+            for path in &done {
+                for part in path.ancestors() {
+                    if !reached.insert(part) {
+                        break;
+                    }
+                }
+            }
+            let kept: Vec<PathBuf> = sources
+                .iter()
+                .filter(|s| reached.contains(s.as_path()))
+                .cloned()
+                .collect();
+            let sources = if kept.is_empty() { done.clone() } else { kept };
             (!sources.is_empty()).then(|| FileOp::Move {
                 sources,
                 dest: dest.clone(),
@@ -565,7 +579,14 @@ pub(crate) fn redo_of(op: &FileOp, undo: &Undo) -> Option<FileOp> {
         // or all of them when the copies were renamed ("x - Copy").
         FileOp::Copy { sources, dest } => {
             let made: Vec<&std::ffi::OsStr> = match undo {
-                Undo::Remove(paths) => paths.iter().filter_map(|p| p.file_name()).collect(),
+                // The name directly in `dest`: of a merged folder only what is new in it is listed.
+                Undo::Remove(paths) => paths
+                    .iter()
+                    .filter_map(|p| {
+                        let inner = p.strip_prefix(dest).ok();
+                        inner.and_then(|p| p.iter().next()).or(p.file_name())
+                    })
+                    .collect(),
                 Undo::PutBack(_) => Vec::new(),
             };
             let kept: Vec<PathBuf> = sources

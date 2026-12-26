@@ -17,9 +17,10 @@ use crate::error::HostKey;
 pub enum Verdict {
     /// This exact key is trusted for the host.
     Trusted,
-    /// The host has no key of this type yet.
+    /// The host has no key yet.
     Unknown,
-    /// The host has another key of the same type: refuse.
+    /// The host has another key: refuse. Also when it is of another type, or someone in between
+    /// would only have to offer one of those to pass for a new server.
     Changed,
 }
 
@@ -36,10 +37,10 @@ pub fn host_pattern(host: &str, port: u16) -> String {
 pub fn check(text: &str, pattern: &str, algorithm: &str, key: &str) -> Verdict {
     let mut verdict = Verdict::Unknown;
     for (hosts, algo, data) in text.lines().filter_map(parse_line) {
-        if algo != algorithm || !hosts.split(',').any(|h| h.eq_ignore_ascii_case(pattern)) {
+        if !names(hosts, pattern) {
             continue;
         }
-        if data == key {
+        if algo == algorithm && data == key {
             return Verdict::Trusted;
         }
         verdict = Verdict::Changed;
@@ -47,13 +48,16 @@ pub fn check(text: &str, pattern: &str, algorithm: &str, key: &str) -> Verdict {
     verdict
 }
 
-/// `text` with the host's keys of this type replaced by `key`.
+/// Whether the host field of a line names `pattern`.
+fn names(hosts: &str, pattern: &str) -> bool {
+    hosts.split(',').any(|h| h.eq_ignore_ascii_case(pattern))
+}
+
+/// `text` with the host's keys replaced by `key`.
 pub fn with_trusted(text: &str, host: &HostKey) -> String {
     let mut out = String::with_capacity(text.len() + 128);
     for line in text.lines() {
-        let stale = parse_line(line).is_some_and(|(hosts, algo, _)| {
-            algo == host.algorithm && hosts.split(',').any(|h| h.eq_ignore_ascii_case(&host.host))
-        });
+        let stale = parse_line(line).is_some_and(|(hosts, ..)| names(hosts, &host.host));
         if !stale {
             out.push_str(line);
             out.push('\n');
@@ -104,7 +108,18 @@ impl KnownHosts {
         check(&self.read(), &host.host, &host.algorithm, &host.key)
     }
 
-    /// Trusts the key from now on, replacing an older key of the same type.
+    /// Types of the keys known for a host. Asking the server for these first, as OpenSSH does,
+    /// keeps a server that only got another key besides from looking like a changed one.
+    pub fn algorithms(&self, pattern: &str) -> Vec<String> {
+        self.read()
+            .lines()
+            .filter_map(parse_line)
+            .filter(|(hosts, ..)| names(hosts, pattern))
+            .map(|(_, algo, _)| algo.to_owned())
+            .collect()
+    }
+
+    /// Trusts the key from now on, replacing older keys of the host.
     #[allow(
         clippy::significant_drop_tightening,
         reason = "The lock is held on purpose until the file is written"
@@ -173,19 +188,17 @@ other ecdsa-sha2-nistp256 KEY3
         );
         assert_eq!(
             check(text, "other", "ssh-ed25519", "KEY4"),
-            Verdict::Unknown,
-            "a key of another type is not a change"
+            Verdict::Changed,
+            "another type of key than the known one is a change too"
         );
+        assert_eq!(check(text, "new", "ssh-ed25519", "KEY4"), Verdict::Unknown);
     }
 
     #[test]
     fn trusting_replaces_the_old_key_and_keeps_the_rest() {
         let text = "# mine\nnas ssh-ed25519 OLD\nnas ecdsa-sha2-nistp256 EC\nother ssh-ed25519 O\n";
         let updated = with_trusted(text, &key("nas", "NEW"));
-        assert_eq!(
-            updated,
-            "# mine\nnas ecdsa-sha2-nistp256 EC\nother ssh-ed25519 O\nnas ssh-ed25519 NEW\n"
-        );
+        assert_eq!(updated, "# mine\nother ssh-ed25519 O\nnas ssh-ed25519 NEW\n");
         assert_eq!(
             check(&updated, "nas", "ssh-ed25519", "NEW"),
             Verdict::Trusted
@@ -206,6 +219,8 @@ other ecdsa-sha2-nistp256 KEY3
         assert_eq!(hosts.verdict(&k), Verdict::Unknown);
         hosts.trust(&k).unwrap();
         assert_eq!(hosts.verdict(&k), Verdict::Trusted);
+        assert_eq!(hosts.algorithms(&k.host), ["ssh-ed25519"]);
+        assert!(hosts.algorithms("nas").is_empty());
         assert!(std::fs::read_to_string(&path).unwrap().contains("DATA"));
         let _ = std::fs::remove_dir_all(&dir);
     }

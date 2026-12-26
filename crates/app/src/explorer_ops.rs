@@ -605,6 +605,7 @@ pub(crate) fn pair_copies(
     created: &[PathBuf],
 ) -> Vec<(PathBuf, Option<PathBuf>)> {
     let folder = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    let target = dest;
     let dest = folder(dest);
     let top: Vec<&PathBuf> = created
         .iter()
@@ -624,7 +625,12 @@ pub(crate) fn pair_copies(
             let copy = top
                 .iter()
                 .find(|c| name(c) == name(source))
-                .map(|c| (*c).clone());
+                .map(|c| (*c).clone())
+                // A folder merged into one that was already there isn't among the new items.
+                .or_else(|| {
+                    let merged = target.join(source.file_name()?);
+                    (source.is_dir() && merged.is_dir()).then_some(merged)
+                });
             (source.clone(), copy)
         })
         .collect()
@@ -1129,7 +1135,7 @@ impl Explorer {
             return;
         }
         let name = self
-            .cursor
+            .selected_index()
             .and_then(|ix| self.view()?.get(ix).map(|e| Arc::clone(&e.name)));
         let Some(name) = name else {
             // Nothing in the list to rename: a mapped drive or network place open here is the

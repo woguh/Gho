@@ -279,6 +279,15 @@ impl Explorer {
             if let ConfirmAction::Conflict(reply, _) = &confirm.action {
                 let _ = reply.send(crate::transfer::Choice::Cancel);
             }
+            // A rename that isn't wanted after all: the selection is on the new name already.
+            if let ConfirmAction::Op(FileOp::Rename { path, .. }, _) = &confirm.action
+                && let Some(dir) = self.current_path()
+                && let Ok(name) = path.strip_prefix(dir)
+            {
+                let name = std::sync::Arc::from(name.to_string_lossy());
+                self.selection.select_name(name);
+                self.resolve_cursor();
+            }
             crate::motion::Leaving::start(self, confirm, |this| &mut this.closing_confirm, cx);
             window.focus(&self.list_focus, cx);
             cx.notify();

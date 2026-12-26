@@ -1126,18 +1126,22 @@ impl SettingsStore {
             let spawned = std::thread::Builder::new()
                 .name("settings-load".into())
                 .spawn(move || {
-                    let loaded = load(&path);
-                    // A broken file is not a first run: it is kept, and defaults are used.
-                    let first_run = loaded.is_none() && matches!(path.try_exists(), Ok(false));
+                    // Nothing is saved until this reports, so a file that can't be read yet is
+                    // never replaced with the defaults.
+                    let Some(bytes) = read_when_free(&path, || tx.is_disconnected()) else {
+                        return;
+                    };
                     // No file (first run) still has to report "loaded" with defaults, otherwise nothing is saved until the next launch.
-                    let settings = loaded.unwrap_or_else(|| {
-                        if first_run {
-                            first_run_settings(&path)
-                        } else {
-                            Settings::default()
-                        }
-                    });
-                    let _ = tx.send((settings, first_run));
+                    let Some(bytes) = bytes else {
+                        let _ = tx.send((first_run_settings(&path), true));
+                        return;
+                    };
+                    let read = parse_settings(&bytes, &path);
+                    let good = read.is_some();
+                    let _ = tx.send((read.unwrap_or_else(|| recover(&bytes, &path)), false));
+                    if good {
+                        keep_copy(&path, &bytes);
+                    }
                 });
             if spawned.is_ok() {
                 // Wait briefly. The UI thread does not touch the file, it only waits for the background result.
@@ -1192,7 +1196,8 @@ impl SettingsStore {
     /// The file read at last for [`Self::reading_slowly`].
     #[cfg(test)]
     pub(crate) fn finish_reading(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let loaded = load(path).unwrap_or_default();
+        let bytes = std::fs::read(path).unwrap_or_default();
+        let loaded = parse_settings(&bytes, path).unwrap_or_else(|| recover(&bytes, path));
         self.merge_loaded(loaded, cx);
     }
 
@@ -1412,6 +1417,72 @@ fn load(path: &Path) -> Option<Settings> {
     parse_settings(&bytes, path)
 }
 
+/// The settings file's contents, `Some(None)` when there is none. While another program has it
+/// locked (a backup, a virus scanner) this waits; `None` once nobody needs the answer (`gone`).
+#[allow(
+    clippy::option_option,
+    reason = "no file and no answer are different things"
+)]
+fn read_when_free(path: &Path, gone: impl Fn() -> bool) -> Option<Option<Vec<u8>>> {
+    let mut pause = std::time::Duration::from_millis(50);
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) => return Some(Some(bytes)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(None),
+            Err(err) => log::warn!("can't read settings {} yet: {err}", path.display()),
+        }
+        if gone() {
+            return None;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(std::time::Duration::from_secs(10));
+    }
+}
+
+/// The last settings file that could be read, kept next to it.
+fn copy_path(path: &Path) -> PathBuf {
+    path.with_extension("backup.json")
+}
+
+/// Keeps the contents of a settings file that could be read, for [`recover`].
+fn keep_copy(path: &Path, bytes: &[u8]) {
+    let copy = copy_path(path);
+    if std::fs::read(&copy).is_ok_and(|kept| kept == bytes) {
+        return;
+    }
+    if let Err(err) = write_whole(&copy, bytes) {
+        log::warn!("can't keep a copy of the settings: {err}");
+    }
+}
+
+/// Settings for a file that can't be read as it is. The file is put aside first
+/// (`settings.broken.json`), as the next change writes a new one over it. Then: what can still be
+/// read of it, when only some values are wrong; else the last good copy; else the defaults.
+fn recover(bytes: &[u8], path: &Path) -> Settings {
+    let aside = path.with_extension("broken.json");
+    if let Err(err) = std::fs::write(&aside, bytes) {
+        log::warn!("can't put the broken settings aside: {err}");
+    }
+    let text = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if let Ok(serde_json::Value::Object(values)) = serde_json::from_slice(text) {
+        let mut kept = serde_json::Map::new();
+        for (key, value) in values {
+            kept.insert(key.clone(), value);
+            if let Err(err) = Settings::deserialize(serde_json::Value::Object(kept.clone())) {
+                log::warn!("setting {key} can't be read, using its default: {err}");
+                kept.remove(&key);
+            }
+        }
+        if let Some(settings) = serde_json::to_vec(&kept)
+            .ok()
+            .and_then(|bytes| parse_settings(&bytes, path))
+        {
+            return settings;
+        }
+    }
+    load(&copy_path(path)).unwrap_or_default()
+}
+
 /// Opt new profiles into checks only. Keep the serde default unset so older
 /// profiles still honor their original update_auto preference.
 fn first_run_settings(path: &Path) -> Settings {
@@ -1473,11 +1544,8 @@ fn parse_settings(bytes: &[u8], path: &Path) -> Option<Settings> {
             Some(settings)
         }
         Err(err) => {
-            // A broken file must not stop startup: keep it for the user and use defaults.
-            log::warn!(
-                "invalid settings file, using defaults {}: {err}",
-                path.display()
-            );
+            // A broken file must not stop startup: see `recover`.
+            log::warn!("invalid settings file {}: {err}", path.display());
             None
         }
     }
@@ -1488,8 +1556,18 @@ fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let json = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    write_whole(path, &json)
+}
+
+/// Replaces `path` with `bytes`. They are on the disk before the old file goes: a power cut leaves
+/// one or the other, not an empty file.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, path)
 }
 
@@ -2210,6 +2288,63 @@ mod tests {
         // A corrupt file does not panic.
         std::fs::write(&path, b"{not json").unwrap();
         assert_eq!(load(&path), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A settings file that can't be read as it is keeps what can be, else the last good copy is
+    /// used; the file itself is put aside.
+    #[test]
+    fn a_damaged_settings_file_is_recovered() {
+        let dir = std::env::temp_dir().join(format!("gho-damaged-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let broken = |bytes: &[u8]| {
+            assert_eq!(parse_settings(bytes, &path), None);
+            let settings = recover(bytes, &path);
+            assert_eq!(std::fs::read(dir.join("settings.broken.json")).unwrap(), bytes);
+            settings
+        };
+        assert_eq!(broken(b""), Settings::default(), "no copy yet");
+
+        // One wrong value costs only that setting.
+        let one = broken(br#"{"show_hidden":"maybe","pinned":["D:\\x"],"density":"compact"}"#);
+        assert_eq!(one.show_hidden, Settings::default().show_hidden);
+        assert_eq!(one.pinned, [PathBuf::from(r"D:\x")]);
+        assert_eq!(one.density, Density::Compact);
+
+        // Cut short, or empty after a power cut: the copy from the last start.
+        let good = Settings {
+            pinned: vec![PathBuf::from(r"D:\kept")],
+            ..Settings::default()
+        };
+        save(&path, &good).unwrap();
+        keep_copy(&path, &std::fs::read(&path).unwrap());
+        assert_eq!(broken(b"{\"pinned\": [\"D:"), good);
+        assert_eq!(broken(&[0; 64]), good);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A locked settings file is waited for; a missing one is a first run.
+    #[test]
+    fn a_locked_settings_file_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = std::env::temp_dir().join(format!("gho-locked-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert_eq!(read_when_free(&path, || false), Some(None));
+        std::fs::write(&path, b"{}").unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert_eq!(read_when_free(&path, || true), None, "nobody waits");
+        let reader = std::thread::spawn({
+            let path = path.clone();
+            move || read_when_free(&path, || false)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert!(!reader.is_finished());
+        drop(lock);
+        assert_eq!(reader.join().unwrap(), Some(Some(b"{}".to_vec())));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

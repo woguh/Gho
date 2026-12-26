@@ -76,6 +76,8 @@ mod stuck_drag;
 mod tab_drag;
 #[path = "tests_tabs.rs"]
 mod tabs;
+#[path = "tests_targets.rs"]
+mod targets;
 #[path = "tests_columns.rs"]
 mod tests_columns;
 #[path = "tests_commands.rs"]
@@ -8490,6 +8492,27 @@ fn redo_replays_what_the_operation_actually_did() {
         Some(FileOp::Copy {
             sources: vec![PathBuf::from(r"C:\a\x")],
             dest: PathBuf::from(r"E:\"),
+        })
+    );
+    // Folders merged into ones already there: only what was new in them is in the undo step.
+    let copied_into_y = Undo::Remove(vec![PathBuf::from(r"E:\y\new.txt")]);
+    assert_eq!(
+        redo_of(&copy, &copied_into_y),
+        Some(FileOp::Copy {
+            sources: vec![PathBuf::from(r"C:\a\y")],
+            dest: PathBuf::from(r"E:\"),
+        })
+    );
+    let moved_out_of_2 = Undo::PutBack(vec![PutBack {
+        now: r"D:\b\2\new.txt".into(),
+        parent: PathBuf::from(r"C:\a\2"),
+        name: "new.txt".into(),
+    }]);
+    assert_eq!(
+        redo_of(&moved, &moved_out_of_2),
+        Some(FileOp::Move {
+            sources: vec![PathBuf::from(r"C:\a\2")],
+            dest: PathBuf::from(r"D:\b"),
         })
     );
 }

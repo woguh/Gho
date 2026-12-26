@@ -967,6 +967,12 @@ impl ContextMenu {
         self.popups.get(level).is_some_and(|p| p.state.opens_left())
     }
 
+    /// Test helper: as if the menu had been opened for `targets`.
+    #[cfg(test)]
+    pub(crate) fn set_targets_for_test(&mut self, targets: Vec<(PathBuf, bool)>) {
+        self.targets = targets;
+    }
+
     /// Test helper: the window `level` is drawn in, and where its panel was placed on the screen.
     #[cfg(test)]
     pub(crate) fn popup_for_test(
@@ -1037,6 +1043,7 @@ impl Explorer {
         window.focus(&self.list_focus, cx);
         if self.search_mode {
             self.search_cursor = Some(ix);
+            self.search_picked = true;
         } else if let Some(view) = self.view()
             && let Some(entry) = view.get(ix)
         {
@@ -1118,6 +1125,44 @@ impl Explorer {
             .filter(|e| self.selection.contains(&e.name))
             .map(|e| (model.path.join(&*e.name), e.is_dir_like()))
             .collect()
+    }
+
+    /// Selects the items a menu was opened for again: while it was open, an operation that finished
+    /// may have selected what it pasted. Those no longer in the list are left out; `false` when
+    /// that is all of them.
+    fn select_targets(&mut self, targets: &[(PathBuf, bool)]) -> bool {
+        if targets.is_empty() || self.menu_targets() == targets {
+            return true;
+        }
+        if self.search_mode {
+            let at = self.search_results.as_ref().and_then(|results| {
+                results
+                    .hits
+                    .iter()
+                    .position(|hit| results.root.join(&*hit.rel) == targets[0].0)
+            });
+            if at.is_some() {
+                self.search_cursor = at;
+                self.search_picked = true;
+            }
+            return at.is_some();
+        }
+        let (Some(model), Some(view)) = (self.model.as_ref(), self.view()) else {
+            return false;
+        };
+        let wanted: std::collections::HashSet<&std::path::Path> =
+            targets.iter().map(|(path, _)| path.as_path()).collect();
+        let names: Vec<Arc<str>> = view
+            .iter()
+            .filter(|e| wanted.contains(model.path.join(&*e.name).as_path()))
+            .map(|e| Arc::clone(&e.name))
+            .collect();
+        if names.is_empty() {
+            return false;
+        }
+        self.selection.select_names(names);
+        self.resolve_cursor();
+        true
     }
 
     pub(crate) fn open_context_menu(
@@ -1500,9 +1545,9 @@ impl Explorer {
             ));
             entries.push(item(t!("menu.extract_here"), None, C::ExtractHere));
         }
-        // Settings backup. Whether it's really an Gho backup is checked in the background on
-        // import.
-        if single && !*is_dir && name.to_lowercase().ends_with(".json") {
+        // Settings backup, by the name Gho gives it. Whether it really is one is checked in the
+        // background on import; under another name it can be imported in Settings.
+        if single && !*is_dir && is_settings_backup(&name) {
             entries.push(MenuEntry::Separator);
             entries.push(item(t!("menu.import_settings"), None, C::ImportSettings));
         }
@@ -1849,6 +1894,24 @@ impl Explorer {
         window.focus(&self.list_focus, cx);
         let targets = menu.targets;
         let pending_drop = self.pending_drop.take();
+        // These work on the selection, as their keys do.
+        let on_selection = matches!(
+            command,
+            C::Cut
+                | C::Copy
+                | C::Rename
+                | C::Delete
+                | C::MoveToNewFolder
+                | C::CopyToPeer
+                | C::MoveToPeer
+                | C::ShowInFolder
+                | C::KeepOnDevice
+                | C::FreeUpSpace
+        );
+        if on_selection && !self.select_targets(&targets) {
+            cx.notify();
+            return;
+        }
         match command {
             C::DropMove | C::DropCopy => {
                 if let Some((sources, dest)) = pending_drop {
@@ -1996,7 +2059,7 @@ impl Explorer {
                 {
                     targets.push((path.to_path_buf(), true));
                 }
-                self.open_properties(targets, cx);
+                self.open_properties(targets, window, cx);
             }
             // Windows' "Choose another app" dialog, with "Always", as Explorer opens it.
             C::ChooseApp => {
@@ -2644,11 +2707,17 @@ impl Explorer {
     }
 
     /// Gho's own Properties window for `targets` (full path, whether it is a folder).
-    pub(crate) fn open_properties(&self, targets: Vec<(PathBuf, bool)>, cx: &mut Context<Self>) {
+    pub(crate) fn open_properties(
+        &self,
+        targets: Vec<(PathBuf, bool)>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let services = self.services.clone();
+        let over = window.bounds();
         // Opened once the menu or key press that asked for it is done with this window.
         cx.defer(move |cx| {
-            crate::properties::open(services, targets, cx);
+            crate::properties::open(services, targets, Some(over), cx);
         });
     }
 
@@ -3828,6 +3897,12 @@ fn find_pinned<'a>(entries: &'a [MenuEntry], key: &str) -> Option<&'a MenuItem> 
 /// Items for cloud folders: "Always keep on this device" (checked when all are, click again to
 /// undo) and "Free up space", placed before the "Copy as path" section near the top like Windows
 /// 11.
+/// Whether a file has the name Gho gives its settings backups ("Gho settings 2026-01-31.json").
+fn is_settings_backup(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.ends_with(".json") && name.starts_with(&t!("backup.file_stem").to_lowercase())
+}
+
 fn add_cloud_items(entries: &mut Vec<MenuEntry>, kept: bool) {
     let at = entries
         .iter()

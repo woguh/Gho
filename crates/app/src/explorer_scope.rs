@@ -228,7 +228,7 @@ impl Explorer {
             self.search.stop();
             self.search_root = None;
             self.search_results = None;
-            self.search_cursor = None;
+            self.reset_search_cursor();
             self.global_task = None;
         }
         self.search_global = global;
@@ -580,6 +580,10 @@ impl Explorer {
         let serial = self.global_serial;
         // The index has names only: `content:` is left out (the result area says so).
         let query = iq::without_content(&self.query).trim().to_string();
+        if self.global_query != query {
+            self.global_query.clone_from(&query);
+            self.search_picked = false;
+        }
         let search = GlobalSearch::global(cx).and_then(|g| {
             let g = g.read(cx);
             self.global_count = g.total_count();
@@ -592,7 +596,7 @@ impl Explorer {
         let Some(search) = search else {
             self.global_task = None;
             self.search_results = None;
-            self.search_cursor = None;
+            self.reset_search_cursor();
             cx.notify();
             return;
         };
@@ -603,13 +607,9 @@ impl Explorer {
                     return;
                 }
                 let results = this.without_gone(to_results(hits, this.search.current_gen()));
-                let len = results.hits.len();
-                this.search_cursor = match this.search_cursor {
-                    _ if len == 0 => None,
-                    Some(ix) => Some(ix.min(len - 1)),
-                    None => Some(0),
-                };
-                this.search_results = Some(this.arrange_results(results));
+                let results = this.arrange_results(results);
+                this.search_cursor = this.cursor_in(&results);
+                this.search_results = Some(results);
                 cx.notify();
             });
         }));

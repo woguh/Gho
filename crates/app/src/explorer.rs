@@ -766,6 +766,11 @@ pub(crate) struct Explorer {
     /// hits at or below these are left out of every result until the next fresh walk.
     search_gone: Vec<PathBuf>,
     pub(crate) search_cursor: Option<usize>,
+    /// The user put the cursor where it is, so it stays with that item while more results come in
+    /// (see [`Self::cursor_in`]). Until then it is on the best match.
+    pub(crate) search_picked: bool,
+    /// Text of the last whole-PC query: the same again is only a refresh.
+    global_query: String,
     /// Search scope is the whole PC (`search_mode` is also true; results come from the index).
     search_global: bool,
     /// Whole-PC query: serial (stale results are dropped), background task, and index size at the
@@ -1149,6 +1154,8 @@ impl Explorer {
             search_relevance: None,
             search_gone: Vec::new(),
             search_cursor: None,
+            search_picked: false,
+            global_query: String::new(),
             search_global: false,
             global_serial: 0,
             global_task: None,
@@ -2797,7 +2804,7 @@ impl Explorer {
             self.search_sort = None;
             self.search_relevance = None;
             self.search_gone.clear();
-            self.search_cursor = None;
+            self.reset_search_cursor();
             // Back to "this folder": the next search starts with subfolders.
             self.search_global = false;
             self.global_task = None;
@@ -2817,7 +2824,7 @@ impl Explorer {
         if self.nothing_to_search() {
             // No query means no walk; keep an existing walk so typing again doesn't restart it.
             self.search_results = None;
-            self.search_cursor = None;
+            self.reset_search_cursor();
             if self.search_root.is_some() {
                 self.search.set_query("", crate::win::clock());
             }
@@ -2842,10 +2849,34 @@ impl Explorer {
         }
         self.search_wheel_scroll.cancel();
         self.search_scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.search_cursor = None;
+        self.reset_search_cursor();
     }
 
-    fn handle_search(&mut self, results: SearchResults, cx: &mut Context<Self>) {
+    /// Another search: the cursor starts on its best match.
+    fn reset_search_cursor(&mut self) {
+        self.search_cursor = None;
+        self.search_picked = false;
+    }
+
+    /// Where the cursor goes in `results`, about to replace the ones shown: it stays with the item
+    /// the user is on, wherever that is now. Never on another item that took its row, which the
+    /// next key press or an open menu would then act on.
+    fn cursor_in(&self, results: &SearchResults) -> Option<usize> {
+        if results.hits.is_empty() {
+            return None;
+        }
+        if !self.search_picked {
+            return Some(0);
+        }
+        let shown = self
+            .search_results
+            .as_ref()
+            .filter(|shown| shown.root == results.root)?;
+        let on = shown.hits.get(self.search_cursor?)?;
+        results.hits.iter().position(|hit| hit.rel == on.rel)
+    }
+
+    pub(crate) fn handle_search(&mut self, results: SearchResults, cx: &mut Context<Self>) {
         if !self.search_mode
             || self.search_global
             || results.generation != self.search.current_gen()
@@ -2854,12 +2885,7 @@ impl Explorer {
         }
         let results = self.without_gone(results);
         let results = self.arrange_results(results);
-        let len = results.hits.len();
-        self.search_cursor = match self.search_cursor {
-            _ if len == 0 => None,
-            Some(ix) => Some(ix.min(len - 1)),
-            None => Some(0),
-        };
+        self.search_cursor = self.cursor_in(&results);
         self.search_results = Some(results);
         cx.notify();
     }
@@ -2949,6 +2975,7 @@ impl Explorer {
         }
         self.search_gone.extend(removed.iter().cloned());
         if let Some(results) = self.search_results.take() {
+            let before = Arc::clone(&results.hits);
             let results = self.without_gone(results);
             if let Some(relevance) = self.search_relevance.take() {
                 self.search_relevance = Some(
@@ -2959,11 +2986,17 @@ impl Explorer {
                     .hits,
                 );
             }
+            // With its item, or on the one after it when that is among the removed.
             let len = results.hits.len();
-            self.search_cursor = self
-                .search_cursor
-                .filter(|_| len > 0)
-                .map(|ix| ix.min(len.saturating_sub(1)));
+            self.search_cursor = self.search_cursor.filter(|_| len > 0).map(|ix| {
+                let mut left = 0;
+                for hit in before.iter().take(ix) {
+                    if results.hits.get(left).is_some_and(|h| Arc::ptr_eq(h, hit)) {
+                        left += 1;
+                    }
+                }
+                left.min(len - 1)
+            });
             self.search_results = Some(results);
         }
         cx.notify();
@@ -3076,6 +3109,7 @@ impl Explorer {
         let ix = ix.min(len - 1);
         if self.search_mode {
             self.search_cursor = Some(ix);
+            self.search_picked = true;
             self.scroll_search_to_index(ix, ScrollStrategy::Nearest);
         } else if let Some(view) = self.view() {
             self.selection.select_only(&view, ix);
@@ -3472,14 +3506,27 @@ impl Explorer {
             self.open_targets(&targets, cx);
             return;
         }
-        if let Some(ix) = self.current_cursor() {
+        if let Some(ix) = self.selected_index() {
             self.open_index(ix, cx);
         }
     }
 
+    /// The item Enter or F2 is for: the one under the cursor if it is selected, else the first
+    /// selected one. Ctrl+click leaves the cursor on an item it just took out of the selection.
+    pub(super) fn selected_index(&self) -> Option<usize> {
+        if self.search_mode {
+            return self.search_cursor;
+        }
+        let view = self.view()?;
+        let selected = |e: &arke_core::Entry| self.selection.contains(&e.name);
+        self.cursor
+            .filter(|&ix| view.get(ix).is_some_and(selected))
+            .or_else(|| view.iter().position(selected))
+    }
+
     /// Ctrl+Enter: opens the folder under the cursor in a new tab.
     fn open_in_new_tab(&mut self, _: &OpenInNewTab, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.current_cursor()
+        if let Some(ix) = self.selected_index()
             && let Some((path, true)) = self.path_at(ix)
         {
             cx.emit(ExplorerEvent::OpenInNewTab {
@@ -3491,14 +3538,14 @@ impl Explorer {
 
     /// Alt+Enter: the Properties window for the selection (the folder itself when nothing is
     /// selected).
-    fn show_properties(&mut self, _: &ShowProperties, _: &mut Window, cx: &mut Context<Self>) {
+    fn show_properties(&mut self, _: &ShowProperties, window: &mut Window, cx: &mut Context<Self>) {
         let mut targets = self.menu_targets();
         if targets.is_empty()
             && let Some(path) = self.current_path()
         {
             targets.push((path.to_path_buf(), true));
         }
-        self.open_properties(targets, cx);
+        self.open_properties(targets, window, cx);
     }
 
     /// Shift+Enter (search results): goes to the item's folder and selects it.
@@ -3634,6 +3681,7 @@ impl Explorer {
         }
         if self.search_mode {
             self.search_cursor = Some(ix);
+            self.search_picked = true;
         } else if let Some(view) = self.view() {
             let in_selection = view
                 .get(ix)

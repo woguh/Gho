@@ -229,20 +229,25 @@ impl Drop for Properties {
     }
 }
 
-/// Opens a Properties window for `targets` (full path, whether it is a folder).
+/// Opens a Properties window for `targets` (full path, whether it is a folder). `over`: the Gho
+/// window that asks for it.
 pub(crate) fn open(
     services: Services,
     targets: Vec<(PathBuf, bool)>,
+    over: Option<Bounds<gpui::Pixels>>,
     cx: &mut App,
 ) -> Option<WindowHandle<Properties>> {
     if targets.is_empty() {
         return None;
     }
     let title = window_title(&targets);
-    let bounds = start_bounds(cx);
+    let (bounds, display_id) = start_bounds(over, cx);
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // Windows checks the bounds against this screen: without it, a window meant for
+            // another screen than the main one opens on the main one.
+            display_id,
             // Like the main window: the title bar is drawn by us.
             titlebar: Some(TitlebarOptions {
                 title: Some(title.into()),
@@ -265,8 +270,12 @@ pub(crate) fn open(
     }
 }
 
-/// Where a new window goes: where the last one was if that is still on a screen, else centered.
-pub(crate) fn start_bounds(cx: &mut App) -> Bounds<gpui::Pixels> {
+/// Where a new window goes, and on which screen: where the last one was if that is on the screen
+/// the Gho window (`over`) is on, else in the middle of that window.
+pub(crate) fn start_bounds(
+    over: Option<Bounds<gpui::Pixels>>,
+    cx: &mut App,
+) -> (Bounds<gpui::Pixels>, Option<gpui::DisplayId>) {
     let saved = SettingsStore::global(cx)
         .read(cx)
         .settings
@@ -278,18 +287,35 @@ pub(crate) fn start_bounds(cx: &mut App) -> Bounds<gpui::Pixels> {
     let width = saved
         .filter(|p| p.width >= sc(MIN_WIDTH))
         .map_or_else(|| sc(WIDTH), |p| p.width.min(sc(1200.)));
-    let fresh = Bounds::centered(None, size(px(width), px(height)), cx);
-    let Some(place) = saved else {
-        return fresh;
-    };
-    let origin = gpui::point(px(place.x), px(place.y));
-    // A corner of the title bar must be on some screen (a monitor may have been unplugged).
-    let grab = origin + gpui::point(px(40.), px(20.));
-    if cx.displays().iter().any(|d| d.bounds().contains(&grab)) {
-        Bounds::new(origin, size(px(width), px(height)))
-    } else {
-        fresh
+    let want = size(px(width), px(height));
+    let screens: Vec<_> = cx
+        .displays()
+        .iter()
+        .map(|d| (d.id(), d.bounds(), d.visible_bounds()))
+        .collect();
+    let screen_at = |at| screens.iter().find(|(_, all, _)| all.contains(&at)).copied();
+    let home = over.and_then(|over| Some((over, screen_at(over.center())?)));
+    if let Some(place) = saved {
+        let origin = gpui::point(px(place.x), px(place.y));
+        // A corner of the title bar must be on some screen (a monitor may have been unplugged).
+        let last = screen_at(origin + gpui::point(px(40.), px(20.)));
+        if let Some((id, ..)) = last
+            && home.is_none_or(|(_, (home, ..))| home == id)
+        {
+            return (Bounds::new(origin, want), Some(id));
+        }
     }
+    let Some((over, (id, _, screen))) = home else {
+        return (Bounds::centered(None, want, cx), None);
+    };
+    // All of it on the screen, also when the Gho window hangs over an edge.
+    let want = want.min(&screen.size);
+    let middle = Bounds::centered_at(over.center(), want).origin;
+    let origin = gpui::point(
+        middle.x.min(screen.right() - want.width).max(screen.left()),
+        middle.y.min(screen.bottom() - want.height).max(screen.top()),
+    );
+    (Bounds::new(origin, want), Some(id))
 }
 
 fn leaf(path: &Path) -> String {

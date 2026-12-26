@@ -1605,9 +1605,10 @@ impl Explorer {
                 crate::assets::Icon::Info,
                 true,
                 t!("menu.properties"),
-                cx.listener(|this, _: &ClickEvent, _, cx| {
+                cx.listener(|this, _: &ClickEvent, window, cx| {
                     if let Some(p) = this.preview.as_ref() {
-                        this.open_properties(vec![(p.path.clone(), p.entry.is_dir_like())], cx);
+                        let target = (p.path.clone(), p.entry.is_dir_like());
+                        this.open_properties(vec![target], window, cx);
                     }
                 }),
             ))

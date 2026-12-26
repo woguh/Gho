@@ -2,6 +2,30 @@
 
 What changed in each version of Gho, newest first.
 
+## Unreleased
+
+### Safety
+
+- Undoing a copy or move that went into a folder with the same name only takes back what was new. Before, undoing a copy sent the whole folder to the Recycle Bin, with the files that were already in it.
+- "Replace" no longer loses a file when two of the files you copy or move have the same name.
+- Delete, Cut, Copy, Rename and the other commands in the right-click menu always work on the item you right-clicked, also when a paste finishes while the menu is open.
+- While search results are still coming in, the highlight stays on the file you picked, so Delete or Enter never hits another one that took its place.
+- Enter and F2 leave a file alone that you took out of the selection with Ctrl+click.
+- A damaged settings file no longer resets everything. Gho keeps every setting it can still read, or goes back to a copy from the last start, and puts the damaged file aside. A file another program has locked is waited for.
+- Copying a folder from a server keeps both files when their names differ only in upper and lower case or in characters Windows doesn't allow.
+- When the key of an SFTP server has changed, Enter no longer accepts it: you have to press the button. A new kind of key counts as a change too.
+- Markdown files with thousands of quotes or lists inside each other no longer crash Gho.
+- Searching inside PDFs uses far less memory with files made to use it up.
+
+### Fixes
+
+- The theme pictures in Settings show the accent color you chose.
+- Text file icons have an outline, so you can see them in the Light theme.
+- The last row in the Icons view lines up with the ones above.
+- Properties opens over the Gho window, not on the main screen.
+- A file stays selected when you decide not to change its extension after all.
+- "Import as Gho settings" only shows up on settings files Gho exported. Others can still be imported in Settings.
+
 ## 2.1.2 (2026-12-26)
 
 ### Polish

@@ -194,7 +194,8 @@ impl NetDialog {
         }
     }
 
-    /// Enter submits and Esc cancels in the inputs.
+    /// Enter submits and Esc cancels in the inputs. A key that changed is only accepted with its
+    /// button: Enter, pressed again or held a little long, must not wave the warning through.
     fn on_input(
         &mut self,
         input: &Entity<TextInput>,
@@ -203,7 +204,11 @@ impl NetDialog {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Confirm => self.submit(cx),
+            InputEvent::Confirm => {
+                if !self.pending_key.as_ref().is_some_and(|key| key.changed) {
+                    self.submit(cx);
+                }
+            }
             InputEvent::Cancel => self.cancel(cx),
             InputEvent::Changed => {
                 // Another server or account: a pending host key no longer applies.
@@ -525,6 +530,12 @@ impl NetDialog {
     #[cfg(test)]
     pub(crate) fn submit_for_test(&mut self, cx: &mut Context<Self>) {
         self.submit(cx);
+    }
+
+    /// Enter in the password box.
+    #[cfg(test)]
+    pub(crate) fn press_enter_for_test(&self, cx: &mut Context<Self>) {
+        self.password.update(cx, |_, cx| cx.emit(InputEvent::Confirm));
     }
 
     #[cfg(test)]

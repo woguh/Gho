@@ -7,6 +7,9 @@
 //! - Files over [`MAX_FILE`] aren't read; only the first [`MAX_PAGES`] pages are searched.
 //! - Every stream is decompressed up to a cap, so a decompression bomb fails instead of
 //!   exhausting memory; images are dropped while loading.
+//! - Parsed objects take far more memory than their text (`0 0 0 …` over a hundred times as
+//!   much), so what lopdf may build is capped too: objects by [`keep_for_text`], and content
+//!   streams by parsing them in [`Pieces`].
 //! - Files that need a password are skipped. Files encrypted only to restrict printing or
 //!   copying (an empty user password, which any viewer opens without asking) are searched.
 //! - `stop` is polled between pages and while walking a page, so a slow file ends at the
@@ -17,6 +20,7 @@
 //! character, no large gap in a `TJ` array) run together, so a single word is always found but a
 //! phrase may not be.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::Read;
 
@@ -31,10 +35,22 @@ pub const MAX_PAGES: usize = 300;
 const MAX_STREAM: usize = 16 * 1024 * 1024;
 /// Bytes a page's content streams may decompress to together.
 const MAX_PAGE_CONTENT: usize = 32 * 1024 * 1024;
+/// Bytes the fonts of a page (or form) may use together for their `/ToUnicode` CMaps.
+const MAX_CMAPS: usize = 8 * 1024 * 1024;
+/// Fonts of a page (or form) read.
+const MAX_FONTS: usize = 512;
+/// Text collected from one page; what follows isn't searched.
+const MAX_TEXT: usize = 4 * 1024 * 1024;
+/// Values kept while loading (see [`nodes`]). Each takes 100 bytes or more.
+const MAX_NODES: usize = 2_000_000;
+/// Values one object stream may hold, which are all parsed at once.
+const MAX_STREAM_NODES: usize = 1_000_000;
+/// Bytes of a content stream parsed at a time.
+const PIECE: usize = 64 * 1024;
+/// Longest single operator (with its operands) parsed; longer ones are left out.
+const MAX_OPERATION: usize = 256 * 1024;
 /// Nesting of form XObjects followed.
 const MAX_FORM_DEPTH: usize = 4;
-/// Operators between two polls of the stop check.
-const STOP_EVERY: usize = 4096;
 /// A gap in a `TJ` array wider than this (thousandths of a text space unit) is a word break.
 const TJ_SPACE: f32 = 200.0;
 /// Vertical moves smaller than this (text space units) stay on the same line.
@@ -53,9 +69,10 @@ pub fn search_text<T>(
     if bytes.len() as u64 > MAX_FILE || !is_pdf(&bytes) || stop() {
         return None;
     }
+    NODES_LEFT.set(MAX_NODES);
     let options = LoadOptions {
-        filter: Some(drop_images),
-        max_decompressed_size: Some(MAX_STREAM),
+        filter: Some(keep_for_text),
+        max_decompressed_size: Some(stream_limit(&bytes)),
         ..LoadOptions::default()
     };
     let doc = Document::load_mem_with_options(&bytes, options).ok()?;
@@ -88,36 +105,297 @@ fn is_pdf(bytes: &[u8]) -> bool {
         .any(|w| w == b"%PDF-")
 }
 
-/// Load filter: image streams are the bulk of most PDFs and hold no text.
+/// Bytes a stream may decompress to while loading. lopdf doesn't call the load filter for encrypted
+/// files, so nothing else holds their object streams back: they share a smaller limit.
+fn stream_limit(bytes: &[u8]) -> usize {
+    let count = |word: &[u8]| bytes.windows(word.len()).filter(|w| *w == word).count();
+    if count(b"/Encrypt") == 0 {
+        return MAX_STREAM;
+    }
+    (2 * MAX_STREAM / count(b"/ObjStm").max(1)).clamp(256 * 1024, MAX_STREAM)
+}
+
+thread_local! {
+    /// What is left of [`MAX_NODES`] for the file this thread is loading (the filter is a plain
+    /// function, and lopdf calls it on the thread that loads).
+    static NODES_LEFT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Load filter: image streams are the bulk of most PDFs and hold no text; the structure tree is
+/// the bulk of the objects in tagged ones. The rest is kept as long as [`MAX_NODES`] allows.
 ///
 /// lopdf keeps `object` itself for objects stored directly in the file and only uses the
 /// returned copy for objects inside object streams, which are never streams. So a stream (often
 /// megabytes) isn't copied here; the tests notice if that ever changes.
-fn drop_images(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
-    match object {
+fn keep_for_text(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
+    let is = |dict: &Dictionary, key: &[u8], value: &[u8]| {
+        dict.get(key)
+            .and_then(Object::as_name)
+            .is_ok_and(|name| name == value)
+    };
+    let unwanted = match object {
         Object::Stream(stream) => {
-            let image = stream
-                .dict
-                .get(b"Subtype")
-                .and_then(Object::as_name)
-                .is_ok_and(|n| n == b"Image");
-            (!image).then_some((id, Object::Null))
+            is(&stream.dict, b"Subtype", b"Image")
+                || (is(&stream.dict, b"Type", b"ObjStm") && !object_stream_fits(stream))
         }
-        other => Some((id, other.clone())),
+        Object::Dictionary(dict) => is(dict, b"Type", b"StructElem"),
+        _ => false,
+    };
+    if unwanted {
+        return None;
+    }
+    let left = NODES_LEFT.get().checked_sub(nodes(object))?;
+    NODES_LEFT.set(left);
+    Some((
+        id,
+        match object {
+            Object::Stream(_) => Object::Null,
+            other => other.clone(),
+        },
+    ))
+}
+
+/// About how many values `object` is made of, long strings and streams counting for more.
+fn nodes(object: &Object) -> usize {
+    let in_dict = |dict: &Dictionary| dict.iter().map(|(_, value)| 1 + nodes(value)).sum::<usize>();
+    1 + match object {
+        Object::Name(bytes) | Object::String(bytes, _) => bytes.len() / 64,
+        Object::Array(items) => items.iter().map(nodes).sum(),
+        Object::Dictionary(dict) => in_dict(dict),
+        Object::Stream(stream) => in_dict(&stream.dict) + stream.content.len() / 256,
+        _ => 0,
+    }
+}
+
+/// Whether the objects in an object stream are at most [`MAX_STREAM_NODES`] values. Counted the way
+/// lopdf reads them: from each offset in the index, where several may lead to the same object.
+fn object_stream_fits(stream: &Stream) -> bool {
+    let Ok(content) = stream.decompressed_content_with_limit(MAX_STREAM) else {
+        return false;
+    };
+    let first = stream.dict.get(b"First").and_then(Object::as_i64);
+    let Some((first, index)) = first
+        .ok()
+        .and_then(|first| usize::try_from(first).ok())
+        .and_then(|first| Some((first, std::str::from_utf8(content.get(..first)?).ok()?)))
+    else {
+        // No index: lopdf reads nothing from it.
+        return true;
+    };
+    let mut left = MAX_STREAM_NODES;
+    index
+        .lines()
+        .flat_map(|line| line.split('%').next().unwrap_or_default().split_whitespace())
+        .skip(1)
+        .step_by(2)
+        .filter_map(|offset| offset.parse::<u32>().ok())
+        .all(|offset| {
+            let mut lexer = Lexer {
+                bytes: &content,
+                at: first + offset as usize,
+            };
+            let mut depth = 0_usize;
+            while let Some((token, text)) = lexer.next() {
+                let Some(rest) = left.checked_sub(weight(token, text)) else {
+                    return false;
+                };
+                left = rest;
+                match token {
+                    Token::Open => depth += 1,
+                    Token::Close => depth = depth.saturating_sub(1),
+                    Token::Value | Token::Word => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            true
+        })
+}
+
+/// How many values a token can turn into, as [`nodes`] counts them. Written without spaces, numbers
+/// (`0-0-0`) and words (`nullnull`) are read one after the other.
+fn weight(token: Token, text: &[u8]) -> usize {
+    let joined = match token {
+        Token::Word => text.len() / 4,
+        Token::Value => match text.first() {
+            Some(b'(' | b'<' | b'/') | None => 0,
+            Some(_) => text[1..].iter().filter(|b| b"+-.".contains(b)).count(),
+        },
+        Token::Open | Token::Close => 0,
+    };
+    1 + text.len() / 64 + joined
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Token {
+    /// `[` or `<<`
+    Open,
+    /// `]` or `>>`
+    Close,
+    /// Number, string, name, `true`, `false` or `null`
+    Value,
+    /// Anything else; in a content stream, an operator
+    Word,
+}
+
+/// Just enough of the PDF syntax to see where things end.
+struct Lexer<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Lexer<'a> {
+    /// The next token and its text; `None` at the end.
+    fn next(&mut self) -> Option<(Token, &'a [u8])> {
+        loop {
+            match *self.bytes.get(self.at)? {
+                b'%' => self.skip_while(|b| !matches!(b, b'\r' | b'\n')),
+                b if is_space(b) => self.at += 1,
+                _ => break,
+            }
+        }
+        let start = self.at;
+        self.at += 1;
+        let doubled = self.bytes.get(self.at) == self.bytes.get(start);
+        let token = match self.bytes[start] {
+            b'[' => Token::Open,
+            b']' => Token::Close,
+            b'<' if doubled => {
+                self.at += 1;
+                Token::Open
+            }
+            b'>' if doubled => {
+                self.at += 1;
+                Token::Close
+            }
+            b'<' => {
+                self.skip_while(|b| b != b'>');
+                self.at = (self.at + 1).min(self.bytes.len());
+                Token::Value
+            }
+            b'(' => {
+                self.skip_string();
+                Token::Value
+            }
+            b'/' => {
+                self.skip_while(is_regular);
+                Token::Value
+            }
+            first if is_regular(first) => {
+                self.skip_while(is_regular);
+                match &self.bytes[start..self.at] {
+                    b"true" | b"false" | b"null" => Token::Value,
+                    _ if first.is_ascii_digit() || b"+-.".contains(&first) => Token::Value,
+                    _ => Token::Word,
+                }
+            }
+            _ => Token::Value,
+        };
+        Some((token, &self.bytes[start..self.at]))
+    }
+
+    fn skip_while(&mut self, skip: impl Fn(u8) -> bool) {
+        while self.bytes.get(self.at).is_some_and(|&b| skip(b)) {
+            self.at += 1;
+        }
+    }
+
+    /// To the end of a string whose `(` was just read.
+    fn skip_string(&mut self) {
+        let mut open = 1;
+        while open > 0 {
+            match self.bytes.get(self.at) {
+                Some(b'\\') => self.at += 1,
+                Some(b'(') => open += 1,
+                Some(b')') => open -= 1,
+                Some(_) => {}
+                None => {
+                    self.at = self.bytes.len();
+                    return;
+                }
+            }
+            self.at += 1;
+        }
+    }
+
+    /// Over the data of an inline image, to its `EI`.
+    fn skip_image(&mut self) {
+        let end = self.bytes[self.at..].windows(3).enumerate().find(|(i, w)| {
+            is_space(w[0])
+                && w[1..] == *b"EI"
+                && self.bytes.get(self.at + i + 3).is_none_or(|&b| is_space(b))
+        });
+        self.at = end.map_or(self.bytes.len(), |(i, _)| self.at + i);
+    }
+}
+
+const fn is_space(b: u8) -> bool {
+    matches!(b, 0 | b'\t' | b'\n' | 0x0C | b'\r' | b' ')
+}
+
+const fn is_regular(b: u8) -> bool {
+    !is_space(b)
+        && !matches!(
+            b,
+            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        )
+}
+
+/// A content stream cut after its operators into pieces of about [`PIECE`] bytes, so that only a
+/// part of it is held parsed. An operator longer than [`MAX_OPERATION`] is left out.
+struct Pieces<'a>(Lexer<'a>);
+
+impl<'a> Iterator for Pieces<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let Self(lexer) = self;
+        let mut start = lexer.at;
+        // End of the last operator in this piece.
+        let mut done = start;
+        let mut depth = 0_usize;
+        let mut image = false;
+        loop {
+            let token = lexer.next();
+            match token {
+                Some((Token::Open, _)) => depth += 1,
+                Some((Token::Close, _)) => depth = depth.saturating_sub(1),
+                Some((Token::Word, b"BI")) if depth == 0 => image = true,
+                Some((Token::Word, b"ID")) if image => lexer.skip_image(),
+                Some((Token::Word, word)) if depth == 0 && (!image || word == b"EI") => {
+                    image = false;
+                    if lexer.at - done > MAX_OPERATION {
+                        if done > start {
+                            return Some(&lexer.bytes[start..done]);
+                        }
+                        start = lexer.at;
+                    }
+                    done = lexer.at;
+                    if done - start >= PIECE {
+                        return Some(&lexer.bytes[start..done]);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    // What is left is no whole operator; lopdf may still see one in it.
+                    let end = if lexer.at - done > MAX_OPERATION { done } else { lexer.at };
+                    return (end > start).then(|| &lexer.bytes[start..end]);
+                }
+            }
+        }
     }
 }
 
 /// The text of one page, lines separated by `\n`; `None` if it can't be read or `stop` fired.
 fn page_text(doc: &Document, page: ObjectId, stop: &mut dyn FnMut() -> bool) -> Option<String> {
+    let mut left = MAX_CMAPS;
     let fonts: Fonts = doc
         .get_page_fonts(page)
         .ok()?
         .into_iter()
-        .filter_map(|(name, font)| {
-            font.get_font_encoding_with_limit(doc, MAX_STREAM)
-                .ok()
-                .map(|e| (name, e))
-        })
+        .take(MAX_FONTS)
+        .filter_map(|(name, font)| Some((name, encoding(doc, font, &mut left)?)))
         .collect();
     let (own, inherited) = doc.get_page_resources(page).ok()?;
     let mut resources: Vec<&Dictionary> = own.into_iter().collect();
@@ -129,18 +407,28 @@ fn page_text(doc: &Document, page: ObjectId, stop: &mut dyn FnMut() -> bool) -> 
     let content = doc
         .get_page_content_with_limit(page, MAX_PAGE_CONTENT)
         .ok()?;
-    let content = Content::decode(&content).ok()?;
     let mut walker = Walker {
         doc,
         fonts: vec![fonts],
         text: String::new(),
         state: TextState::default(),
-        ops: 0,
         stop,
         stopped: false,
     };
-    walker.walk(&content.operations, &resources, 0);
+    walker.walk(&content, &resources, 0);
     (!walker.stopped).then_some(walker.text)
+}
+
+/// A font's encoding, its `/ToUnicode` CMap taken off the bytes `left` for them.
+fn encoding<'a>(doc: &'a Document, font: &'a Dictionary, left: &mut usize) -> Option<Encoding<'a>> {
+    if let Ok(cmap) = font
+        .get_deref(b"ToUnicode", doc)
+        .and_then(Object::as_stream)
+    {
+        let size = cmap.decompressed_content_with_limit(*left).ok()?.len();
+        *left -= size.min(*left);
+    }
+    font.get_font_encoding_with_limit(doc, MAX_CMAPS).ok()
 }
 
 /// Font encodings by resource name.
@@ -165,19 +453,31 @@ struct Walker<'a, 's> {
     fonts: Vec<Fonts<'a>>,
     text: String,
     state: TextState,
-    ops: usize,
     stop: &'s mut dyn FnMut() -> bool,
     stopped: bool,
 }
 
 impl<'a> Walker<'a, '_> {
-    fn walk(&mut self, ops: &[Operation], resources: &[&'a Dictionary], depth: usize) {
-        for op in ops {
-            self.ops += 1;
-            if self.ops.is_multiple_of(STOP_EVERY) && (self.stop)() {
-                self.stopped = true;
+    fn walk(&mut self, content: &[u8], resources: &[&'a Dictionary], depth: usize) {
+        for piece in Pieces(Lexer { bytes: content, at: 0 }) {
+            if self.done() {
+                return;
             }
-            if self.stopped {
+            if let Ok(piece) = Content::decode(piece) {
+                self.run(&piece.operations, resources, depth);
+            }
+        }
+    }
+
+    /// Whether to go no further: `stop` fired, or there is [`MAX_TEXT`].
+    fn done(&mut self) -> bool {
+        self.stopped = self.stopped || (self.stop)();
+        self.stopped || self.text.len() >= MAX_TEXT
+    }
+
+    fn run(&mut self, ops: &[Operation], resources: &[&'a Dictionary], depth: usize) {
+        for op in ops {
+            if self.stopped || self.text.len() >= MAX_TEXT {
                 return;
             }
             let float = |i: usize| op.operands.get(i).and_then(|o| o.as_float().ok());
@@ -294,6 +594,9 @@ impl<'a> Walker<'a, '_> {
 
     /// Walks the form XObject `name` with its own resources over the current ones.
     fn form(&mut self, name: &[u8], resources: &[&'a Dictionary], depth: usize) {
+        if self.done() {
+            return;
+        }
         let Some(stream) = resources
             .iter()
             .find_map(|res| form_named(self.doc, res, name))
@@ -301,9 +604,6 @@ impl<'a> Walker<'a, '_> {
             return;
         };
         let Ok(bytes) = stream.decompressed_content_with_limit(MAX_STREAM) else {
-            return;
-        };
-        let Ok(content) = Content::decode(&bytes) else {
             return;
         };
         let own = stream
@@ -318,7 +618,7 @@ impl<'a> Walker<'a, '_> {
         // A form's text is its own text object; the page's position resumes after it.
         let saved = std::mem::take(&mut self.state);
         self.line_break();
-        self.walk(&content.operations, &scope, depth + 1);
+        self.walk(&bytes, &scope, depth + 1);
         self.state = saved;
         self.state.shown_y = None;
         self.fonts.pop();
@@ -348,12 +648,13 @@ fn fonts_in<'a>(doc: &'a Document, resources: &'a Dictionary) -> Fonts<'a> {
     let Ok(fonts) = resources.get_deref(b"Font", doc).and_then(Object::as_dict) else {
         return Fonts::new();
     };
+    let mut left = MAX_CMAPS;
     fonts
         .iter()
+        .take(MAX_FONTS)
         .filter_map(|(name, font)| {
             let font = doc.dereference(font).ok()?.1.as_dict().ok()?;
-            let encoding = font.get_font_encoding_with_limit(doc, MAX_STREAM).ok()?;
-            Some((name.clone(), encoding))
+            Some((name.clone(), encoding(doc, font, &mut left)?))
         })
         .collect()
 }
@@ -622,6 +923,48 @@ mod tests {
         let bytes = fixtures::pdf(&pages, true);
         assert_eq!(find(&bytes, "filler").as_deref(), Some("filler"));
         assert_eq!(find(&bytes, "needle"), None);
+    }
+
+    #[test]
+    fn pieces_are_cut_after_operators_and_leave_out_the_huge() {
+        let line = b"BT /F1 12 Tf [(a \\) (x) b) -20 <41>] TJ << /K [1 2] >> /T true gs % Tj\nET ";
+        let image = b"BI /W 1 /H 1 ID x Tj (EI [ \nEI ";
+        let mut content = line.repeat(3_000);
+        content.extend_from_slice(image);
+        content.extend_from_slice(&line.repeat(3_000));
+        let pieces: Vec<&[u8]> = Pieces(Lexer { bytes: &content, at: 0 }).collect();
+        assert!(pieces.len() > 3);
+        assert_eq!(pieces.concat(), content, "nothing is lost");
+        let ops = |bytes: &[u8]| Content::decode(bytes).unwrap().operations.len();
+        assert_eq!(pieces.iter().map(|p| ops(p)).sum::<usize>(), ops(&content));
+
+        let mut content = b"(first) Tj [".to_vec();
+        content.extend_from_slice(&b"0 ".repeat(MAX_OPERATION));
+        content.extend_from_slice(b"] TJ (last) Tj");
+        let pieces: Vec<&[u8]> = Pieces(Lexer { bytes: &content, at: 0 }).collect();
+        assert_eq!(pieces, [&b"(first) Tj"[..], &b" (last) Tj"[..]]);
+    }
+
+    #[test]
+    fn object_streams_with_too_many_values_are_dropped() {
+        let stream = |index: &str, objects: &[u8]| {
+            let mut content = index.as_bytes().to_vec();
+            content.extend_from_slice(objects);
+            let dict = dictionary! {
+                "Type" => "ObjStm", "N" => 1, "First" => index.len() as i64,
+            };
+            Stream::new(dict, content)
+        };
+        let array = |n: usize| [&b"["[..], &b"0 ".repeat(n), b"]"].concat();
+        assert!(object_stream_fits(&stream("1 0 2 4 ", b"(a) << /A [1 2] >>")));
+        assert!(object_stream_fits(&stream("1 0 ", &array(1_000))));
+        assert!(!object_stream_fits(&stream("1 0 ", &array(MAX_STREAM_NODES))));
+        assert!(
+            !object_stream_fits(&stream(&"1 0 ".repeat(2_000), &array(1_000))),
+            "many offsets to one object"
+        );
+        let joined = [&b"["[..], &b"0-".repeat(MAX_STREAM_NODES), b"]"].concat();
+        assert!(!object_stream_fits(&stream("1 0 ", &joined)));
     }
 
     #[test]

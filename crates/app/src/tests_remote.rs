@@ -205,3 +205,50 @@ fn routing_fs_reads_local_link_targets_only() {
     );
     assert!(fs.read_link(Path::new("sftp://u@h/docs")).is_err());
 }
+
+/// Enter, which confirms the rest of the dialog, does not wave a changed server key through.
+#[gpui::test]
+fn a_changed_server_key_is_only_accepted_with_its_button(cx: &mut TestAppContext) {
+    let root = temp_dir("changed-key");
+    let port = serve_sftp(root.clone(), 3);
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_remote(cx, fs, r"C:\o");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\o"));
+    let remotes = view.update(cx, |v, _| Arc::clone(&v.services.remotes));
+    // A key of another type was trusted for this server before.
+    remotes
+        .trust(&arke_remote::HostKey {
+            host: format!("[127.0.0.1]:{port}"),
+            algorithm: "ecdsa-sha2-nistp256".into(),
+            fingerprint: String::new(),
+            key: "OLD".into(),
+        })
+        .unwrap();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_net_dialog(NetDialogKind::Map { letters: vec!['Z'] }, None, window, cx);
+        });
+    });
+    let dialog = ws.update(cx, |ws, _| ws.net_dialog_for_test()).unwrap();
+    dialog.update(cx, |d, cx| {
+        d.fill_remote_for_test(Protocol::Sftp, "127.0.0.1", &port.to_string(), USER, PASSWORD, cx);
+    });
+    let changed = |cx: &mut VisualTestContext| {
+        dialog
+            .update(cx, |d, _| d.pending_key_for_test())
+            .is_some_and(|(_, changed)| changed)
+    };
+    wait(cx, "changed key warning", &changed);
+    dialog.update(cx, |d, cx| d.press_enter_for_test(cx));
+    std::thread::sleep(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(changed(cx), "Enter leaves the warning up");
+    assert!(ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_some());
+    dialog.update(cx, crate::net_dialog::NetDialog::submit_for_test);
+    wait(cx, "dialog closes", &|cx| {
+        ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_none()
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -1995,7 +1995,8 @@ impl Workspace {
             SidebarAction::OpenRecycleInNewTab => self.open_recycle(true, window, cx),
             SidebarAction::EmptyRecycle => self.empty_recycle(window, cx),
             SidebarAction::ItemProperties(path, dir) => {
-                self.active_view().update(cx, |e, cx| e.open_properties(vec![(path, dir)], cx));
+                self.active_view()
+                    .update(cx, |e, cx| e.open_properties(vec![(path, dir)], window, cx));
             }
             SidebarAction::TerminalHere(path) => self.active_view().read(cx).open_terminal(&[(path, true)]),
             SidebarAction::OpenFile(path) => self.home_file(&path, false, window, cx),

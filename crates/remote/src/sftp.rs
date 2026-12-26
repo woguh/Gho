@@ -10,7 +10,7 @@ use arke_core::remote::RemoteUrl;
 use arke_core::{Entry, EntryKind};
 use parking_lot::Mutex;
 use russh::client::{self, Handle};
-use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::StatusCode;
@@ -143,15 +143,19 @@ pub(crate) async fn connect(
     .await?;
     let _ = stream.set_nodelay(true);
     let refused = Arc::new(Mutex::new(None));
+    let pattern = host_pattern(&url.host, url.port);
+    let mut preferred = russh::Preferred::DEFAULT;
+    preferred.key = key_order(&known.algorithms(&pattern)).into();
     let handler = Client {
         known,
-        pattern: host_pattern(&url.host, url.port),
+        pattern,
         refused: Arc::clone(&refused),
     };
     let config = Arc::new(client::Config {
         inactivity_timeout: None,
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
+        preferred,
         ..client::Config::default()
     });
     timed(HANDSHAKE_TIMEOUT, async {
@@ -177,6 +181,31 @@ pub(crate) async fn connect(
         Ok(SftpConn { handle, sftp })
     })
     .await
+}
+
+#[cfg(test)]
+#[test]
+fn known_key_types_are_asked_for_first() {
+    let default = russh::Preferred::DEFAULT.key.into_owned();
+    assert_eq!(key_order(&[]), default);
+    let rsa = key_order(&["ssh-rsa".to_owned()]);
+    assert!(matches!(rsa[..3], [Algorithm::Rsa { .. }, Algorithm::Rsa { .. }, Algorithm::Rsa { .. }]));
+    assert_eq!(rsa[3], Algorithm::Ed25519);
+    assert_eq!(rsa.len(), default.len());
+}
+
+/// The host key types to ask a server for, those already `known` for it first.
+fn key_order(known: &[String]) -> Vec<Algorithm> {
+    let mut order = russh::Preferred::DEFAULT.key.into_owned();
+    order.sort_by_key(|algorithm| {
+        // All RSA signatures are made with the one type of key.
+        let name = match algorithm {
+            Algorithm::Rsa { .. } => "ssh-rsa",
+            other => other.as_str(),
+        };
+        !known.iter().any(|k| k == name)
+    });
+    order
 }
 
 fn ssh_error(err: russh::Error) -> RemoteError {
