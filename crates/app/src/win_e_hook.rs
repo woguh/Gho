@@ -141,6 +141,11 @@ pub(crate) fn decide(
 /// Where the hook sends Win+E presses; set while a hook runs.
 static TARGET: OnceLock<Mutex<Option<flume::Sender<()>>>> = OnceLock::new();
 static E_TAKEN: AtomicBool = AtomicBool::new(false);
+/// When the taken E was last heard from (`KBDLLHOOKSTRUCT::time`).
+static E_TIME: AtomicU32 = AtomicU32::new(0);
+/// A held key repeats sooner than this, whatever the keyboard settings. Silence for longer: its release never got here
+/// (Windows asked for administrator approval, or the PC was locked), so the next E is a new one.
+const REPEAT_MAX_MS: u32 = 1500;
 
 fn target() -> &'static Mutex<Option<flume::Sender<()>>> {
     TARGET.get_or_init(Mutex::default)
@@ -218,9 +223,13 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let down = wparam.0 == WM_KEYDOWN as usize || wparam.0 == WM_SYSKEYDOWN as usize;
         let vk = u16::try_from(info.vkCode).unwrap_or(0);
-        let mut taken = E_TAKEN.load(Ordering::SeqCst);
+        let mut taken = E_TAKEN.load(Ordering::SeqCst)
+            && !(vk == VK_E && down && info.time.wrapping_sub(E_TIME.load(Ordering::SeqCst)) > REPEAT_MAX_MS);
         let verdict = decide(vk, down, key_held, &mut taken);
         E_TAKEN.store(taken, Ordering::SeqCst);
+        if vk == VK_E {
+            E_TIME.store(info.time, Ordering::SeqCst);
+        }
         match verdict {
             Verdict::Pass => {}
             Verdict::Swallow => return LRESULT(1),

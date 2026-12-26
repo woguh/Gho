@@ -446,6 +446,34 @@ fn columns_fit_beside_the_preview_pane(cx: &mut TestAppContext) {
     size_clears_the_preview(cx, "scrolled to the end");
 }
 
+/// The widths Gho comes with give way in a narrow window, so Size stays in view; widths set by hand stay as they are.
+#[gpui::test]
+fn starting_widths_give_way_in_a_narrow_window(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\n", vec![file("a.txt", 1), file("b.txt", 2)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\n");
+    wait_until(cx, &view, "load", loaded(r"C:\n"));
+    let sizes = |cx: &mut VisualTestContext, name: u16, modified: u16, window: f32| {
+        change_settings(cx, |st| {
+            st.column_widths.set(Col::Name, Some(name));
+            st.column_widths.set(Col::Modified, Some(modified));
+        });
+        apply_prefs(cx);
+        cx.simulate_resize(gpui::size(px(window), px(800.)));
+        cx.run_until_parked();
+        let cols = columns(&view, cx);
+        let scrolls = view.update(cx, |v, _| v.list_scroll_max_for_test().x) > px(0.5);
+        (cols[0].2, cols[1].2, scrolls)
+    };
+    let (name, date) = (crate::prefs::STARTING_NAME, crate::prefs::STARTING_MODIFIED);
+    let wide = (px(f32::from(name)), px(f32::from(date)), false);
+    assert_eq!(sizes(cx, name, date, 1600.), wide);
+    let (name_w, date_w, scrolls) = sizes(cx, name, date, 640.);
+    assert!(name_w < wide.0 && date_w < wide.1 && !scrolls, "{name_w:?} {date_w:?} {scrolls}");
+    assert_eq!(sizes(cx, name, date, 1600.), wide, "and come back");
+    assert_eq!(sizes(cx, 440, 202, 640.), (px(440.), px(202.), true), "set by hand");
+}
+
 /// Links get their target in the Link target column (read in the background) and "Go to link
 /// target", which opens the target's folder with the target selected.
 #[gpui::test]

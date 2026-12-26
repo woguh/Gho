@@ -522,6 +522,9 @@ impl Shell for RemoteShell {
     fn expand_env(&self, input: &str) -> String {
         self.inner.expand_env(input)
     }
+    fn real_spelling(&self, path: &Path) -> Option<PathBuf> {
+        self.inner.real_spelling(path)
+    }
     fn format_time(&self, time: SystemTime) -> String {
         self.inner.format_time(time)
     }

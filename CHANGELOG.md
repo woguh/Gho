@@ -2,6 +2,29 @@
 
 What changed in each version of Gho, newest first.
 
+## Unreleased
+
+### Polish
+
+- In a small window, in split view and beside the preview pane, the Name and Date modified columns give way, so sizes are no longer cut off at the edge.
+- Names in the Recycle Bin line up, whether an item shows a picture or an icon.
+- "Extract here" and "Extract to" have an icon in the right-click menu, like every other item.
+- Long folder paths in tooltips wrap after a "\", not in the middle of "C:\".
+- The Type column starts wide enough for "Markdown Document" on new installs.
+- Quick Look leaves out "Previous / next" and "1 of 1" when there is only one item.
+- Smart rename says "1 change" and "No changes yet".
+
+### Fixes
+
+- A folder typed as "c:\users" opens as "C:\Users", so its tags show there too.
+- Pick files with Gho: typing "..", "C:", "folder/file" or "%USERPROFILE%" in the name box opens the right folder.
+- Two dropped files with the same name, from different folders inside an archive, both arrive. Before, one could be lost.
+- Win+E no longer swallows the next "e" you type after an administrator prompt or the lock screen came in between.
+- When a rename fails, the item stays selected.
+- After renaming a lot of files at once, the arrow keys work in the list right away.
+- Fonts without a name inside, like ones taken out of a PDF, show a preview too.
+- Thumbnails no longer leave copies behind in video memory while you scroll.
+
 ## 2.1.1 (2026-12-24)
 
 ### Font previews

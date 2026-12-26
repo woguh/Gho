@@ -162,6 +162,8 @@ impl Workspace {
 
     fn confirm_typed(&self, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.choosing_in(cx);
+        // "%USERPROFILE%" too, as in the path bar.
+        let names: Vec<_> = names.iter().map(|n| self.services.shell.expand_env(n)).collect();
         let look = cx
             .background_executor()
             .spawn(async move { choose::look_up(names, folder.as_deref()) });

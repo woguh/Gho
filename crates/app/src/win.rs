@@ -433,6 +433,37 @@ pub(crate) fn is_windows_11() -> bool {
     status.is_ok() && info.dwMajorVersion >= 10 && info.dwBuildNumber >= 22000
 }
 
+/// `path` with the letter case its folders have on disk, and long names for 8.3 ones; links stay as they are. Only for
+/// paths on a drive. Blocking.
+fn real_spelling(path: &Path) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    let mut parts = path.components();
+    let (Some(Component::Prefix(prefix)), Some(Component::RootDir)) = (parts.next(), parts.next()) else {
+        return None;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else { return None };
+    let mut out = PathBuf::from(format!("{}:\\", char::from(letter.to_ascii_uppercase())));
+    for part in parts {
+        let Component::Normal(name) = part else { return None };
+        // These would find some other item.
+        if name.to_string_lossy().contains(['*', '?', '<', '>', '"']) {
+            return None;
+        }
+        out.push(name);
+        let pattern = wide(out.as_os_str());
+        let mut data = WIN32_FIND_DATAW::default();
+        // SAFETY: `pattern` is NUL-terminated and `data` a valid out pointer.
+        if let Ok(find) = unsafe { FindFirstFileW(PCWSTR(pattern.as_ptr()), &raw mut data) } {
+            // SAFETY: the handle just opened, closed once.
+            let _ = unsafe { FindClose(find) };
+            let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
+            out.set_file_name(String::from_utf16(&data.cFileName[..len]).ok()?);
+        }
+    }
+    Some(out)
+}
+
 /// The temp folder under its long name. Some machines (CI runners) report it as 8.3 short names
 /// (`C:\Users\RUNNER~1\...`) while the shell hands back long paths, so tests that compare paths
 /// returned by the shell must start from this.
@@ -688,6 +719,10 @@ impl Shell for WinShell {
                 ShellError::Windows(e)
             }
         })
+    }
+
+    fn real_spelling(&self, path: &Path) -> Option<PathBuf> {
+        real_spelling(path)
     }
 
     fn expand_env(&self, input: &str) -> String {
@@ -1867,6 +1902,11 @@ mod tests {
 
     #[test]
     fn expands_env() {
+        assert_eq!(real_spelling(Path::new(r"c:\WINDOWS\SYSTEM32")), Some(r"C:\Windows\System32".into()));
+        assert_eq!(real_spelling(Path::new(r"c:\")), Some(r"C:\".into()));
+        assert_eq!(real_spelling(Path::new(r"c:\windows\no such")), Some(r"C:\Windows\no such".into()));
+        assert_eq!(real_spelling(Path::new(r"C:\Win*")), None);
+        assert_eq!(real_spelling(Path::new(r"\\server\share")), None);
         let s = WinShell.expand_env("%SystemRoot%\\System32");
         assert!(!s.contains('%'), "{s}");
         assert!(WinShell.expand_env("~").len() > 3);

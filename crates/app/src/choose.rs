@@ -469,7 +469,9 @@ pub(crate) enum Typed {
 pub(crate) fn look_up(names: Vec<String>, folder: Option<&Path>) -> Typed {
     let mut files = Vec::new();
     for name in names {
-        let path = folder.map_or_else(|| PathBuf::from(&name), |f| f.join(&name));
+        // As in the path bar: "..", "C:" and "a/b" work too.
+        let path = arke_core::path::resolve_input(folder.unwrap_or_else(|| Path::new("")), &name)
+            .unwrap_or_else(|| PathBuf::from(&name));
         match std::fs::metadata(&path) {
             Ok(meta) if meta.is_dir() => return Typed::Folder(path),
             Ok(_) if path.is_absolute() => files.push(path),
@@ -549,6 +551,9 @@ mod tests {
         assert_eq!(look("a.txt"), Typed::Files(vec![dir.join("a.txt")]));
         assert_eq!(look("sub"), Typed::Folder(dir.join("sub")));
         assert_eq!(look("b.txt"), Typed::Missing("b.txt".into()));
+        assert_eq!(look(".."), Typed::Folder(std::env::temp_dir().components().collect()));
+        assert_eq!(look("sub/../a.txt"), Typed::Files(vec![dir.join("a.txt")]));
+        assert_eq!(look("C:"), Typed::Folder("C:\\".into()));
         let full = dir.join("a.txt").to_str().unwrap().to_owned();
         assert_eq!(
             look_up(vec![full], None),

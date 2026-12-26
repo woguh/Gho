@@ -844,6 +844,11 @@ pub(crate) trait Shell: Send + Sync + 'static {
     fn open(&self, path: &Path, sort: Option<arke_core::SortSpec>) -> Result<(), ShellError>;
     /// Expands environment variables such as `%USERPROFILE%` and a leading `~`. Pure.
     fn expand_env(&self, input: &str) -> String;
+    /// `path` (a folder on a drive) with the letter case its folders have on disk. `None`: can't tell. Background thread.
+    fn real_spelling(&self, path: &Path) -> Option<PathBuf> {
+        let _ = path;
+        None
+    }
     /// Local time for display. Pure.
     fn format_time(&self, time: SystemTime) -> String;
     /// Short time for list columns: time only for today and yesterday, month and day this year, full date otherwise. Pure.

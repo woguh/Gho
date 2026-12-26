@@ -509,7 +509,7 @@ impl Explorer {
                 });
                 cx.subscribe_in(&input, w, |this, _, ev: &InputEvent, w, cx| match ev {
                     InputEvent::Cancel => this.cancel_panel(w, cx),
-                    InputEvent::Changed => this.update_plan(cx),
+                    InputEvent::Changed => this.update_plan(w, cx),
                     InputEvent::Confirm => this.submit_panel(w, cx),
                 })
                 .detach();
@@ -528,7 +528,7 @@ impl Explorer {
             focus,
             fields,
         }));
-        self.update_plan(cx);
+        self.update_plan(w, cx);
     }
     fn dismiss_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.studio = None;
@@ -629,7 +629,7 @@ impl Explorer {
             cx,
         );
     }
-    fn update_plan(&mut self, cx: &mut Context<Self>) {
+    fn update_plan(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         let Some(p) = self.studio.as_deref_mut() else {
             return;
@@ -654,7 +654,7 @@ impl Explorer {
             return;
         }
         r.preview = None;
-        r.task = Some(cx.spawn(async move |this, cx| {
+        r.task = Some(cx.spawn_in(w, async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(65))
                 .await;
@@ -662,15 +662,15 @@ impl Explorer {
                 .background_executor()
                 .spawn(async move { compute() })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, w, cx| {
                 if let Some(Panel {
                     kind: Kind::Rename(r),
                     ..
                 }) = this.studio.as_deref_mut()
                 {
                     r.preview = Some(preview);
-                    if r.pending {
-                        this.commit_plan(cx);
+                    if r.pending && this.commit_plan(cx) {
+                        w.focus(&this.list_focus, cx);
                     }
                     cx.notify();
                 }
@@ -952,7 +952,11 @@ fn rename_view(p: &Panel, r: &Rename, cx: &mut Context<Explorer>) -> AnyElement 
         |v| {
             v.error
                 .clone()
-                .unwrap_or_else(|| format!("{} changes · extensions preserved", v.changed))
+                .unwrap_or_else(|| match v.changed {
+                    0 => "No changes yet".to_owned(),
+                    1 => "1 change · extensions preserved".to_owned(),
+                    n => format!("{n} changes · extensions preserved"),
+                })
         },
     );
     let ok = r
@@ -980,14 +984,14 @@ fn rename_view(p: &Panel, r: &Rename, cx: &mut Context<Explorer>) -> AnyElement 
                     .enumerate()
                     .map(|(i, title)| {
                         button(("case", i), title, r.case == i).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                            move |this, _, w, cx| {
                                 if let Some(Panel {
                                     kind: Kind::Rename(r),
                                     ..
                                 }) = this.studio.as_deref_mut()
                                 {
                                     r.case = i;
-                                    this.update_plan(cx);
+                                    this.update_plan(w, cx);
                                 }
                             },
                         ))

@@ -115,6 +115,15 @@ pub(super) fn name_room(room: Pixels, others: &[Pixels]) -> Pixels {
     (room - row_pad_l() - row_pad_r() - rest).max(theme::col_name())
 }
 
+/// The width the date column that gives way (marked in `others`) is held to, so all of them stay in view in `room` once
+/// Name is at its minimum; `None` when they fit as they are. A date is never cut: below `min` the list scrolls after all.
+pub(super) fn date_room(room: Pixels, others: &[(Pixels, bool)], min: Pixels) -> Option<Pixels> {
+    let rest = others.iter().fold(px(0.), |sum, (w, _)| sum + col_gap() + *w);
+    let over = row_pad_l() + row_pad_r() + theme::col_name() + rest - room;
+    let (date, _) = others.iter().find(|(_, gives_way)| *gives_way)?;
+    (over > px(0.)).then(|| (*date - over).max(min))
+}
+
 /// Whether the preview pane fits at the current width, decided before each render. In a narrow
 /// pane it narrows (down to [`preview_min()`]) and then hides so the list keeps its minimum; the
 /// Details columns keep their widths and scroll sideways instead.
@@ -690,6 +699,21 @@ mod tests {
             narrow.row > crate::theme::scaled_px(300.),
             "wider than the pane: the list scrolls"
         );
+    }
+
+    /// In a narrow list, a roomy date column gives way before Size leaves the view.
+    #[test]
+    fn dates_give_way_before_size_is_cut() {
+        let (date, size) = (px(201.), theme::col_size());
+        let min = px(124.);
+        let bare = row_pad_l() + row_pad_r() + theme::col_name() + col_gap() * 2. + size;
+        assert_eq!(date_room(bare + date, &[(date, true), (size, false)], min), None);
+        assert_eq!(
+            date_room(bare + px(150.), &[(date, true), (size, false)], min),
+            Some(px(150.))
+        );
+        assert_eq!(date_room(bare, &[(date, true), (size, false)], min), Some(min));
+        assert_eq!(date_room(bare, &[(date, false), (size, false)], min), None, "set by hand");
     }
 
     /// Narrow panes keep every column (they scroll); only the preview pane gives way, narrowing

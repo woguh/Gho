@@ -1901,6 +1901,18 @@ impl Explorer {
         if let Some(op) = follow.op.as_deref() {
             self.forget_search_hits(&removed_paths(op, &result), cx);
         }
+        // A rename that didn't happen: the item is still there under its old name, so it stays selected.
+        if !matches!(result, Ok(OpOutcome::Done))
+            && let Some(FileOp::Rename { path, .. }) = follow.op.as_deref()
+            && let Some(old) = self
+                .current_path()
+                .and_then(|dir| path.strip_prefix(dir).ok()?.to_str())
+                .map(Arc::<str>::from)
+            && follow.select.iter().any(|new| self.selection.contains(new))
+        {
+            self.selection.select_name(old);
+            self.resolve_cursor();
+        }
         match result {
             Err(e) => self.show_op_failure(verb, &e, follow.op.as_deref(), follow.job, cx),
             Ok(OpOutcome::Cancelled) => {

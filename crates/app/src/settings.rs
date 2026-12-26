@@ -742,9 +742,8 @@ impl Default for Settings {
             show_modified: true,
             show_created: false,
             column_widths: ColumnWidths {
-                name: Some(439),
-                modified: Some(201),
-                kind: Some(111),
+                name: Some(crate::prefs::STARTING_NAME),
+                modified: Some(crate::prefs::STARTING_MODIFIED),
                 ..ColumnWidths::default()
             },
             preview_split: None,

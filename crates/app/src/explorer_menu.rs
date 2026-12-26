@@ -300,7 +300,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::Undo => Icon::Undo,
         C::Redo => Icon::Redo,
         C::OpenTerminal => Icon::Terminal,
-        C::Compress => Icon::Zip,
+        C::Compress | C::ExtractToFolder | C::ExtractHere => Icon::Zip,
         C::Refresh => Icon::Refresh,
         C::SelectAll => Icon::Dimensions,
         C::ViewDetails => Icon::ViewList,

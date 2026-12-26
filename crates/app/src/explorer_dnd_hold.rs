@@ -73,7 +73,16 @@ fn hold_in(paths: Vec<PathBuf>, temp: &Path, root: &Path) -> (Vec<PathBuf>, bool
             let (true, Some(name)) = (volatile(&path), path.file_name()) else {
                 return path;
             };
-            let held = dir.join(name);
+            let mut held = dir.join(name);
+            if std::fs::symlink_metadata(&held).is_ok() {
+                // Two of the same name, from different folders: the second gets a folder of its own.
+                let own = next_folder(&dir);
+                if let Err(e) = std::fs::create_dir(&own) {
+                    log::warn!("can't hold dropped {}: {e}", path.display());
+                    return path;
+                }
+                held = own.join(name);
+            }
             let taken = link_tree(&path, &held).or_else(|_| {
                 let _ = remove_tree(&held);
                 copy_tree(&path, &held)
@@ -225,6 +234,29 @@ mod tests {
         let (again, _) = hold_in(vec![temp.join("d.txt")], &temp, &root);
         assert!(!first.exists(), "emptied folder removed");
         assert!(again[0].exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Two files of the same name from different folders are both held.
+    #[test]
+    fn equal_names_are_held_apart() {
+        let base = scratch("equal");
+        let temp = base.join("temp");
+        let root = temp.join("Gho drops");
+        let dropped: Vec<_> = ["one", "two"]
+            .iter()
+            .map(|folder| {
+                let dir = temp.join(folder);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("a.txt"), folder).unwrap();
+                dir.join("a.txt")
+            })
+            .collect();
+        let (held, any) = hold_in(dropped, &temp, &root);
+        assert!(any);
+        assert_eq!(std::fs::read(&held[0]).unwrap(), b"one");
+        assert_eq!(std::fs::read(&held[1]).unwrap(), b"two");
+        assert_eq!(held[1].file_name().unwrap(), "a.txt");
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -1067,7 +1067,18 @@ impl RecycleBin {
                     .rounded(theme::r_8())
                     .when(selected, |d| d.bg(theme::selection()))
                     .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
-                    .child(visual)
+                    // Pictures and icons take the same room, so the names line up.
+                    .child(if grid {
+                        div()
+                            .h(tile.image)
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .child(visual)
+                            .into_any_element()
+                    } else {
+                        visual
+                    })
                     .child(
                         div()
                             .when(!grid, |d| d.flex_1())

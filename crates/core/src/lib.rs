@@ -23,6 +23,8 @@
 // Translations for user-facing text (type names, error messages). The app picks the
 // locale with rust_i18n::set_locale.
 rust_i18n::i18n!("locales", fallback = "en");
+// `i18n!` reads the texts without telling Cargo: this makes a changed text rebuild the crate.
+const _: &str = include_str!("../locales/core.yml");
 
 /// Tests: how much a piece of code allocates at most. Counted for the whole process, since memory
 /// is often freed on another thread than the one that allocated it (decoders hand rows to worker

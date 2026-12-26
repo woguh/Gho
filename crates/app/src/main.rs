@@ -133,6 +133,8 @@ mod tests;
 
 // UI string tables (locales/*.yml, embedded at compile time); falls back to English
 rust_i18n::i18n!("locales", fallback = "en");
+// `i18n!` reads the texts without telling Cargo: this makes a changed text rebuild the crate.
+const _: &str = include_str!("../locales/app.yml");
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

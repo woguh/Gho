@@ -3582,6 +3582,8 @@ impl Explorer {
                 _ => size,
             })
         };
+        // The only item here: nothing to step to.
+        let alone = self.list_len() < 2;
         let pages = match &preview.body {
             PreviewBody::Pdf(view) => view.render.pages > 1,
             PreviewBody::Slides(view) => view.deck.slides.len() > 1,
@@ -3614,10 +3616,12 @@ impl Explorer {
                     .gap(theme::s_8())
                     .overflow_hidden()
                     .when(width >= look_hints_min_w() + theme::scaled_px(120.), |d| {
-                        d.child(hint(&["↑", "↓"], t!("preview.ql_key_move").into_owned()))
-                            .when(pages, |d| {
-                                d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
-                            })
+                        d.when(!alone, |d| {
+                            d.child(hint(&["↑", "↓"], t!("preview.ql_key_move").into_owned()))
+                        })
+                        .when(pages, |d| {
+                            d.child(hint(&["←", "→"], t!("preview.ql_key_pages").into_owned()))
+                        })
                     })
                     .when(width >= theme::scaled_px(640.), |d| {
                         d.child(
@@ -3649,7 +3653,7 @@ impl Explorer {
                     .flex()
                     .justify_end()
                     .overflow_hidden()
-                    .child(div().truncate().child(self.item_position())),
+                    .when(!alone, |d| d.child(div().truncate().child(self.item_position()))),
             )
     }
 

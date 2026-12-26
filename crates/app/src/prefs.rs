@@ -224,6 +224,21 @@ pub(crate) fn stored_width(col: Col) -> Option<u16> {
         .filter(|&w| w != 0)
 }
 
+/// The widths Name and Date modified have in new settings.
+pub(crate) const STARTING_NAME: u16 = 439;
+pub(crate) const STARTING_MODIFIED: u16 = 201;
+
+/// Whether `col` still has the width it came with. Nobody chose that one, so it gives way when the list gets narrow; a
+/// width set by hand stays.
+pub(crate) fn starting_width(col: Col) -> bool {
+    let start = match col {
+        Col::Name => STARTING_NAME,
+        Col::Modified => STARTING_MODIFIED,
+        _ => return false,
+    };
+    stored_width(col) == Some(start)
+}
+
 /// Width the preview pane was dragged to (`None`: automatic, follows the window).
 pub(crate) fn preview_width() -> Option<Pixels> {
     match PREVIEW_W.load(Ordering::Relaxed) {

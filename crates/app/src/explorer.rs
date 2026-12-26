@@ -660,6 +660,8 @@ pub(crate) struct Explorer {
     pub(crate) show_checkboxes: bool,
     /// Column widths were dragged but not saved yet (saved on release).
     pub(crate) column_resized: bool,
+    /// The column whose divider was dragged last.
+    pub(crate) sized_column: Option<crate::prefs::Col>,
     /// The preview pane's edge was dragged (or reset) but the width is not saved yet.
     pub(crate) preview_resized: bool,
     /// Pressed on the preview pane's edge: where (x), and the pane's width then.
@@ -903,6 +905,8 @@ pub(crate) struct Explorer {
     /// Details (or search results) column geometry at the last render; `None` in the grid and
     /// the column view.
     cols: Option<layout::Columns>,
+    /// Widest the date columns may be at the last render (`None`: as wide as set).
+    date_room: Option<Pixels>,
     /// Sideways scroll the header was drawn at in this render (`None`: no header), to redraw it
     /// if the list clamps its own.
     header_x: std::cell::Cell<Option<Pixels>>,
@@ -1087,6 +1091,7 @@ impl Explorer {
             show_extensions: settings.read(cx).settings.show_extensions,
             show_checkboxes: settings.read(cx).settings.show_checkboxes,
             column_resized: false,
+            sized_column: None,
             preview_resized: false,
             preview_drag_start: None,
             view_column_resized: None,
@@ -1245,6 +1250,7 @@ impl Explorer {
             pane_width: crate::theme::scaled_px(1000.),
             fit: layout::Fit::default(),
             cols: None,
+            date_room: None,
             header_x: std::cell::Cell::new(None),
             pane_frame_h: std::rc::Rc::default(),
             pane_split: std::rc::Rc::default(),
@@ -3826,7 +3832,7 @@ impl Explorer {
         // An autocomplete item was picked with the arrow keys: go there.
         if let Some(target) = self.chosen_suggestion() {
             self.stop_edit_path(window, cx);
-            self.navigate(target, NavKind::New, cx);
+            self.go_to_typed(target, cx);
             return;
         }
         let text = self.path_input.read(cx).text().to_owned();
@@ -3842,13 +3848,31 @@ impl Explorer {
             .display_path()
             .map_or_else(|| PathBuf::from("C:\\"), Path::to_path_buf);
         if let Some(target) = arke_core::path::resolve_input(&base, &expanded) {
-            // Typed in a pinned tab: it may be a file, which shouldn't get a tab of its own.
-            if self.locked_elsewhere(&target) {
-                self.locked_nav(target, Vec::new(), cx);
-            } else {
-                self.navigate(target, NavKind::New, cx);
-            }
+            self.go_to_typed(target, cx);
         }
+    }
+
+    /// Opens a typed path. "c:\users" opens as "C:\Users", as everything that knows a folder by its path (its tags,
+    /// for one) has it; a drive too slow to say how it is spelled opens as typed.
+    fn go_to_typed(&self, target: PathBuf, cx: &mut Context<Self>) {
+        use gpui::FutureExt as _;
+        const WAIT: Duration = Duration::from_millis(150);
+        let shell = Arc::clone(&self.services.shell);
+        let typed = target.clone();
+        let look = cx.background_spawn(async move { shell.real_spelling(&typed) });
+        cx.spawn(async move |this, cx| {
+            let found = look.with_timeout(WAIT, cx.background_executor()).await;
+            let target = found.ok().flatten().unwrap_or(target);
+            let _ = this.update(cx, |this, cx| {
+                // Typed in a pinned tab: it may be a file, which shouldn't get a tab of its own.
+                if this.locked_elsewhere(&target) {
+                    this.locked_nav(target, Vec::new(), cx);
+                } else {
+                    this.navigate(target, NavKind::New, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The path bar holds a command rather than a path: the first word doesn't look like a path (no

@@ -97,8 +97,8 @@ impl Explorer {
     }
 
     /// The fixed-width columns of the Details view or search results in this pane (`None` in the
-    /// grid and the column view, whose rows span the list). `held_name` keeps an automatic Name
-    /// width as it is (see `before_render`).
+    /// grid and the column view, whose rows span the list). `held_name` keeps Name's width as it
+    /// is (see `before_render`).
     pub(super) fn compute_columns(&self, held_name: Option<Pixels>) -> Option<layout::Columns> {
         let others: Vec<Pixels> = if self.search_mode {
             vec![
@@ -107,24 +107,46 @@ impl Explorer {
                 crate::prefs::size_width(),
             ]
         } else if self.view_mode == ViewMode::Details {
-            self.detail_columns().map(crate::prefs::width).collect()
+            self.detail_columns().map(|col| self.column_width(col)).collect()
         } else {
             return None;
         };
         let room = self.pane_width - layout::list_chrome();
         let mut name = crate::prefs::user_width(Col::Name);
         // Beside the preview pane or another pane, a Name sized for the whole window would push the
-        // last columns out of view.
-        if self.pane.split || (self.preview_pane && self.fit.preview) {
+        // last columns out of view. So would the one it came with, in a narrow window.
+        if self.pane.split
+            || (self.preview_pane && self.fit.preview)
+            || crate::prefs::starting_width(Col::Name)
+        {
             name = name.map(|w| w.min(layout::name_room(room, &others)));
         }
-        Some(layout::columns(room, name.or(held_name), &others))
+        Some(layout::columns(room, held_name.or(name), &others))
+    }
+
+    /// How wide Date modified may be now, with the roomy width it came with (see
+    /// [`layout::date_room`]).
+    pub(super) fn compute_date_room(&self) -> Option<Pixels> {
+        if self.search_mode || self.view_mode != ViewMode::Details {
+            return None;
+        }
+        let others: Vec<_> = self
+            .detail_columns()
+            .map(|col| (crate::prefs::width(col), crate::prefs::starting_width(col)))
+            .collect();
+        // "12/25/2026 11:23pm"; full dates have more to say.
+        let min = theme::scaled_px(if crate::prefs::full_dates() { 164. } else { 124. });
+        layout::date_room(self.pane_width - layout::list_chrome(), &others, min)
     }
 
     /// Width of `col` as laid out now (Name's follows the pane until the user sizes it).
     pub(super) fn column_width(&self, col: Col) -> Pixels {
         match (col, self.cols) {
             (Col::Name, Some(cols)) => cols.name,
+            (Col::Modified, _) if crate::prefs::starting_width(col) => {
+                let width = crate::prefs::width(col);
+                self.date_room.map_or(width, |room| width.min(room))
+            }
             _ => crate::prefs::width(col),
         }
     }
@@ -405,7 +427,7 @@ impl Explorer {
             // The label part of the Name header (see `name_header`).
             return cell.flex_1().min_w_0().into_any_element();
         }
-        let cell = cell.w(crate::prefs::width(col)).flex_none();
+        let cell = cell.w(self.column_width(col)).flex_none();
         let cell = if col == Col::Size {
             cell.justify_end()
         } else {
@@ -618,7 +640,7 @@ impl Explorer {
                     };
                     date_cell(
                         time,
-                        crate::prefs::width(col),
+                        self.column_width(col),
                         shell,
                         col == Col::Modified || crate::prefs::full_dates(),
                     )
@@ -846,6 +868,7 @@ fn resizable<E: ParentElement + InteractiveElement + Styled>(
                     let width = e.event.position.x - e.bounds.left() - layout::col_gap() / 2.;
                     crate::prefs::set_width(col, Some(width));
                     this.column_resized = true;
+                    this.sized_column = Some(col);
                     cx.notify();
                 }
             }),

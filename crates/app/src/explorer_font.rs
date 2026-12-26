@@ -267,7 +267,7 @@ impl Maker<'_> {
 
 /// Reads a TrueType or OpenType font (the first of a collection). `None`: not one, or without
 /// outlines (color emoji), or compressed for the web.
-fn read(bytes: &[u8], svg: &gpui::SvgRenderer) -> Option<FontSample> {
+fn read(bytes: &[u8], svg: &gpui::SvgRenderer, file: &str) -> Option<FontSample> {
     let maker = Maker {
         face: rustybuzz::Face::from_slice(bytes, 0)?,
         svg,
@@ -322,7 +322,9 @@ fn read(bytes: &[u8], svg: &gpui::SvgRenderer) -> Option<FontSample> {
     }
     Some(FontSample {
         family: maker
-            .name([name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY])?
+            .name([name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY])
+            // Fonts taken out of a PDF or an app often have no name of their own.
+            .unwrap_or_else(|| file.to_owned())
             .into(),
         style: maker
             .name([name_id::TYPOGRAPHIC_SUBFAMILY, name_id::SUBFAMILY])
@@ -352,9 +354,10 @@ pub(super) fn load(
     let Ok(bytes) = fs.read(path, MAX_SOURCE) else {
         return PreviewData::Nothing;
     };
+    let file = path.file_stem().unwrap_or_default().to_string_lossy();
     // The file is anyone's, and the libraries index a lot: a broken font is no preview, not a
     // preview thread less.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&bytes, svg)))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&bytes, svg, &file)))
         .ok()
         .flatten()
         .map_or(PreviewData::Nothing, |sample| {
@@ -488,6 +491,7 @@ mod tests {
         read(
             bytes,
             &gpui::SvgRenderer::new(Arc::new(crate::assets::Assets)),
+            "Taken from a PDF",
         )
     }
 

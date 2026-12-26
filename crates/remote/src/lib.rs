@@ -18,6 +18,8 @@
 )]
 
 rust_i18n::i18n!("locales", fallback = "en");
+// `i18n!` reads the texts without telling Cargo: this makes a changed text rebuild the crate.
+const _: &str = include_str!("../locales/remote.yml");
 
 pub mod creds;
 pub mod dav;

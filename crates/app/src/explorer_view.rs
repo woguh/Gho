@@ -3512,9 +3512,13 @@ impl Explorer {
         // While a column divider is dragged, Name keeps its width: fitting it to the other
         // columns live would move the dragged column's left edge, which the drag measures from.
         // It fits again on release.
-        let held_name = (self.column_resized && cx.has_active_drag())
+        let sizing = self.column_resized && cx.has_active_drag();
+        let held_name = (sizing && self.sized_column != Some(crate::prefs::Col::Name))
             .then(|| self.cols.map(|c| c.name))
             .flatten();
+        if !sizing {
+            self.date_room = self.compute_date_room();
+        }
         self.cols = self.compute_columns(held_name);
         self.header_x.set(None);
         // Preview pane edge released: save the width (app-wide).

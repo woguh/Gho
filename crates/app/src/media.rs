@@ -646,6 +646,11 @@ impl MediaStore {
     }
 
     fn insert(&mut self, key: MediaKey, thumb: Option<PreparedImage>, reveal: bool) {
+        // Decoded twice, on the spot and in the background: keep the one on screen. Swapping it
+        // would leave its texture in video memory.
+        if let Some(Some(_)) = self.cache.get(&key) {
+            return;
+        }
         let size = thumb.as_ref().map_or(0, |t| t.bytes);
         let image = thumb.map(|t| t.image);
         if reveal && let Some(image) = &image {
@@ -656,13 +661,9 @@ impl MediaStore {
         {
             self.seen_sizes[index] = true;
         }
-        let replaced = self.cache.insert(key.clone(), image);
-        if let Some(Some(old)) = &replaced {
-            self.arrivals.remove(&(Arc::as_ptr(old) as usize));
-        }
-        if replaced.is_none() {
+        self.bytes += size;
+        if self.cache.insert(key.clone(), image).is_none() {
             self.order.push_back(key);
-            self.bytes += size;
         }
     }
 

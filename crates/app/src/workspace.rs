@@ -3796,6 +3796,12 @@ fn tooltip_appearing(text: &SharedString) -> AnyElement {
 fn tooltip_card(text: &SharedString) -> gpui::Div {
     // Tooltips lay out at minimum size (max_w has no effect), so long text gets an explicit width to wrap.
     let long = text.chars().count() > 48;
+    // A long path goes on after a "\", not after its "C:".
+    let text = if long && text.contains('\\') {
+        text.replace('\\', "\\\u{200b}").into()
+    } else {
+        text.clone()
+    };
     div()
         .debug_selector(|| "tooltip-card".to_owned())
         .px(theme::s_8())
@@ -3807,7 +3813,7 @@ fn tooltip_card(text: &SharedString) -> gpui::Div {
         .ui_font()
         .text_size(theme::fs_12())
         .text_color(theme::text())
-        .child(text.clone())
+        .child(text)
 }
 
 /// The permanent, slightly see-through badge of a development build.
