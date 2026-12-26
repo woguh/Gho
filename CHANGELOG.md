@@ -2,7 +2,7 @@
 
 What changed in each version of Gho, newest first.
 
-## Unreleased
+## 2.1.2 (2026-12-26)
 
 ### Polish
 
