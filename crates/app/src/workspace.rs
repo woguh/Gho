@@ -912,9 +912,6 @@ impl Workspace {
         // Remember window position and size once moving or resizing settles.
         let bounds = cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
             this.remember_bounds(window, cx);
-            if let Some(handle) = Explorer::owner_from(window) {
-                this.backdrop.resize(handle);
-            }
         });
         let mut this = Self {
             closed: Vec::new(),

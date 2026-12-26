@@ -768,19 +768,25 @@ pub(crate) fn set_blur_color(color: Option<u32>) {
     }
 }
 
-pub(crate) fn window_background() -> gpui::WindowBackgroundAppearance {
-    if TRANSPARENCY.load(Ordering::Relaxed) == 0 {
-        gpui::WindowBackgroundAppearance::Opaque
-    } else {
+pub(crate) fn see_through() -> bool {
+    TRANSPARENCY.load(Ordering::Relaxed) > 0
+}
+
+pub(crate) const fn window_background(transparent: bool) -> gpui::WindowBackgroundAppearance {
+    if transparent {
         gpui::WindowBackgroundAppearance::Transparent
+    } else {
+        gpui::WindowBackgroundAppearance::Opaque
     }
 }
 
-/// One backing for the whole frame. Above halfway, ease toward a minimum
-/// backing so labels stay visible over high-contrast wallpaper.
+/// How much of the desktop shows at 100%. The rest is a light backing that keeps labels visible.
+const MOST_SEE_THROUGH: f32 = 0.85;
+
+/// One backing for the whole frame. Every percent lets the same amount more through.
 fn frame_color(base: Rgba, percent: u32, tint: u32) -> Rgba {
     let t = percent.min(100) as f32 / 100.;
-    let through = t - (t - 0.5).max(0.).powi(2);
+    let through = MOST_SEE_THROUGH * t;
     let color = if tint == 0 || percent == 0 {
         base
     } else {
@@ -1537,11 +1543,23 @@ mod tests {
                 let plain = frame_color(base, n, 0);
                 let colored = frame_color(base, n, tint);
                 assert_eq!(plain.a, colored.a);
-                assert!(plain.a < last && last - plain.a < 0.011);
+                assert!((last - plain.a - 0.0085).abs() < 1e-4, "every step is the same");
                 last = plain.a;
             }
-            assert_eq!(last, 0.25);
+            assert!((last - 0.15).abs() < 1e-5);
             assert_eq!(frame_color(base, 255, tint), frame_color(base, 100, tint));
+        }
+    }
+
+    #[test]
+    fn frame_text_reads_over_any_desktop_up_to_40_percent() {
+        for (palette, worst) in [(&DARK, 1.), (&LIGHT, 0.)] {
+            let desktop = Rgba { r: worst, g: worst, b: worst, a: 1. };
+            for n in 0..=40 {
+                let frame = frame_color(palette.ground, n, 0);
+                let shown = mix(desktop, Rgba { a: 1., ..frame }, frame.a);
+                assert!(contrast(palette.ink, shown) >= 4.5, "{n}%");
+            }
         }
     }
 

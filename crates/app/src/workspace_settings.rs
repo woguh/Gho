@@ -1427,7 +1427,11 @@ impl Workspace {
                     let mut rows = vec![toggle(
                         "blur-enabled",
                         t!("settings.blur_enabled"),
-                        Some(t!("settings.blur_enabled_desc")),
+                        Some(if crate::win_blur::effects_on() {
+                            t!("settings.blur_enabled_desc")
+                        } else {
+                            t!("settings.blur_enabled_windows_off")
+                        }),
                         s.blur_enabled,
                         |st| st.blur_enabled = !st.blur_enabled,
                     )];

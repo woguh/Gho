@@ -2,6 +2,22 @@
 
 What changed in each version of Gho, newest first.
 
+## Unreleased
+
+### Background blur
+
+- The background blur slider goes smoothly from perfectly clear to frosted. Before, Windows had already blurred the picture heavily, so low values showed a double image and the rest hardly changed.
+- Background transparency changes by the same amount with every percent, all the way to 100%, which lets more of the desktop through than before.
+- Each slider changes one thing only: blur no longer changes how much you see through the window.
+- The knob of every slider follows the pointer exactly, and grabbing it off-center no longer makes the value jump.
+- The blur stays as big as the window while you resize it, and dragging transparency through 0% or switching the effect off no longer flashes.
+- When transparency effects are off in Windows, the frame is solid, and Settings says why.
+- New installs start with the background blur off. Switched on, it starts at 35% transparency and 60% blur.
+
+### Liquid Glass
+
+- Menus start at 40% on new installs. The strength you already use stays the same.
+
 ## 2.1.3 (2026-12-26)
 
 ### Safety

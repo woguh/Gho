@@ -1,5 +1,7 @@
-//! A Windows compositor backdrop with an adjustable Gaussian blur.
-use std::cell::{Cell, RefCell};
+//! A Windows compositor backdrop: the desktop behind the window, blurred by an
+//! adjustable amount. The frame drawn over it decides how much of it shows.
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{
@@ -9,10 +11,13 @@ use windows::System::{DispatcherQueue, DispatcherQueueController};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     CompositionEffectSourceParameter, CompositionPropertySet, CompositionRoundedRectangleGeometry,
-    Compositor, SpriteVisual,
+    CompositionEffectBrush, Compositor, SpriteVisual,
 };
-use windows::Win32::Foundation::{E_INVALIDARG, HWND, RECT};
-use windows::Win32::Graphics::Direct2D::CLSID_D2D1GaussianBlur;
+use windows::UI::ViewManagement::UISettings;
+use windows::Win32::Foundation::{E_INVALIDARG, HWND};
+use windows::Win32::Graphics::Direct2D::{
+    CLSID_D2D1ColorMatrix, CLSID_D2D1Composite, CLSID_D2D1GaussianBlur, CLSID_D2D1Opacity,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
@@ -22,20 +27,83 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::{
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, Result, implement};
 use windows_collections::IIterable;
 use windows_numerics::Vector2;
 
+/// One Direct2D effect described to the compositor, which builds and runs it.
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
-struct GaussianBlur {
+struct Effect {
+    id: GUID,
     name: RefCell<HSTRING>,
-    source: IGraphicsEffectSource,
+    sources: Vec<IGraphicsEffectSource>,
+    properties: Vec<IPropertyValue>,
+    /// What the first property is called, for an effect that changes while it is shown.
+    adjustable: Option<&'static str>,
 }
 
-impl IGraphicsEffectSource_Impl for GaussianBlur_Impl {}
+impl Effect {
+    /// Its "Amount" is the radius, set later through [`BLUR_AMOUNT`].
+    fn blur(source: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
+        Ok(Self {
+            id: CLSID_D2D1GaussianBlur,
+            name: RefCell::new(HSTRING::from("Blur")),
+            sources: vec![source],
+            // Radius, balanced quality, and edges that repeat instead of fading out.
+            properties: vec![
+                PropertyValue::CreateSingle(0.)?.cast()?,
+                PropertyValue::CreateUInt32(1)?.cast()?,
+                PropertyValue::CreateUInt32(1)?.cast()?,
+            ],
+            adjustable: Some("Amount"),
+        }
+        .into())
+    }
 
-impl IGraphicsEffect_Impl for GaussianBlur_Impl {
+    /// Its "Opacity" is set later through [`STANDBY_OPACITY`].
+    fn standby(source: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
+        Ok(Self {
+            id: CLSID_D2D1Opacity,
+            name: RefCell::new(HSTRING::from("Standby")),
+            sources: vec![source],
+            properties: vec![PropertyValue::CreateSingle(0.)?.cast()?],
+            adjustable: Some("Opacity"),
+        }
+        .into())
+    }
+
+    fn over(below: IGraphicsEffectSource, above: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
+        Ok(Self {
+            id: CLSID_D2D1Composite,
+            name: RefCell::new(HSTRING::from("Over")),
+            sources: vec![below, above],
+            // Source over.
+            properties: vec![PropertyValue::CreateUInt32(0)?.cast()?],
+            adjustable: None,
+        }
+        .into())
+    }
+
+    fn saturation(source: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
+        Ok(Self {
+            id: CLSID_D2D1ColorMatrix,
+            name: RefCell::new(HSTRING::from("Saturation")),
+            sources: vec![source],
+            // Matrix, premultiplied alpha, and results kept within 0 to 1.
+            properties: vec![
+                PropertyValue::CreateSingleArray(&saturation_matrix())?.cast()?,
+                PropertyValue::CreateUInt32(1)?.cast()?,
+                PropertyValue::CreateBoolean(true)?.cast()?,
+            ],
+            adjustable: None,
+        }
+        .into())
+    }
+}
+
+impl IGraphicsEffectSource_Impl for Effect_Impl {}
+
+impl IGraphicsEffect_Impl for Effect_Impl {
     fn Name(&self) -> Result<HSTRING> {
         Ok(self.name.borrow().clone())
     }
@@ -46,9 +114,9 @@ impl IGraphicsEffect_Impl for GaussianBlur_Impl {
     }
 }
 
-impl IGraphicsEffectD2D1Interop_Impl for GaussianBlur_Impl {
+impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
     fn GetEffectId(&self) -> Result<GUID> {
-        Ok(CLSID_D2D1GaussianBlur)
+        Ok(self.id)
     }
 
     fn GetNamedPropertyMapping(
@@ -59,7 +127,7 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlur_Impl {
     ) -> Result<()> {
         // SAFETY: The compositor passes a NUL-terminated property name and writable output slots.
         unsafe {
-            if name.to_string()? != "Amount" {
+            if self.adjustable != Some(name.to_string()?.as_str()) {
                 return Err(E_INVALIDARG.into());
             }
             *index = 0;
@@ -69,36 +137,63 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlur_Impl {
     }
 
     fn GetPropertyCount(&self) -> Result<u32> {
-        Ok(3)
+        Ok(self.properties.len() as u32)
     }
 
     fn GetProperty(&self, index: u32) -> Result<IPropertyValue> {
-        match index {
-            0 => PropertyValue::CreateSingle(0.)?,
-            1 | 2 => PropertyValue::CreateUInt32(1)?,
-            _ => return Err(E_INVALIDARG.into()),
-        }
-        .cast()
+        self.properties
+            .get(index as usize)
+            .cloned()
+            .ok_or_else(|| E_INVALIDARG.into())
     }
 
     fn GetSource(&self, index: u32) -> Result<IGraphicsEffectSource> {
-        if index == 0 {
-            Ok(self.source.clone())
-        } else {
-            Err(E_INVALIDARG.into())
-        }
+        self.sources
+            .get(index as usize)
+            .cloned()
+            .ok_or_else(|| E_INVALIDARG.into())
     }
 
     fn GetSourceCount(&self) -> Result<u32> {
-        Ok(1)
+        Ok(self.sources.len() as u32)
     }
+}
+
+const BLUR_AMOUNT: &str = "Blur.Amount";
+const STANDBY_OPACITY: &str = "Standby.Opacity";
+/// The frame's backing dulls the colors behind it; this brings them back.
+const SATURATION: f32 = 1.2;
+
+/// Direct2D's 5x4 color matrix: a row for each input channel (red, green, blue, alpha, 1).
+/// Brightness stays as it is, so neither slider changes more than it says.
+fn saturation_matrix() -> [f32; 20] {
+    const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
+    let mut matrix = [0.; 20];
+    for (from, weight) in LUMINANCE.into_iter().enumerate() {
+        for to in 0..3 {
+            let own = if from == to { SATURATION } else { 0. };
+            matrix[from * 4 + to] = (1. - SATURATION) * weight + own;
+        }
+    }
+    matrix[15] = 1.;
+    matrix
+}
+
+/// Which picture of the desktop a layer blurs.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    /// What is behind the window, sharp: the blur can start at nothing. Windows leaves it out while
+    /// it animates a window to or from maximized or minimized; [`Source::Host`] is underneath for
+    /// those moments, so the sharp desktop never flashes through.
+    Behind,
+    /// Windows' own backdrop, which arrives heavily blurred whatever is asked for.
+    Host,
 }
 
 struct Backdrop {
     _target: DesktopWindowTarget,
     visual: SpriteVisual,
     properties: CompositionPropertySet,
-    extent: Cell<(i32, i32)>,
 }
 
 #[derive(Default)]
@@ -130,8 +225,39 @@ impl Backdrops {
     }
 }
 
+fn backdrop_brush(compositor: &Compositor, source: Source) -> Result<CompositionEffectBrush> {
+    let input = |name: &str| -> Result<IGraphicsEffectSource> {
+        CompositionEffectSourceParameter::Create(&HSTRING::from(name))?.cast()
+    };
+    let blurred = Effect::blur(input("Backdrop")?)?;
+    let (effect, properties) = match source {
+        Source::Host => (blurred, vec![HSTRING::from(BLUR_AMOUNT)]),
+        Source::Behind => {
+            let standby = Effect::standby(input("Host")?)?;
+            let both = Effect::over(standby.cast()?, blurred.cast()?)?;
+            (
+                Effect::saturation(both.cast()?)?,
+                vec![HSTRING::from(BLUR_AMOUNT), HSTRING::from(STANDBY_OPACITY)],
+            )
+        }
+    };
+    let properties: IIterable<HSTRING> = properties.into();
+    let brush = compositor
+        .CreateEffectFactoryWithProperties(&effect, &properties)?
+        .CreateBrush()?;
+    let host = compositor.CreateHostBackdropBrush()?;
+    if source == Source::Behind {
+        let behind = compositor.CreateBackdropBrush()?;
+        brush.SetSourceParameter(&HSTRING::from("Backdrop"), &behind)?;
+        brush.SetSourceParameter(&HSTRING::from("Host"), &host)?;
+    } else {
+        brush.SetSourceParameter(&HSTRING::from("Backdrop"), &host)?;
+    }
+    Ok(brush)
+}
+
 impl Backdrop {
-    fn new(compositor: &Compositor, hwnd: HWND) -> Result<Self> {
+    fn new(compositor: &Compositor, hwnd: HWND, source: Source) -> Result<Self> {
         let enabled = BOOL(1);
         // SAFETY: The HWND is Gho's live window, and the attribute accepts a BOOL.
         unsafe {
@@ -142,17 +268,7 @@ impl Backdrop {
                 size_of::<BOOL>() as u32,
             )?;
         }
-        let source_name = HSTRING::from("Backdrop");
-        let gaussian: IGraphicsEffect = GaussianBlur {
-            name: RefCell::new(HSTRING::from("Blur")),
-            source: CompositionEffectSourceParameter::Create(&source_name)?.cast()?,
-        }
-        .into();
-        let properties: IIterable<HSTRING> = vec![HSTRING::from("Blur.Amount")].into();
-        let brush = compositor
-            .CreateEffectFactoryWithProperties(&gaussian, &properties)?
-            .CreateBrush()?;
-        brush.SetSourceParameter(&source_name, &compositor.CreateHostBackdropBrush()?)?;
+        let brush = backdrop_brush(compositor, source)?;
         let visual = compositor.CreateSpriteVisual()?;
         visual.SetBrush(&brush)?;
         visual.SetIsVisible(false)?;
@@ -163,26 +279,16 @@ impl Backdrop {
                 .CreateDesktopWindowTarget(hwnd, false)?
         };
         target.SetRoot(&visual)?;
-        let backdrop = Self {
+        Ok(Self {
             _target: target,
             visual,
             properties: brush.Properties()?,
-            extent: Cell::new((-1, -1)),
-        };
-        backdrop.resize(hwnd)?;
-        Ok(backdrop)
+        })
     }
 
-    fn resize(&self, hwnd: HWND) -> Result<()> {
-        let mut rect = RECT::default();
-        // SAFETY: The HWND belongs to the window being laid out and rect is a writable output.
-        unsafe { GetClientRect(hwnd, &raw mut rect)? };
-        let size = (rect.right - rect.left, rect.bottom - rect.top);
-        if self.extent.get() != size && size.0 > 0 && size.1 > 0 {
-            self.visual.SetSize(Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
-            self.extent.set(size);
-        }
-        Ok(())
+    fn set_radius(&self, radius: f32) -> Result<()> {
+        self.properties
+            .InsertScalar(&HSTRING::from(BLUR_AMOUNT), radius)
     }
 }
 
@@ -196,14 +302,12 @@ impl PopupFrost {
     pub(crate) fn new(handle: isize) -> Result<Self> {
         BACKDROPS.with_borrow_mut(|backdrops| {
             let compositor = backdrops.compositor()?;
-            let backdrop = Backdrop::new(compositor, HWND(handle as *mut _))?;
+            let backdrop = Backdrop::new(compositor, HWND(handle as *mut _), Source::Host)?;
             let shape = compositor.CreateRoundedRectangleGeometry()?;
             backdrop
                 .visual
                 .SetClip(&compositor.CreateGeometricClipWithGeometry(&shape)?)?;
-            backdrop
-                .properties
-                .InsertScalar(&HSTRING::from("Blur.Amount"), 18.)?;
+            backdrop.set_radius(18.)?;
             Ok(Self { backdrop, shape })
         })
     }
@@ -233,12 +337,36 @@ impl PopupFrost {
     }
 }
 
-/// Windows already softens the host brush. Ease it in before growing the
-/// Gaussian radius more aggressively at the frosted end of the slider.
-fn blur_parameters(percent: u8) -> (f32, f32) {
-    let t = f32::from(percent.min(100)) / 100.;
-    let fade = (t / 0.35).min(1.);
-    (48. * t * t, fade * fade * (3. - 2. * fade))
+/// Radius of the blur (its standard deviation in pixels). What the eye sees follows the relative
+/// change, so the steps are fine near clear and grow toward frosted.
+fn blur_radius(percent: u8) -> f32 {
+    60. * (f32::from(percent.min(100)) / 100.).powf(1.7)
+}
+
+/// Whether Windows draws see-through surfaces now. They are off with "Transparency effects" in
+/// Windows Settings and while energy saver runs, and the desktop can't be blurred then.
+pub(crate) fn effects_on() -> bool {
+    thread_local! {
+        static SETTINGS: Option<UISettings> = UISettings::new().ok();
+    }
+    SETTINGS.with(|settings| {
+        settings
+            .as_ref()
+            .and_then(|settings| settings.AdvancedEffectsEnabled().ok())
+            .unwrap_or(true)
+    })
+}
+
+type Leaving = Rc<RefCell<Option<Backdrop>>>;
+
+/// Lets go of a layer once the window has drawn its solid frame over it. Any sooner, and the
+/// sharp desktop shows through the last see-through frame.
+fn retire(layer: Backdrop, leaving: &Leaving, window: &gpui::Window) {
+    leaving.replace(Some(layer));
+    let leaving = Rc::clone(leaving);
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, _| drop(leaving.take()));
+    });
 }
 
 /// Owned by one window. The visual and target drop with their HWND, even
@@ -246,87 +374,97 @@ fn blur_parameters(percent: u8) -> (f32, f32) {
 #[derive(Default)]
 pub(crate) struct WindowBackdrop {
     layer: Option<Backdrop>,
+    /// A layer on its way out. Windows allows one per window, so it is taken back when the frame
+    /// turns see-through again before it is gone.
+    leaving: Leaving,
     transparent: Option<bool>,
-    amount: u8,
+    amount: Option<u8>,
+    /// The layer could not be made: the frame stays solid until blur is switched on again.
     unavailable: bool,
 }
 
 impl WindowBackdrop {
     pub(crate) fn sync(&mut self, window: &gpui::Window, settings: &crate::settings::Settings) {
-        let transparency = if settings.blur_enabled { settings.window_transparency } else { 0 };
-        let transparent = transparency > 0;
-        let amount = if transparent { settings.window_blur.min(100) } else { 0 };
-        crate::theme::set_transparency(transparency);
-        crate::theme::set_blur_color(settings.window_blur_color);
-        if self.transparent != Some(transparent) {
-            window.set_background_appearance(crate::theme::window_background());
-            self.transparent = Some(transparent);
+        if !settings.blur_enabled {
             self.unavailable = false;
         }
-        if !settings.blur_enabled {
-            self.amount = 0;
-            self.layer = None;
+        let allowed = settings.blur_enabled && effects_on() && !self.unavailable;
+        let transparency = if allowed { settings.window_transparency } else { 0 };
+        crate::theme::set_transparency(transparency);
+        crate::theme::set_blur_color(settings.window_blur_color);
+        // Once there, the layer stays while blur is on: at 0% the frame covers it by itself, so
+        // the slider can pass 0 without anything being taken down and built again.
+        let transparent = transparency > 0 || (allowed && self.layer.is_some());
+        if self.transparent != Some(transparent) {
+            window.set_background_appearance(crate::theme::window_background(transparent));
+            self.transparent = Some(transparent);
+        }
+        if !transparent {
+            self.amount = None;
+            if let Some(layer) = self.layer.take() {
+                retire(layer, &self.leaving, window);
+            }
             return;
         }
-        if self.amount == amount || self.unavailable {
+        let amount = settings.window_blur.min(100);
+        if self.amount == Some(amount) {
             return;
         }
         let Some(handle) = crate::explorer::Explorer::owner_from(window) else { return };
         if let Err(error) = self.update(HWND(handle as *mut _), amount) {
+            log::warn!("Using a solid frame, the blur is unavailable: {error}");
             self.layer = None;
-            self.amount = 0;
             self.unavailable = true;
-            log::debug!("Using clear frame until next material change: {error}");
+            self.sync(window, settings);
         }
     }
 
     fn update(&mut self, hwnd: HWND, amount: u8) -> Result<()> {
-        if amount == 0 {
-            if let Some(layer) = &self.layer {
-                layer.visual.SetIsVisible(false)?;
-            }
-        } else {
-            if self.layer.is_none() {
-                self.layer = Some(BACKDROPS.with_borrow_mut(|shared| {
-                    Backdrop::new(shared.compositor()?, hwnd)
-                })?);
-            }
-            let layer = self.layer.as_ref().expect("initialized above");
-            let (radius, weight) = blur_parameters(amount);
-            layer.properties.InsertScalar(&HSTRING::from("Blur.Amount"), radius)?;
-            if self.amount == 0 || weight != blur_parameters(self.amount).1 {
-                layer.visual.SetOpacity(weight)?;
-            }
-            if self.amount == 0 {
-                layer.resize(hwnd)?;
-                layer.visual.SetIsVisible(true)?;
-            }
+        if self.layer.is_none() {
+            self.layer = self.leaving.take();
         }
-        self.amount = amount;
+        if self.layer.is_none() {
+            let layer = BACKDROPS.with_borrow_mut(|shared| {
+                Backdrop::new(shared.compositor()?, hwnd, Source::Behind)
+            })?;
+            // The compositor keeps it as big as the window, also in the middle of a resize.
+            layer.visual.SetRelativeSizeAdjustment(Vector2 { X: 1., Y: 1. })?;
+            layer.visual.SetIsVisible(true)?;
+            self.layer = Some(layer);
+        }
+        if let Some(layer) = &self.layer {
+            layer.set_radius(blur_radius(amount))?;
+            // A nearly clear window would look odd turning frosted for a moment.
+            layer.properties.InsertScalar(
+                &HSTRING::from(STANDBY_OPACITY),
+                (f32::from(amount) / 30.).min(1.),
+            )?;
+        }
+        self.amount = Some(amount);
         Ok(())
-    }
-
-    pub(crate) fn resize(&self, handle: isize) {
-        if self.amount > 0 && let Some(layer) = &self.layer {
-            let _ = layer.resize(HWND(handle as *mut _));
-        }
     }
 }
 
 #[cfg(test)]
 #[test]
-fn blur_strength_scales_across_the_full_range() {
-    assert_eq!(blur_parameters(0), (0., 0.));
-    assert!(blur_parameters(1).1 < 0.005);
-    assert!(blur_parameters(15).1 < 0.5);
-    assert_eq!(blur_parameters(35).1, 1.);
-    assert_eq!(blur_parameters(50), (12., 1.));
-    assert_eq!(blur_parameters(100), (48., 1.));
-    assert_eq!(blur_parameters(255), blur_parameters(100));
+fn blur_grows_evenly_from_clear_to_frosted() {
+    assert_eq!(blur_radius(0), 0.);
+    assert_eq!(blur_radius(100), 60.);
+    assert_eq!(blur_radius(255), blur_radius(100));
     for step in 1..=100 {
-        let (r, w) = blur_parameters(step);
-        let (prev_r, prev_w) = blur_parameters(step - 1);
-        assert!(r > prev_r && r - prev_r < 1.);
-        assert!((prev_w..=1.).contains(&w) && w - prev_w < 0.045);
+        let change = blur_radius(step) - blur_radius(step - 1);
+        assert!(change > 0. && change < 1.05, "{step}%: {change}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn saturation_leaves_brightness_alone() {
+    let matrix = saturation_matrix();
+    for gray in [0., 0.5, 1.] {
+        for to in 0..3 {
+            let out: f32 = (0..3).map(|from| gray * matrix[from * 4 + to]).sum();
+            assert!((out - gray).abs() < 1e-5);
+        }
     }
 }

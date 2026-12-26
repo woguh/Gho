@@ -390,6 +390,8 @@ settings.blur_enabled:
   en: Background blur effect
 settings.blur_enabled_desc:
   en: Turn off for a solid window frame. Liquid Glass stays on
+settings.blur_enabled_windows_off:
+  en: Windows has transparency effects off, so the frame stays solid for now
 settings.glass:
   en: Liquid Glass
 settings.glass_desc:

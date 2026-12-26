@@ -53,6 +53,8 @@ features = [
     "Graphics_Effects",
     "System",
     "UI_Composition_Desktop",
+    # Whether Windows' transparency effects are on (UISettings)
+    "UI_ViewManagement",
     "Win32_Graphics_Direct2D",
     "Win32_System_WinRT_Composition",
     "Win32_System_WinRT_Graphics_Direct2D",

@@ -1,5 +1,5 @@
 //! Horizontal slider: a thin track, filled in the accent color up to a round knob. Press anywhere on
-//! it to jump there, drag to adjust; the value follows while dragging. Used by the background
+//! it to jump there, or grab the knob and drag; the value follows while dragging. Used by the background
 //! opacity setting and the icon size in the view options flyout.
 
 use std::cell::Cell;
@@ -17,6 +17,19 @@ const KNOB: f32 = 18.;
 
 /// Called with the new position, 0 (left) to 1 (right), on press and while dragging.
 pub(crate) type OnSlide = Rc<dyn Fn(f32, &mut Window, &mut App)>;
+
+/// The one drag there can be at a time.
+#[derive(Clone, Copy, Default)]
+struct Grab {
+    /// Where the knob is. The value may move in whole steps; the knob stays with the pointer.
+    fraction: f32,
+    /// From the middle of the knob to where it was grabbed.
+    offset: Pixels,
+}
+
+thread_local! {
+    static GRAB: Cell<Grab> = const { Cell::new(Grab { fraction: 0., offset: px(0.) }) };
+}
 
 /// Slider at `fraction` (0 to 1). `dragging` lives with the owner so a drag survives redraws.
 /// Height is fixed; the caller sets the width.
@@ -60,6 +73,7 @@ fn draw(
     } else {
         0.
     };
+    let fraction = if dragging.get() { GRAB.get().fraction } else { fraction };
     let area = crate::liquid_glass::Area::current();
     canvas(
         |bounds, _, _| bounds,
@@ -109,7 +123,7 @@ fn draw(
             let center = Bounds::new(point(x - dot / 2., mid - dot / 2.), size(dot, dot));
             window.paint_quad(gpui::fill(center, color).corner_radii(dot / 2.));
 
-            let at = move |x: Pixels| ((x - left) / width).clamp(0., 1.);
+            let at = move |x: Pixels| ((x - GRAB.get().offset - left) / width).clamp(0., 1.);
             let (d, slide) = (Rc::clone(&dragging), Rc::clone(&on_slide));
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble
@@ -119,8 +133,16 @@ fn draw(
                     return;
                 }
                 cx.stop_propagation();
+                // On the knob it stays where it is until the pointer moves.
+                let on_knob = (e.position.x - x).abs() <= px(KNOB / 2.);
+                let offset = if on_knob { e.position.x - x } else { px(0.) };
+                GRAB.set(Grab { fraction, offset });
                 d.set(true);
-                slide(at(e.position.x), window, cx);
+                if !on_knob {
+                    let to = at(e.position.x);
+                    GRAB.set(Grab { fraction: to, offset });
+                    slide(to, window, cx);
+                }
                 window.refresh();
             });
             let (d, slide) = (Rc::clone(&dragging), on_slide);
@@ -130,7 +152,13 @@ fn draw(
                 }
                 if e.pressed_button == Some(MouseButton::Left) {
                     cx.stop_propagation();
-                    slide(at(e.position.x), window, cx);
+                    let to = at(e.position.x);
+                    let grab = GRAB.get();
+                    if to == grab.fraction {
+                        return;
+                    }
+                    GRAB.set(Grab { fraction: to, ..grab });
+                    slide(to, window, cx);
                 } else {
                     d.set(false);
                 }

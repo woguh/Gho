@@ -1850,7 +1850,7 @@ fn open_workspace_window(
             focus: start.focus,
             display_id: start.display,
             window_min_size: Some(size(theme::scaled_px(720.), theme::scaled_px(480.))),
-            window_background: theme::window_background(),
+            window_background: theme::window_background(theme::see_through()),
             ..Default::default()
         },
         move |window, cx| {

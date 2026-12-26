@@ -256,7 +256,7 @@ pub(crate) fn open(
             }),
             focus: true,
             window_min_size: Some(size(px(sc(MIN_WIDTH)), px(sc(MIN_HEIGHT)))),
-            window_background: theme::window_background(),
+            window_background: theme::window_background(theme::see_through()),
             ..Default::default()
         },
         move |window, cx| cx.new(|cx| Properties::new(services, targets, window, cx)),
@@ -470,9 +470,6 @@ impl Properties {
     /// The window moved or changed size: remember where it is, and whether the user sized it
     /// (a change the window did not make itself).
     fn bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if let Some(handle) = crate::explorer::Explorer::owner_from(window) {
-            self.backdrop.resize(handle);
-        }
         if self.fit_at.elapsed() < OWN_RESIZE {
             return;
         }

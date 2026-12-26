@@ -495,6 +495,8 @@ pub(crate) struct Settings {
     pub(crate) sidebar_collapsed: bool,
     pub(crate) accent: Accent,
     pub(crate) tint: Tint,
+    /// Off for new installs. A file from before this switch existed had the blur on, and keeps it.
+    #[serde(default = "yes")]
     pub(crate) blur_enabled: bool,
     pub(crate) window_transparency: u8,
     #[serde(deserialize_with = "deserialize_window_blur")]
@@ -694,8 +696,8 @@ impl Default for Settings {
             custom_theme_color: None,
             accent: Accent::Color(0x0e_8a_8a),
             tint: Tint::default(),
-            blur_enabled: true,
-            window_transparency: 20,
+            blur_enabled: false,
+            window_transparency: 35,
             window_blur: DEFAULT_WINDOW_BLUR,
             window_blur_color: None,
             glass: GlassLevels::default(),
@@ -1069,7 +1071,7 @@ pub(crate) struct GlassLevels {
 impl Default for GlassLevels {
     fn default() -> Self {
         // Many panes at once, or panes over a picture, need less to look the same.
-        Self { general: 50, sidebar: 100, quick_look: 45, settings: 40, menus: 100 }
+        Self { general: 50, sidebar: 100, quick_look: 45, settings: 40, menus: 40 }
     }
 }
 
@@ -1810,6 +1812,18 @@ mod tests {
     }
 
     #[test]
+    fn new_installs_start_without_blur_and_with_calm_menus() {
+        let new = Settings::default();
+        assert!(!new.blur_enabled);
+        assert_eq!(new.glass.get(Area::Menus), 40);
+        // What someone already has stays.
+        let theirs = r#"{"blur_enabled":true,"glass":{"menus":100}}"#;
+        let theirs: Settings = serde_json::from_str(theirs).unwrap();
+        assert!(theirs.blur_enabled);
+        assert_eq!(theirs.glass.get(Area::Menus), 100);
+    }
+
+    #[test]
     fn glass_levels_fill_in_what_a_file_leaves_out_and_stay_in_range() {
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.glass, GlassLevels::default());
@@ -2434,7 +2448,11 @@ mod tests {
     }
 }
 
-const DEFAULT_WINDOW_BLUR: u8 = 35;
+const fn yes() -> bool {
+    true
+}
+
+const DEFAULT_WINDOW_BLUR: u8 = 60;
 
 fn deserialize_window_blur<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     #[derive(serde::Deserialize)]

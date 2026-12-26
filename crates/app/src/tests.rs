@@ -6742,7 +6742,8 @@ fn blur_switch_hides_and_restores_the_frame_controls(cx: &mut TestAppContext) {
     cx.dispatch_action(crate::workspace::OpenSettings);
     cx.run_until_parked();
     for step in 0..=2 {
-        let enabled = step != 1;
+        // New installs start with it off.
+        let enabled = step == 1;
         #[cfg(windows)]
         assert!(crate::liquid_glass::enabled());
         assert_eq!(cx.debug_bounds("window-transparency").is_some(), enabled);
@@ -6753,6 +6754,52 @@ fn blur_switch_hides_and_restores_the_frame_controls(cx: &mut TestAppContext) {
         let bounds = cx.debug_bounds("blur-enabled").expect("blur toggle");
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
+    }
+}
+
+/// Dragging a frame slider past its ends reaches exactly 0 and 100, passing 0 keeps it in place,
+/// and taking the knob off its center changes nothing yet.
+#[gpui::test]
+fn frame_sliders_follow_the_pointer_to_both_ends(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\k", vec![]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\k");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\k"));
+    cx.simulate_resize(gpui::size(gpui::px(1350.), gpui::px(1300.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    let toggle = cx.debug_bounds("blur-enabled").expect("blur toggle");
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let left = Some(gpui::MouseButton::Left);
+    let none = gpui::Modifiers::none();
+    for id in ["window-transparency", "window-blur"] {
+        let value = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let s = &crate::settings::SettingsStore::global(cx).read(cx).settings;
+                if id == "window-blur" { s.window_blur } else { s.window_transparency }
+            })
+        };
+        let row = cx.debug_bounds(id).expect("slider");
+        let at = gpui::point(row.origin.x + gpui::px(60.), row.center().y);
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, none);
+        cx.run_until_parked();
+        let pressed = value(cx);
+        assert!((1..100).contains(&pressed));
+        for (x, expected) in [(-900., 0), (60., pressed), (2000., 100), (60., pressed)] {
+            cx.simulate_mouse_move(gpui::point(row.origin.x + gpui::px(x), at.y), left, none);
+            cx.run_until_parked();
+            assert_eq!(value(cx), expected, "{id} at {x}");
+            assert_eq!(cx.debug_bounds(id), Some(row), "{id} stays under the pointer");
+        }
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, none);
+        cx.run_until_parked();
+        let off = gpui::point(at.x + gpui::px(6.), at.y);
+        cx.simulate_mouse_down(off, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_up(off, gpui::MouseButton::Left, none);
+        cx.run_until_parked();
+        assert_eq!(value(cx), pressed, "{id} grabbed off-center");
     }
 }
 
