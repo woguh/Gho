@@ -13,6 +13,7 @@ default-members = ["crates/app", "crates/indexd"]
 exclude = ["third_party"]
 
 [workspace.package]
+# Pushing a new version to main builds it and publishes the release (RELEASING.md).
 version = "2.2.2"
 edition = "2024"
 rust-version = "1.100"

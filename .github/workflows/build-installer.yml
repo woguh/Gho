@@ -155,21 +155,41 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+          # "false" for a published release, "true" for a draft, empty when there is none.
+          draft() { gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true; }
+          if [ "$(draft)" = "false" ]; then
             echo "::error::Release $tag already exists; refusing to overwrite it."
             exit 1
           fi
-          # For a main-branch version bump, gh creates the tag at this exact commit.
-          # For an existing tag push, require that tag to be present.
-          options=(--repo "$GH_REPO" --title "Gho $VERSION" --notes-file "dist/gho-$VERSION.md")
-          if [ "$GITHUB_REF_TYPE" = "branch" ]; then
-            options+=(--target "$GITHUB_SHA")
-          else
-            options+=(--verify-tag)
-          fi
-          gh release create "$tag" \
-            "dist/gho-$VERSION-setup.exe" \
-            "dist/gho-$VERSION-setup.exe.sha256" \
-            "dist/gho-$VERSION.exe" \
-            "dist/gho-$VERSION.exe.sha256" \
-            "${options[@]}"
+          for attempt in 1 2 3; do
+            # gh publishes last, so a draft is what an interrupted attempt left behind.
+            if [ "$(draft)" = "true" ]; then
+              gh release delete "$tag" --yes || true
+            fi
+            options=(--title "Gho $VERSION" --notes-file "dist/gho-$VERSION.md")
+            # For a main-branch version bump, gh creates the tag at this exact commit. A tag push has
+            # its tag already, and so does a release that was interrupted after its tag was made.
+            if [ "$GITHUB_REF_TYPE" = "tag" ] || gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+              options+=(--verify-tag)
+            else
+              options+=(--target "$GITHUB_SHA")
+            fi
+            if output=$(gh release create "$tag" \
+              "dist/gho-$VERSION-setup.exe" \
+              "dist/gho-$VERSION-setup.exe.sha256" \
+              "dist/gho-$VERSION.exe" \
+              "dist/gho-$VERSION.exe.sha256" \
+              "${options[@]}" 2>&1); then
+              echo "$output"
+              exit 0
+            fi
+            # On one line, so the reason shows on the run's page.
+            echo "::warning::Attempt $attempt to publish $tag failed: ${output//$'\n'/ }"
+            if [ "$(draft)" = "false" ]; then
+              echo "Release $tag was published all the same."
+              exit 0
+            fi
+            sleep $((attempt * ${RETRY_WAIT:-20}))
+          done
+          echo "::error::Could not publish $tag."
+          exit 1
