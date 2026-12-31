@@ -19,6 +19,9 @@ jobs:
   build:
     name: Build Windows x64 installer
     runs-on: windows-2022
+    env:
+      # Pinned, so a new Rust release cannot break the build.
+      RUSTUP_TOOLCHAIN: 1.100.0
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -30,7 +33,7 @@ jobs:
       - name: Install Rust
         shell: pwsh
         run: |
-          rustup toolchain install 1.100.0 --profile minimal --target x86_64-pc-windows-msvc
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
 
       - name: Check Gho version
         id: version

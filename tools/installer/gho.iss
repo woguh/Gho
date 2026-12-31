@@ -1,6 +1,6 @@
 ; Gho's installer (Inno Setup 6.6 or later, for dark mode).
 ;
-;   iscc /DAppVersion=0.4.0 /DArch=x64 /DSourceExe=..\dist\gho-0.4.0.exe /O..\dist installer\gho.iss
+;   iscc /DAppVersion=0.4.0 /DArch=x64 /DSourceExe=..\..\dist\gho-0.4.0.exe /O..\..\dist tools\installer\gho.iss
 ;
 ; `cargo xtask build` runs this when Inno Setup is installed. Gho installs for the current user, to
 ; %LOCALAPPDATA%\Programs\Gho, and registers its own uninstall entry. The user can write there, so
@@ -56,7 +56,7 @@ ArchitecturesAllowed={#ArchAllowed}
 ArchitecturesInstallIn64BitMode={#ArchAllowed}
 MinVersion=10.0.17763
 OutputBaseFilename=gho-{#AppVersion}{#ArchSuffix}-setup
-SetupIconFile=..\crates\app\assets\brand\gho.ico
+SetupIconFile=..\..\crates\app\assets\brand\gho.ico
 UninstallDisplayIcon={app}\gho.exe
 UninstallDisplayName=Gho
 WizardStyle=modern {#WizardMode}
@@ -83,11 +83,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "Gho.exe"; Flags: ignoreversion
-Source: "..\licenses\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\licenses\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\licenses\Liquid-Glass-MIT.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\licenses\Allo-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\licenses\Inter-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\licenses\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\licenses\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\licenses\Liquid-Glass-MIT.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\licenses\Allo-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\licenses\Inter-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Gho"; Filename: "{app}\gho.exe"

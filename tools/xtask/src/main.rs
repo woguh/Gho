@@ -11,12 +11,12 @@
 //! cargo xtask publish <stable|rc|nightly> [--number N] [--arch x64|arm64] [--prebuilt]
 //!                                                 build (or with --prebuilt take what is in dist/),
 //!                                                 then upload to GitHub Releases (repo from
-//!                                                 release.toml; needs GITHUB_TOKEN; curl)
+//!                                                 `RELEASES_REPO`; needs GITHUB_TOKEN; curl)
 //! ```
 //!
 //! Both architectures are built unless `--arch` picks one: `gho-<version>.exe` (x64) and
 //! `gho-<version>-arm64.exe`, and with Inno Setup 6.6+ installed (or `ISCC` pointing at
-//! `ISCC.exe`) their installers `gho-<version>[-arm64]-setup.exe` (`installer/gho.iss`).
+//! `ISCC.exe`) their installers `gho-<version>[-arm64]-setup.exe` (`tools/installer/gho.iss`).
 //! `GHO_REQUIRE_SETUP` makes a missing Inno Setup an error, as the release workflow wants. ARM64 needs the MSVC ARM64 build tools (Visual Studio component
 //! "MSVC ARM64/ARM64EC build tools") and `rustup target add aarch64-pc-windows-msvc`.
 //!
@@ -116,18 +116,8 @@ fn git(args: &[&str]) -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-/// `repo = "owner/name"` from `release.toml`: the GitHub repo that hosts releases.
-fn releases_repo() -> String {
-    std::fs::read_to_string(root().join("release.toml"))
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .find_map(|l| {
-            let (k, v) = l.split_once('=')?;
-            (k.trim() == "repo").then(|| v.trim().trim_matches('"').to_string())
-        })
-        .unwrap_or_default()
-}
+/// The GitHub repo (owner/name) that hosts releases. Builds check it for updates; empty turns that off.
+const RELEASES_REPO: &str = "woguh/Gho";
 
 fn value_of(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
@@ -319,7 +309,7 @@ fn build_setup(iscc: &Path, version: &str, arch: Arch, exe: &Path, dist: &Path) 
         .arg(format!("/DArch={}", arch.name))
         .arg(format!("/DSourceExe={}", exe.display()))
         .arg(format!("/O{}", dist.display()))
-        .arg(root().join("installer").join("gho.iss"))
+        .arg(root().join("tools").join("installer").join("gho.iss"))
         .status()
         .with_context(|| format!("running {}", iscc.display()))?;
     ensure!(status.success(), "Inno Setup failed");
@@ -336,7 +326,7 @@ fn cmd_build(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
     // Before compiling: the exe embeds this file.
     cmd_licenses()?;
     let commit = git(&["rev-parse", "--short=8", "HEAD"]).unwrap_or_default();
-    let repo = releases_repo();
+    let repo = RELEASES_REPO;
     println!("building Gho {version} ({channel})...");
     let arches = arches(args)?;
     let target_dir = root().join("target").join("dist");
@@ -351,7 +341,7 @@ fn cmd_build(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
         .env("GHO_VERSION", &version)
         .env("GHO_CHANNEL", channel)
         .env("GHO_COMMIT", &commit)
-        .env("GHO_RELEASES_REPO", &repo)
+        .env("GHO_RELEASES_REPO", repo)
         .current_dir(root())
         .status()
         .with_context(|| format!("running {cargo} build"))?;
@@ -398,7 +388,7 @@ fn cmd_build(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
     std::fs::copy(root().join("licenses").join(LICENSES), dist.join(LICENSES))
         .with_context(|| format!("copying {LICENSES} to {}", dist.display()))?;
     if repo.is_empty() {
-        println!("(release.toml has no repo set: this build won't check for updates)");
+        println!("(RELEASES_REPO is not set: this build won't check for updates)");
     }
     Ok((version, packaged))
 }
@@ -440,10 +430,10 @@ fn prebuilt(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
 /// Publishes to GitHub Releases: creates the v<version> release (RC and nightly marked as
 /// pre-release) and uploads each exe with its .sha256, then the license texts.
 fn cmd_publish(args: &[String]) -> Result<()> {
-    let repo = releases_repo();
+    let repo = RELEASES_REPO;
     ensure!(
         !repo.is_empty(),
-        "release.toml has no repo set (the GitHub repo for releases, owner/name)"
+        "RELEASES_REPO is not set (the GitHub repo for releases, owner/name)"
     );
     let token = std::env::var("GITHUB_TOKEN")
         .ok()

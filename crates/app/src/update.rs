@@ -160,7 +160,7 @@ fn is_exe_for(name: &str, version: &str, suffix: &str) -> bool {
     name.eq_ignore_ascii_case(&format!("gho-{version}{suffix}.exe"))
 }
 
-/// Added to the asset name for the installer (`installer/gho.iss`): `gho-<version>-setup.exe`,
+/// Added to the asset name for the installer (`tools/installer/gho.iss`): `gho-<version>-setup.exe`,
 /// `gho-<version>-arm64-setup.exe`.
 const SETUP_SUFFIX: &str = "-setup";
 
@@ -804,7 +804,7 @@ fn run_setup(exe: &Path, cx: &mut App) {
     }
 }
 
-/// The installer's flags for an update: no wizard, no questions (`installer/gho.iss`).
+/// The installer's flags for an update: no wizard, no questions (`tools/installer/gho.iss`).
 pub(crate) const SETUP_SILENT: [&str; 3] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
 /// The installer starts Gho again when it is done, with the tabs that were open.
 pub(crate) const SETUP_LAUNCH: &str = "/LAUNCH";

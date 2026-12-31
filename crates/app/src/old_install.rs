@@ -1,7 +1,7 @@
 //! The copy of Gho in Program Files that this one took over from.
 //!
 //! Up to 2.2 the installer put Gho in `C:\Program Files\Gho`, for every account on the PC, so each
-//! update needed administrator approval. Now it installs for one user (`installer/gho.iss`). An
+//! update needed administrator approval. Now it installs for one user (`tools/installer/gho.iss`). An
 //! update can't remove the old copy without that approval, so it is left in place, and Gho offers
 //! to remove it: a corner card once, and a row in Settings > About > Updates while it is there.
 //!

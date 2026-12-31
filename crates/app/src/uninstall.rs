@@ -84,7 +84,7 @@ pub(crate) struct Machine {
     pub(crate) local_appdata: Option<PathBuf>,
     /// The package manager that owns the exe.
     pub(crate) manager: Option<PackageManager>,
-    /// The installer put the exe here (`installer/gho.iss`); its uninstaller removes it.
+    /// The installer put the exe here (`tools/installer/gho.iss`); its uninstaller removes it.
     pub(crate) setup: bool,
     /// The search service is installed.
     pub(crate) service: bool,
@@ -149,7 +149,7 @@ impl Machine {
     }
 }
 
-/// The installer's entry in Settings > Apps (`AppId` in `installer/gho.iss`).
+/// The installer's entry in Settings > Apps (`AppId` in `tools/installer/gho.iss`).
 pub(crate) const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{F718A1A2-3A5E-422E-B87B-55CD9FD57EF6}_is1";
 
 /// Other copies of Gho this user has: installed by the installer (for this user, or up to

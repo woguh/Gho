@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/images/gho.webp" alt="Gho, showing a folder of landscape pictures as a wall where every picture keeps its own shape">
+  <img src="images/gho.webp" alt="Gho, showing a folder of landscape pictures as a wall where every picture keeps its own shape">
 </h1>
 
 <p align="center">
@@ -8,11 +8,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/woguh/Gho/releases/latest"><img src="docs/images/download.webp" width="280" alt="Download for Windows"></a>
+  <a href="https://github.com/woguh/Gho/releases/latest"><img src="images/download.webp" width="280" alt="Download for Windows"></a>
 </p>
 
 <p align="center">
-  <a href="#install">How to install</a> &nbsp;&nbsp;&nbsp; <a href="CHANGELOG.md">What's new</a> &nbsp;&nbsp;&nbsp; <a href="#shortcuts">Shortcuts</a>
+  <a href="#install">How to install</a> &nbsp;&nbsp;&nbsp; <a href="../CHANGELOG.md">What's new</a> &nbsp;&nbsp;&nbsp; <a href="#shortcuts">Shortcuts</a>
 </p>
 
 <br>
@@ -21,13 +21,13 @@
 
 Quick Look opens a file right where you are. Zoom and rotate a photo, or walk through the whole folder with the arrow keys. Press <kbd>Esc</kbd> and you are back at the same spot.
 
-<img src="docs/images/quick-look.webp" alt="Quick Look showing a photo of red mountains, with zoom and rotate buttons and a row of nearby photos">
+<img src="images/quick-look.webp" alt="Quick Look showing a photo of red mountains, with zoom and rotate buttons and a row of nearby photos">
 
 It opens songs, videos, PDFs, Markdown, code, Office files and archives too.
 
 <p>
-  <img src="docs/images/quick-look-audio.webp" width="49.5%" alt="Quick Look playing a song, with its cover, title and waveform">
-  <img src="docs/images/quick-look-pdf.webp" width="49.5%" alt="Quick Look showing the first page of a PDF">
+  <img src="images/quick-look-audio.webp" width="49.5%" alt="Quick Look playing a song, with its cover, title and waveform">
+  <img src="images/quick-look-pdf.webp" width="49.5%" alt="Quick Look showing the first page of a PDF">
 </p>
 
 <br>
@@ -36,7 +36,7 @@ It opens songs, videos, PDFs, Markdown, code, Office files and archives too.
 
 Split a tab to see where files are and where they are going. Each side keeps its own view, and <kbd>Alt</kbd> + <kbd>C</kbd> copies what you selected to the other side.
 
-<img src="docs/images/split-view.webp" alt="Split view with Downloads grouped by date on the left and a wall of pictures on the right">
+<img src="images/split-view.webp" alt="Split view with Downloads grouped by date on the left and a wall of pictures on the right">
 
 <br>
 
@@ -44,7 +44,7 @@ Split a tab to see where files are and where they are going. Each side keeps its
 
 Click a file type instead of remembering a name. Look in this folder, its subfolders or the whole PC, then narrow it down by size, date or the text inside.
 
-<img src="docs/images/search.webp" alt="The search box with the Images filter on, and images from several folders listed below it">
+<img src="images/search.webp" alt="The search box with the Images filter on, and images from several folders listed below it">
 
 <br>
 
@@ -52,7 +52,7 @@ Click a file type instead of remembering a name. Look in this folder, its subfol
 
 Start from a light or dark theme, or mix your own from any background and accent color. Buttons and menus are made of Liquid Glass, and sliders set how strong it looks.
 
-<img src="docs/images/themes.webp" alt="One Gho window split into four themes: Light, Midnight, Pine and Plum">
+<img src="images/themes.webp" alt="One Gho window split into four themes: Light, Midnight, Pine and Plum">
 
 <br>
 
@@ -111,4 +111,4 @@ The [build guide](RELEASING.md#build-locally) has the steps. Found a bug or have
 
 ## Credits and license
 
-Gho started as a fork of [Arke v0.7.3](https://github.com/Koimsurai/Arke/tree/v0.7.3) and is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). It is free software under the [AGPL-3.0](licenses/LICENSE). The [third-party notices](licenses/THIRD_PARTY_NOTICES.md) list the other work it builds on.
+Gho started as a fork of [Arke v0.7.3](https://github.com/Koimsurai/Arke/tree/v0.7.3) and is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). It is free software under the [AGPL-3.0](../licenses/LICENSE). The [third-party notices](../licenses/THIRD_PARTY_NOTICES.md) list the other work it builds on.
