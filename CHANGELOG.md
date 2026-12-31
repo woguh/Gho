@@ -2,6 +2,31 @@
 
 What changed in each version of Gho, newest first.
 
+## Unreleased
+
+### Names
+
+- A file name that is too long is shortened in the middle, like `Gemini_Gene…538gn.png`, so you still see how it ends and what type it is.
+- Folders at the top of the sidebar show their name on two lines when it needs them.
+
+### Sidebar
+
+- Give a folder in the sidebar its own color and symbol: right-click it and pick them at the bottom of the menu. Only Gho shows them; the folder itself stays the same. Its tab and the path bar show them too.
+- Drives show their name on a line of its own, a usage bar as wide as the row, and how much space is free.
+
+### Tabs
+
+- The open tab is one piece with the files below it: same color, no outline and no gap. It stays that way while you drag it along the strip, in split view and on Home, Settings and the Recycle Bin.
+- The other tabs show their close button when you point at them.
+
+### Scrolling
+
+- Folders no longer scroll past their last file into empty space, and a folder whose files all fit does not scroll at all.
+
+### Toolbar
+
+- Split view has its own icon of two separate panes, and the preview and split buttons stand apart from the view buttons.
+
 ## 2.1.4 (2026-12-26)
 
 ### Background blur

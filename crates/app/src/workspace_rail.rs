@@ -276,6 +276,7 @@ impl Workspace {
     /// The quick access folders, the current one lit.
     fn rail_tiles(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let current = self.rail_here(cx);
+        let looks = SettingsStore::global(cx).read(cx).settings.folder_looks.clone();
         let size = SettingsStore::global(cx)
             .read(cx)
             .settings
@@ -286,9 +287,13 @@ impl Workspace {
             .enumerate()
             .map(|(ix, (path, label, kf_icon))| {
                 let here = current.as_deref() == Some(path.as_path());
+                let look = crate::folder_look::of(&looks, &path);
                 Self::rail_folder(
                     ("rail-tile", ix),
-                    |d| crate::icon_motion::place(d, kf_icon, size, if here { theme::signal() } else { theme::text_muted() }),
+                    |d| match kf_icon {
+                        Icon::Folder => d.child(look.draw(size)),
+                        _ => crate::icon_motion::place(d, kf_icon, size, if here { theme::signal() } else { theme::text_muted() }),
+                    },
                     &label,
                     path,
                     here,
@@ -344,14 +349,16 @@ impl Workspace {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let (pinned, recycle_pinned) = (settings.pinned.clone(), settings.recycle_pinned);
         let size = settings.sidebar_row_size().min(px(BUTTON - 4.));
+        let looks = settings.folder_looks.clone();
         let current = self.rail_here(cx);
         let mut out = vec![divider()];
         for (ix, path) in pinned.into_iter().enumerate() {
             let here = current.as_deref() == Some(path.as_path());
             let label = display_name(&path);
+            let look = crate::folder_look::of(&looks, &path);
             out.push(Self::rail_folder(
                 ("rail-pin", ix),
-                |d| crate::icon_motion::place(d, Icon::Folder, size, theme::text_muted()),
+                |d| d.child(look.draw(size)),
                 &label,
                 path,
                 here,

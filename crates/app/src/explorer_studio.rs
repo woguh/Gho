@@ -194,7 +194,9 @@ fn follow_pins(items: &[crate::shell::PutBack], reverse: bool, cx: &mut App) {
     };
     let settings = &store.read(cx).settings;
     let pins = settings.pinned.iter().chain(settings.favorites.iter().flatten());
-    if !pins.clone().any(|pin| moved(pin).is_some()) {
+    let mut looks = settings.folder_looks.clone();
+    let recolored = crate::folder_look::follow(&mut looks, &moves);
+    if !recolored && !pins.clone().any(|pin| moved(pin).is_some()) {
         return;
     }
     store.update(cx, |store, cx| {
@@ -205,6 +207,7 @@ fn follow_pins(items: &[crate::shell::PutBack], reverse: bool, cx: &mut App) {
                         *pin = now;
                     }
                 }
+                st.folder_looks = looks;
             },
             cx,
         );

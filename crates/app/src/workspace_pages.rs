@@ -285,6 +285,14 @@ impl Workspace {
             .collect()
     }
 
+    /// The look of the folder in the active tab, `None` for a page or a drive.
+    pub(crate) fn tab_look_for_test(&self, cx: &App) -> Option<crate::folder_look::FolderLook> {
+        match self.tab_caption(self.active_view(), cx).icon {
+            super::TabIcon::Folder(look) => Some(look),
+            super::TabIcon::Line(_) => None,
+        }
+    }
+
     pub(crate) fn open_home_for_test(
         &mut self,
         new_tab: bool,

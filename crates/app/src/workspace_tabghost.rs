@@ -6,15 +6,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use arke_core::filetype::FileKind;
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, IntoElement, ParentElement as _, Pixels, Point,
-    SharedString, Styled, Window, div,
+    AnimationExt as _, AnyElement, App, Bounds, Context, IntoElement, ParentElement as _,
+    PathBuilder, Pixels, Point, Rgba, SharedString, Styled, Window, canvas, div, point, px,
 };
 use rust_i18n::t;
 
-use super::Workspace;
+use super::{TabIcon, Workspace};
 use crate::assets::Icon;
 use crate::theme::{self, UiFont as _};
 
@@ -31,7 +29,7 @@ pub(super) fn tab_content_style<T: Styled>(row: T) -> T {
         .pr(theme::s_12())
 }
 
-pub(super) fn tab_icon(icon: Option<Icon>) -> AnyElement {
+pub(super) fn tab_icon(icon: TabIcon) -> AnyElement {
     div()
         .size(theme::icon())
         .flex_none()
@@ -39,12 +37,12 @@ pub(super) fn tab_icon(icon: Option<Icon>) -> AnyElement {
         .items_center()
         .justify_center()
         .child(match icon {
-            Some(icon) => gpui::svg()
+            TabIcon::Line(icon) => gpui::svg()
                 .path(icon.path())
                 .size(theme::icon())
                 .text_color(theme::text_muted())
                 .into_any_element(),
-            None => crate::explorer::kind_icon(FileKind::Folder, theme::icon()),
+            TabIcon::Folder(look) => look.draw(theme::icon()),
         })
         .into_any_element()
 }
@@ -86,7 +84,7 @@ pub(super) fn drag_tab_action(pinned: bool) -> impl IntoElement {
         )
 }
 
-/// Shared face geometry for tab selection, hover, and the in-strip drag image.
+/// The face behind a tab that isn't active, for hover.
 fn tab_face() -> gpui::Div {
     div()
         .absolute()
@@ -103,22 +101,103 @@ pub(super) fn tab_hover_surface() -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn joined_tab_surface(animate: bool) -> AnyElement {
-    let face = tab_face()
-        .bg(theme::selection())
-        .border_1()
-        .border_color(theme::signal_line())
-        .when(animate, |d| {
-            d.children(crate::liquid_glass::soft_hover(theme::r_8()))
-        });
+/// How far the active tab's foot curves out on each side, onto the paper's edge.
+pub(super) fn tab_flare() -> Pixels {
+    theme::s_8()
+}
+
+/// The lines the paper under the tabs is drawn with, outside and inside its edge.
+#[derive(Clone, Copy)]
+pub(super) struct PaperEdge {
+    pub outside: Option<Rgba>,
+    pub inside: Option<Rgba>,
+    /// In a split: where the two papers meet, and the active one, whose edge is in the accent color.
+    pub active_side: Option<(Pixels, usize)>,
+}
+
+impl PaperEdge {
+    /// `flat`: the file list's paper has no lines with the selection summary at the bottom.
+    pub(super) fn new(flat: bool) -> Self {
+        if flat {
+            return Self { outside: None, inside: None, active_side: None };
+        }
+        let (outside, inside) = theme::paper_edges();
+        Self { outside: Some(outside), inside, active_side: None }
+    }
+
+    pub(super) fn of_list(cx: &App) -> Self {
+        Self::new(
+            cx.try_global::<crate::settings::GlobalSettings>()
+                .is_some_and(|global| global.0.read(cx).settings.selection_bottom_right),
+        )
+    }
+}
+
+/// A quarter circle between two points, bulging toward `corner`.
+fn quarter(path: &mut PathBuilder, from: Point<Pixels>, corner: Point<Pixels>, to: Point<Pixels>) {
+    /// How far a cubic curve's handles reach toward the corner to look round.
+    const ROUND: f32 = 0.5523;
+    path.cubic_bezier_to(to, from + (corner - from) * ROUND, to + (corner - to) * ROUND);
+}
+
+/// The active tab's outline from the paper's edge on its left, over the tab, to the edge on its
+/// right; `out` moves it outward. `tab` ends where the paper starts.
+fn tab_outline(path: &mut PathBuilder, tab: Bounds<Pixels>, out: Pixels) {
+    let corner = (theme::r_8() + out).min(tab.size.height / 2.);
+    let flare = tab_flare().min(tab.size.height / 2.);
+    let (left, right) = (tab.left() - out, tab.right() + out);
+    let (top, foot) = (tab.top() - out, tab.bottom() - out);
+    let turn = tab.bottom() - flare;
+    quarter(path, point(tab.left() - flare, foot), point(left, foot), point(left, turn));
+    path.line_to(point(left, top + corner));
+    quarter(path, point(left, top + corner), point(left, top), point(left + corner, top));
+    path.line_to(point(right - corner, top));
+    quarter(path, point(right - corner, top), point(right, top), point(right, top + corner));
+    path.line_to(point(right, turn));
+    quarter(path, point(right, turn), point(right, foot), point(tab.right() + flare, foot));
+}
+
+/// The active tab as a part of the paper below it: the same color without a line between them,
+/// and the paper's edge going on around the tab. Drawn over the paper (the title row comes after
+/// it), whose shadow and edge would otherwise show as a seam.
+fn paint_joined(tab: Bounds<Pixels>, edge: PaperEdge, window: &mut Window) {
+    let hair = px(1.);
+    let flare = tab_flare();
+    let mut fill = PathBuilder::fill();
+    fill.move_to(point(tab.left() - flare, tab.bottom()));
+    tab_outline(&mut fill, tab, px(0.));
+    // Over the line just inside the paper's edge.
+    fill.line_to(point(tab.right() + flare, tab.bottom() + hair));
+    fill.line_to(point(tab.left() - flare, tab.bottom() + hair));
+    fill.close();
+    if let Ok(path) = fill.build() {
+        window.paint_path(path, theme::paper());
+    }
+    let on_active = edge.active_side.is_some_and(|(middle, active)| {
+        usize::from(tab.center().x > middle) == active
+    });
+    let inside = if on_active { Some(theme::signal_line()) } else { edge.inside };
+    for (color, out) in [(edge.outside, hair / 2.), (inside, -hair / 2.)] {
+        let Some(color) = color else { continue };
+        let mut line = PathBuilder::stroke(hair);
+        line.move_to(point(tab.left() - flare, tab.bottom() - out));
+        tab_outline(&mut line, tab, out);
+        if let Ok(path) = line.build() {
+            window.paint_path(path, color);
+        }
+    }
+}
+
+/// The active tab's surface. It fills its tab's box from a little below the top to the foot.
+pub(super) fn joined_tab_surface(animate: bool, edge: PaperEdge) -> AnyElement {
+    let face = div().absolute().left_0().right_0().top(theme::s_4()).bottom_0().child(
+        canvas(|_, _, _| (), move |bounds, (), window, _| paint_joined(bounds, edge, window))
+            .size_full(),
+    );
     if animate && crate::motion::enabled() {
-        // Keep the selected tab centered on its label during quick switches.
+        // It rises out of the paper; the label stays where it is.
         face.with_animation("active-tab-face", crate::motion::fast(), |el, t| {
-            let inset = theme::s_2() * (1. - t);
-            el.bg(theme::blend(theme::wash(), theme::selection(), t))
-                .border_color(theme::blend(theme::signal_wash(), theme::signal_line(), t))
-                .left(inset)
-                .right(inset)
+            el.top(theme::s_4() + theme::s_12() * (1. - t))
         })
         .into_any_element()
     } else {
@@ -297,7 +376,7 @@ pub(super) fn drag_title(captions: &[super::TabCaption]) -> SharedString {
 
 /// The dragged tab as drawn beside the pointer: like the drag image inside the window, with what
 /// letting go there does under it.
-fn ghost_chip(icon: Option<Icon>, title: SharedString, hint: SharedString) -> AnyElement {
+fn ghost_chip(icon: TabIcon, title: SharedString, hint: SharedString) -> AnyElement {
     div()
         .flex()
         .flex_col()

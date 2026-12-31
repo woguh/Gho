@@ -176,7 +176,7 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .when(tile, |d| d.h(size + theme::scaled_px(36.)).flex_col().justify_center().gap(theme::s_4()).px(theme::s_2()).text_size(theme::fs_12()))
+            .when(tile, |d| d.min_h(size + theme::scaled_px(36.)).flex_col().pt(theme::s_8()).pb(theme::s_6()).gap(theme::s_4()).px(theme::s_2()).text_size(theme::fs_12()))
             .when(!tile, |d| d.h(theme::h_row().max(size + theme::s_8())).gap(theme::s_8()).px(theme::s_8()))
             .rounded(theme::r_8())
             .cursor_pointer()
@@ -256,8 +256,8 @@ impl Workspace {
                 .min_w_0()
                 .h_full()
                 .flex()
-                .flex_col()
-                .child(top_bar)
+                // The title row is drawn last, over the paper's edge (see `render_panes`).
+                .flex_col_reverse()
                 .child(
                     // Same paper surface as the file list.
                     div()
@@ -282,6 +282,7 @@ impl Workspace {
                                 .child(page.view.clone()),
                         ),
                 )
+                .child(top_bar)
                 .into_any_element(),
         )
     }

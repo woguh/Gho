@@ -46,24 +46,17 @@ use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
 
-/// Empty space after the last row (about three rows) so a long, fully scrolled list still has room
-/// to right-click for the folder menu, click to deselect, or drop files into the folder.
+/// Blank items after the last of `count` items of height `item`: one, so a long list scrolled to
+/// its end still has a place to right-click for the folder menu, click to deselect or drop files,
+/// clear of the selection summary in the corner. None while everything fits: a list never scrolls
+/// into nothing.
 ///
-/// It's added as blank trailing list items (see [`tail_items`]), not as bottom padding:
-/// `uniform_list` only draws rows inside its padded area, so padding would leave a blank band at
-/// the bottom of the list at every scroll position, not just after the last row.
-fn list_tail() -> gpui::Pixels {
-    crate::theme::scaled_px(96.)
-}
-
-/// Number of blank trailing items of height `item` that make up [`list_tail()`]. The row callbacks
-/// draw nothing for indexes past the real items, so these are just empty space.
-pub(super) fn tail_items(item: Pixels) -> usize {
-    if item <= px(0.) {
-        return 0;
-    }
-    // A handful at most (3 rows, or one tile row), so the cast can't truncate.
-    (list_tail() / item).ceil() as usize
+/// A blank item, not bottom padding: `uniform_list` leaves out rows that start in its padding, so
+/// that would show as a blank band at every scroll position, not just after the last row.
+pub(super) fn tail_items(count: usize, item: Pixels, scroll: &gpui::UniformListScrollHandle) -> usize {
+    // As laid out last; nothing is before the first frame.
+    let room = scroll.0.borrow().base_handle.bounds().size.height;
+    usize::from(room > px(0.) && item * count as f32 > room)
 }
 
 /// How long regular toasts stay before closing
@@ -389,6 +382,16 @@ impl Explorer {
                 d.child(self.render_view_options(false, window, cx))
             })
             .when(self.pane.pair_toggles, |d| d.child(self.render_dual_toggles(cx)))
+            // These two change the panes, the buttons before them the list.
+            .child(
+                div()
+                    .debug_selector(|| "pane-buttons-line".to_owned())
+                    .flex_none()
+                    .w(px(1.))
+                    .h(theme::s_16())
+                    .mx(if fold { theme::s_2() } else { theme::s_4() })
+                    .bg(theme::line_strong()),
+            )
             .child(preview_button(self.preview_pane, cx))
             .child(split_button(
                 self.pane.split,
@@ -1262,13 +1265,9 @@ impl Explorer {
                     move || format!("name:{name}")
                 })
                 .w_full()
-                .text_center()
-                .line_clamp(2)
-                // Two lines can't fit (long name with no break points): ellipsize the second line
-                // rather than clipping the sides.
-                .text_ellipsis()
                 .text_size(theme::fs_12())
-                .child(shown_name(entry, self.show_extensions))
+                // Too long for two lines: cut in the middle, so names that start alike tell apart.
+                .child(crate::fit_name::file(shown_name(entry, self.show_extensions)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &gpui::MouseDownEvent, _, _| {
@@ -1428,13 +1427,17 @@ impl Explorer {
         }
         // Grouped grid counts in cells (a header is one cell, a tile row several), see
         // explorer_groups.rs.
+        let grouped = self.grid_groups().is_some();
         let (count, item_h) = self.grid_groups().map_or_else(
             || (len.div_ceil(self.grid_cols), tile.h),
             |g| (g.slots.len(), tile.h / super::groups::TILE_SLOTS as f32),
         );
+        // A blank row of tiles would be a big hole. The small margin below is no taller than the
+        // blank top of a tile, so no tile is missing while its row comes in.
+        let tail = if grouped { tail_items(count, item_h, &self.scroll) } else { 0 };
         let list = uniform_list(
             "grid",
-            count + tail_items(item_h),
+            count + tail,
             cx.processor(
                 move |this, range: Range<usize>, window, cx| match this.grid_groups() {
                     Some(groups) => this.render_grouped_grid(&groups, range, focused, window, cx),
@@ -1446,6 +1449,7 @@ impl Explorer {
         // A sideways swipe is back or forward (#70), not a scroll down the list.
         .map(sideways_is_not_down)
         .pt(theme::s_4())
+        .when(!grouped, |list| list.pb(theme::s_12()))
         .flex_1();
         self.with_scrollbar(list, &self.scroll)
     }
@@ -1453,9 +1457,10 @@ impl Explorer {
     /// Details list (also the last column of the column view); when grouped, headers and items are
     /// laid out together.
     fn details_list(&mut self, len: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.display_len(len);
         let list = uniform_list(
             "files",
-            self.display_len(len) + tail_items(self.row_height()),
+            count + tail_items(count, self.row_height(), &self.scroll),
             cx.processor(
                 move |this, range: Range<usize>, window, cx| {
                     if let Some(groups) = this.groups() {
@@ -3210,6 +3215,8 @@ pub(super) fn name_cell(
                     })
                     .min_w_0()
                     .truncate()
+                    // The end of the name and its extension stay visible.
+                    .text_overflow(gpui::TextOverflow::TruncateMiddle("…".into()))
                     .text_size(theme::fs_14())
                     .child(shown_name(entry, show_ext))
                     .when_some(on_press, |d, press| {
@@ -3423,7 +3430,7 @@ pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
     kind_icon_for_extension(kind, "", size)
 }
 
-fn file_art_image(art: Arc<gpui::Image>, size: Pixels) -> AnyElement {
+pub(crate) fn file_art_image(art: Arc<gpui::Image>, size: Pixels) -> AnyElement {
     img(move |window: &mut Window, cx: &mut App| {
         let width = crate::assets::file_art_device_size(size, window.scale_factor());
         window.use_asset::<crate::assets::FileArtAtSize>(&(art.clone(), width), cx)

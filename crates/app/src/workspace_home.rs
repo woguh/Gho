@@ -428,8 +428,8 @@ impl Workspace {
                 .min_w_0()
                 .h_full()
                 .flex()
-                .flex_col()
-                .child(top_bar)
+                // The title row is drawn last, over the paper's edge (see `render_panes`).
+                .flex_col_reverse()
                 .child(
                     div()
                         .relative()
@@ -453,6 +453,7 @@ impl Workspace {
                                 .child(page.view.clone()),
                         ),
                 )
+                .child(top_bar)
                 .into_any_element(),
         )
     }

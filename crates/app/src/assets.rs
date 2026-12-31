@@ -167,6 +167,14 @@ icons![
     Workspaces => "workspaces",
     Explorer => "explorer" [0, 1],
     WindowStart => "window-start",
+    // Symbols for a folder in the sidebar (`folder_look.rs`), with their soft fill
+    SymStar => "sym-star",
+    SymHeart => "sym-heart",
+    SymGame => "sym-game",
+    SymCode => "sym-code",
+    SymWork => "sym-work",
+    SymBook => "sym-book",
+    SymRocket => "sym-rocket",
 ];
 
 impl Icon {

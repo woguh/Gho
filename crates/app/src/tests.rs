@@ -7338,6 +7338,90 @@ fn downloads_grouping_tracks_known_path_sort_filter_and_view(cx: &mut TestAppCon
     assert!(view.update(cx, |v, _| v.groups().is_none()));
 }
 
+/// A favorite with a name of two words shows both, one below the other, and the tiles beside it
+/// grow with it.
+#[gpui::test]
+fn favorites_with_long_names_get_a_second_line(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\s", vec![file("file", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\s");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\s"));
+    cx.simulate_resize(gpui::size(gpui::px(1250.), gpui::px(850.)));
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |s| {
+                    let names = ["Git", "Work", "Holiday pictures", "Git 2"];
+                    s.favorites = Some(names.map(|n| Path::new(r"C:\").join(n)).to_vec());
+                },
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    let tile = |cx: &mut VisualTestContext, ix: usize| {
+        let id: &'static str = ["favorite-tile-0", "favorite-tile-1", "favorite-tile-2", "favorite-tile-3"][ix];
+        cx.debug_bounds(id).expect("tile")
+    };
+    let (short, long, beside) = (tile(cx, 3), tile(cx, 2), tile(cx, 1));
+    assert!(long.size.height > short.size.height, "{long:?} {short:?}");
+    assert_eq!(long.origin.y, beside.origin.y);
+    assert_eq!(long.size, beside.size);
+}
+
+/// A folder scrolls no further than its files: not at all when they fit, and to at most a row's
+/// worth of room after the last one when they don't, in every view.
+#[gpui::test]
+fn lists_do_not_scroll_into_nothing(cx: &mut TestAppContext) {
+    use crate::explorer::ViewMode;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\few", (0..3).map(|i| file(&format!("f{i}"), 1)).collect());
+    fs.insert_dir(r"C:\many", (0..300).map(|i| file(&format!("f{i}"), 1)).collect());
+    for path in [r"C:\few", r"C:\many"] {
+        let (ws, cx) = setup_workspace(cx, Arc::clone(&fs), path);
+        let view = ws.update(cx, |ws, _| ws.active_view().clone());
+        wait_until(cx, &view, "load", loaded(path));
+        cx.simulate_resize(gpui::size(gpui::px(1250.), gpui::px(850.)));
+        for mode in [ViewMode::Details, ViewMode::Icons] {
+            view.update(cx, |v, cx| v.set_view_mode_for_test(mode, cx));
+            cx.run_until_parked();
+            for _ in 0..3 {
+                cx.update(|window, cx| drop(window.draw(cx)));
+            }
+            let room = view.update(cx, |v, _| v.room_after_last_for_test());
+            if path == r"C:\few" {
+                assert_eq!(room, None, "{mode:?}: nothing to scroll");
+            } else {
+                let room = room.expect("scrolls");
+                assert!((0. ..=48.).contains(&room), "{mode:?}: {room} px after the last file");
+            }
+        }
+    }
+}
+
+/// The tab of a folder has the color and symbol the folder has in the sidebar, at once when they
+/// change.
+#[gpui::test]
+fn a_tab_shows_its_folders_color_and_symbol(cx: &mut TestAppContext) {
+    use crate::folder_look::{Color, FolderLook, Symbol, set};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\s", vec![file("file", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\s");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\s"));
+    let look = |cx: &mut VisualTestContext| ws.update(cx, |ws, cx| ws.tab_look_for_test(cx));
+    assert_eq!(look(cx), Some(FolderLook::default()));
+    let red = FolderLook { color: Color::Red, symbol: Symbol::Star };
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(|s| set(&mut s.folder_looks, Path::new(r"C:\s"), red), cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(look(cx), Some(red));
+}
+
 #[gpui::test]
 fn sidebar_size_is_independent_of_favorite_count(cx: &mut TestAppContext) {
     let fs = FakeFs::new();

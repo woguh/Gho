@@ -392,7 +392,12 @@ fn pose(icon: Icon, i: usize, t: f32) -> Pose {
             p.x = 2.;
             p.sx = 1. - 0.45 * pulse(offset(t, i, 0.16, 3));
         }
-        ViewColumns | Split if i > 0 => {
+        // The two panes part a little and come back.
+        Split => {
+            let out = keys(t, [0.4, 0.8], [0., 1.5, -0.4, 0.], smooth);
+            p.dx = if i == 0 { -out } else { out };
+        }
+        ViewColumns if i > 0 => {
             p.dx = keys(
                 offset(t, i - 1, 0.12, icon.parts().len() - 1),
                 [0.35, 0.7],

@@ -1292,6 +1292,16 @@ fn drop_shadow(color: Rgba, y: f32, blur: f32) -> BoxShadow {
 pub(crate) fn elev_1() -> Vec<BoxShadow> {
     vec![hairline(line())]
 }
+/// The lines around raised paper ([`elev_2`]): the one just outside its edge and the one just
+/// inside. The active tab carries them on around itself, so tab and paper are one sheet.
+pub(crate) fn paper_edges() -> (Rgba, Option<Rgba>) {
+    if is_dark() {
+        (alpha(hex(0x000000), 0.6), Some(line()))
+    } else {
+        (line(), None)
+    }
+}
+
 /// Raised paper (the list sheet, Home, Settings).
 ///
 pub(crate) fn elev_2() -> Vec<BoxShadow> {
@@ -1403,6 +1413,11 @@ fn place_tint_in(icon: Icon, palette: &Palette, dark: bool) -> Option<(Rgba, Rgb
     };
     let line = in_gamut(palette.kind_l, palette.kind_c * chroma, hue);
     Some((line, alpha(line, if dark { 0.24 } else { 0.18 })))
+}
+
+/// A folder's own color in the sidebar, at this theme's fixed lightness like the places' icons.
+pub(crate) fn look_color(hue: f32, chroma: f32) -> Rgba {
+    in_gamut(p().kind_l, p().kind_c * chroma, hue)
 }
 
 /// The color of a file type's tile in the search panel: one hue per type at this theme's fixed

@@ -305,17 +305,26 @@ mod tab_order_tests {
     }
 }
 
+/// What a tab shows in front of its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabIcon {
+    /// A page (Home, Settings) or a drive.
+    Line(crate::assets::Icon),
+    /// A folder, with the color and symbol it has in the sidebar.
+    Folder(crate::folder_look::FolderLook),
+}
+
 /// A pane's caption follows its displayed path, including while navigation is pending.
 #[derive(Clone)]
 struct TabCaption {
     title: SharedString,
-    icon: Option<crate::assets::Icon>,
+    icon: TabIcon,
 }
 
 impl Workspace {
     fn tab_caption(&self, view: &Entity<Explorer>, cx: &App) -> TabCaption {
         if let Some((title, icon)) = self.page_title(view.entity_id()) {
-            return TabCaption { title: title.into(), icon: Some(icon) };
+            return TabCaption { title: title.into(), icon: TabIcon::Line(icon) };
         }
         let explorer = view.read(cx);
         let icon = explorer.display_path().and_then(|path| {
@@ -327,6 +336,17 @@ impl Workspace {
             });
             Some(if mapped { crate::assets::Icon::NetDrive } else { crate::assets::Icon::Drive })
         });
+        let icon = icon.map_or_else(
+            || {
+                TabIcon::Folder(
+                    explorer
+                        .display_path()
+                        .map(|path| crate::folder_look::shown(path, cx))
+                        .unwrap_or_default(),
+                )
+            },
+            TabIcon::Line,
+        );
         TabCaption { title: explorer.tab_title(), icon }
     }
 }
@@ -336,7 +356,7 @@ impl Workspace {
 struct DraggedTab {
     ix: usize,
     title: SharedString,
-    icon: Option<crate::assets::Icon>,
+    icon: TabIcon,
     pinned: bool,
     split_titles: Option<Vec<TabCaption>>,
     active_pane: usize,
@@ -393,19 +413,8 @@ impl Render for DraggedTab {
                 }))
             .when_some(strip_offset, |d, (snap, offset)| {
                 d.left(snap).top(offset)
-                    .child(tabghost::joined_tab_surface(false))
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(theme::s_4())
-                            .bottom(theme::s_4())
-                            .rounded(theme::r_8())
-                            .border_1()
-                            .border_color(theme::signal_line())
-                            .shadow(theme::elev_float()),
-                    )
+                    // In the strip it slides along the paper, still a part of it.
+                    .child(tabghost::joined_tab_surface(false, tabghost::PaperEdge::of_list(cx)))
             })
             .when(strip_offset.is_none(), |d| {
                 d.bg(theme::selection())
@@ -2683,12 +2692,13 @@ impl Workspace {
         );
         div()
             .flex()
-            .flex_col()
+            // The title row is drawn last: its active tab lies over the paper's edge and shadow.
+            .flex_col_reverse()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(title_row)
             .child(self.render_pane_area(cx))
+            .child(title_row)
             .into_any_element()
     }
 
@@ -3549,7 +3559,11 @@ impl Workspace {
                 {
                     self.sidebar_ui.strip_wheel.reveal_tab(
                         scroll,
-                        scroll.bounds(),
+                        // Room for the tab's foot on both sides.
+                        gpui::Bounds::from_corners(
+                            scroll.bounds().origin + gpui::point(tabghost::tab_flare(), px(0.)),
+                            scroll.bounds().bottom_right() - gpui::point(tabghost::tab_flare(), px(0.)),
+                        ),
                         tab,
                         cx.entity_id(),
                         window,
@@ -3568,10 +3582,15 @@ impl Workspace {
                 .id("tab-strip-tabs")
                 .debug_selector(|| "tab-strip-tabs".to_owned())
                 .flex()
-                .h_full()
+                // One pixel onto the paper, for the active tab to cover its edge: a strip that
+                // scrolls sideways clips its height too.
+                .self_start()
+                .h(theme::h_bar() + px(1.))
+                .pb(px(1.))
                 .items_end()
                 .gap(gap)
-                .w(preferred_width)
+                .px(tabghost::tab_flare())
+                .w(preferred_width + tabghost::tab_flare() * 2.)
                 .flex_shrink(1.)
                 .min_w_0()
                 .overflow_x_scroll()
@@ -3590,13 +3609,13 @@ impl Workspace {
             // Dropping a tab between tabs or on the empty space to the right moves it to the end.
             .on_drop(cx.listener(Self::drop_tab_at_end))
             .h_full()
-            .pl(theme::s_8())
+            // The first tab's foot starts where the paper's round corner ends.
+            .pl(theme::r_12())
             .pr(theme::s_8())
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(theme::s_6())
             // Too many tabs to fit: they scroll sideways (the wheel scrolls them too) instead of
             // the last ones being cut off.
             .child(tab_list)
@@ -3615,7 +3634,9 @@ impl Workspace {
                     .rounded(theme::r_8())
                     .bg(theme::wash())
                     .cursor_pointer()
+                    // In line with the tabs' names and the search box.
                     .relative()
+                    .top(theme::s_2())
                     .children(crate::liquid_glass::soft_hover(theme::r_8()))
                     .active(|s| s.bg(theme::signal_wash()))
                     .map(|d| crate::icon_motion::attach(

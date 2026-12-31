@@ -662,7 +662,7 @@ impl Explorer {
             .border_1()
             .border_color(theme::clear())
             .child(capture)
-            .when(!compact || self.editing_path, |d| d.child(self.path_lead()));
+            .when(!compact || self.editing_path, |d| d.child(self.path_lead(cx)));
         if self.editing_path {
             return bar
                 .bg(theme::surface())
@@ -716,8 +716,9 @@ impl Explorer {
     }
 
     /// The icon in front of the path, the same while it is typed so nothing jumps: the one the
-    /// sidebar has for this place (Desktop, a drive, ...), otherwise a folder.
-    fn path_lead(&self) -> gpui::Div {
+    /// sidebar has for this place (Desktop, a drive, ...), otherwise a folder,
+    /// in the color and with the symbol it was given there.
+    fn path_lead(&self, cx: &App) -> gpui::Div {
         let path = self.display_path();
         let place = path.and_then(|path| self.places.iter().find(|p| p.path == path));
         let icon = match (place, path.filter(|p| p.parent().is_none())) {
@@ -726,7 +727,10 @@ impl Explorer {
             (None, Some(_)) => Icon::Drive,
             (None, None) => Icon::Folder,
         };
-        let icon = crate::assets::tinted(icon, theme::icon(), theme::text_muted());
+        let icon = match (icon, path) {
+            (Icon::Folder, Some(path)) => crate::folder_look::shown(path, cx).draw(theme::icon()),
+            _ => crate::assets::tinted(icon, theme::icon(), theme::text_muted()),
+        };
         div()
             .flex_none()
             .w(lead_w())

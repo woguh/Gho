@@ -1752,6 +1752,40 @@ split.drop_here:
 # ─── Sidebar: pinned folders, favorites, and context menus
 sidebar.open_in_new_tab:
   en: Open in new tab
+sidebar.free:
+  en: "%{size} free"
+sidebar.color_yellow:
+  en: Yellow
+sidebar.color_red:
+  en: Red
+sidebar.color_pink:
+  en: Pink
+sidebar.color_purple:
+  en: Purple
+sidebar.color_blue:
+  en: Blue
+sidebar.color_teal:
+  en: Teal
+sidebar.color_green:
+  en: Green
+sidebar.color_gray:
+  en: Gray
+sidebar.symbol_folder:
+  en: Folder
+sidebar.symbol_star:
+  en: Star
+sidebar.symbol_heart:
+  en: Heart
+sidebar.symbol_game:
+  en: Games
+sidebar.symbol_code:
+  en: Code
+sidebar.symbol_work:
+  en: Work
+sidebar.symbol_book:
+  en: Book
+sidebar.symbol_rocket:
+  en: Rocket
 sidebar.move_to_list:
   en: Show label beside icon
 sidebar.move_to_tiles:

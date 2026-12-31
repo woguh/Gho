@@ -212,6 +212,28 @@ impl Explorer {
         self.scroll.0.borrow().base_handle.max_offset()
     }
 
+    /// Tests: blank pixels after the last file when scrolled to the end (`None`: nothing scrolls).
+    #[cfg(test)]
+    pub(crate) fn room_after_last_for_test(&self) -> Option<f32> {
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let max = handle.max_offset().y;
+        if max <= gpui::px(0.) {
+            return None;
+        }
+        let len = self.view().map_or(0, |v| v.len());
+        let files = if self.grid_active() {
+            crate::theme::s_4() + self.tile().h * len.div_ceil(self.grid_cols.max(1)) as f32
+        } else {
+            self.row_height() * len as f32
+        };
+        Some(f32::from(max + handle.bounds().size.height - files))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_view_mode_for_test(&mut self, mode: super::ViewMode, cx: &mut Context<Self>) {
+        self.set_view_mode(mode, cx);
+    }
+
     /// Tests: the sideways scroll the header was drawn at (`None`: no header).
     #[cfg(test)]
     pub(crate) const fn header_offset_for_test(&self) -> Option<Pixels> {

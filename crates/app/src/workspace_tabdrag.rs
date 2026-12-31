@@ -543,6 +543,8 @@ impl Workspace {
             .id(("tile-slot", ix))
             .debug_selector(move || format!("tile-slot-{ix}"))
             .relative()
+            // As tall as the tallest tile in its row.
+            .flex()
             .on_drag_move(cx.listener(
                 move |this, e: &DragMoveEvent<DraggedPin>, _: &mut Window, cx| {
                     this.on_tile_drag_move(&key, e, cx);

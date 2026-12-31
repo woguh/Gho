@@ -486,6 +486,8 @@ pub(crate) struct Settings {
     /// Names the user gave mapped drives, network places and saved remote locations, shown
     /// instead of the default ones (`place_names.rs`). Windows' own labels are never changed.
     pub(crate) place_names: crate::place_names::Names,
+    /// Colors and symbols of folders in the sidebar (`folder_look.rs`).
+    pub(crate) folder_looks: crate::folder_look::Looks,
     pub(crate) this_pc_order: Vec<PathBuf>,
     pub(crate) theme: ThemeMode,
     pub(crate) custom_theme_color: Option<u32>,
@@ -691,6 +693,7 @@ impl Default for Settings {
             net_places: Vec::new(),
             remote_places: Vec::new(),
             place_names: crate::place_names::Names::new(),
+            folder_looks: crate::folder_look::Looks::new(),
             this_pc_order: Vec::new(),
             theme: ThemeMode::Dark,
             custom_theme_color: None,

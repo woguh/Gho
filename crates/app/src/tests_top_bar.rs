@@ -463,6 +463,14 @@ fn horizontal_tabs_share_the_title_row_with_search(cx: &mut TestAppContext) {
     assert!(search.right() <= bounds(cx, "caption-lead").left() + px(1.));
     assert!(path.top() >= title.bottom() && path.top() < title.bottom() + theme::s_16());
 
+    // The active tab stands on the paper, and the strip reaches one pixel onto it, so the tab can
+    // cover the paper's edge.
+    let tab = bounds(cx, "tab-0");
+    assert!(near(tab.bottom(), title.bottom(), 0.1), "no gap: {tab:?} over {title:?}");
+    let tabs = bounds(cx, "tab-strip-tabs");
+    assert!(near(tabs.bottom(), title.bottom() + px(1.), 0.1), "{tabs:?} over {title:?}");
+    assert!(tab.left() >= title.left() + theme::r_12(), "clear of the paper's round corner");
+
     // More tabs than fit: the strip scrolls, and the active tab is scrolled into view.
     let paths: Vec<String> = (0..14)
         .map(|i| format!(r"C:\gho-fixture-tabs\tab{i}"))

@@ -137,9 +137,9 @@ impl Workspace {
 fn tree_indent() -> gpui::Pixels {
     (theme::sidebar_width() * 0.08).clamp(theme::s_12(), theme::s_20())
 }
-/// Drive usage bar: thin, under the label, inside the row (the row keeps its height).
+/// Drive usage bar: thin, between the drive's name and its free space.
 fn usage_bar_h() -> gpui::Pixels {
-    crate::theme::scaled_px(3.)
+    crate::theme::scaled_px(4.)
 }
 /// Used share above which the usage bar turns red.
 const USAGE_DANGER: f32 = 0.9;
@@ -240,6 +240,7 @@ pub(super) struct DraggedPin {
     pub(super) path: PathBuf,
     label: SharedString,
     icon: Icon,
+    look: crate::folder_look::FolderLook,
     /// Dragged from the tiles: reorders them live while over other tiles (`workspace_tabdrag.rs`).
     pub(super) from_tile: bool,
 }
@@ -258,11 +259,10 @@ impl Render for DraggedPin {
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
-            .child(crate::assets::tinted(
-                self.icon,
-                theme::icon(),
-                theme::text_muted(),
-            ))
+            .child(match self.icon {
+                Icon::Folder => self.look.draw(theme::icon()),
+                icon => crate::assets::tinted(icon, theme::icon(), theme::text_muted()),
+            })
             .child(self.label.clone())
     }
 }
@@ -326,6 +326,8 @@ pub(super) struct SidebarMenu {
     /// The tabs when it opened: rows name tabs by index, so a tab opened or closed meanwhile
     /// would make them act on the wrong one; the menu closes instead.
     tabs: Vec<u64>,
+    /// The folder whose color and symbol the menu's last rows set.
+    look: Option<PathBuf>,
     /// The window it is drawn in (`popup.rs`).
     popup: crate::popup::Single,
     scroll: ScrollHandle,
@@ -805,6 +807,7 @@ impl Workspace {
             path: path.to_path_buf(),
             label: display_name(path).into(),
             icon: Icon::Folder,
+            look: crate::folder_look::shown(path, cx),
             from_tile: false,
         };
         // Over this row, or over the "Pinned" heading (first in the list).
@@ -1289,6 +1292,72 @@ impl Workspace {
     ) {
         let items = self.tree_menu(path, depth, cx);
         self.open_sidebar_menu(position, items, cx);
+        // Drives, Desktop, Downloads and the like have their own icons.
+        let plain = path.parent().is_some()
+            && !arke_core::remote::is_remote(path)
+            && !self.active_view().read(cx).places.iter().any(|place| place.path == path);
+        if let Some(menu) = self.sidebar_menu.as_mut().filter(|_| plain) {
+            menu.look = Some(path.to_path_buf());
+        }
+    }
+
+    /// Two rows in a folder's menu: its color and its symbol in the sidebar. They leave the menu
+    /// open, so both can be picked and seen at once.
+    fn look_rows(path: &Path, owner: Option<gpui::AnyWindowHandle>, cx: &mut Context<Self>) -> AnyElement {
+        use crate::folder_look::{Color, FolderLook, Symbol, of, set};
+        let look = of(&SettingsStore::global(cx).read(cx).settings.folder_looks, path);
+        let cell = |id: (&'static str, usize), name: &str, new: FolderLook, inside: AnyElement| {
+            let path = path.to_path_buf();
+            let picked = new == look;
+            div()
+                .id(id)
+                .debug_selector(move || format!("{}-{}", id.0, id.1))
+                .a11y_lazy(gpui::Role::RadioButton, || t!(name).into_owned())
+                .aria_toggled(crate::a11y::toggled(picked))
+                .size(theme::s_24())
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(theme::r_8())
+                .cursor_pointer()
+                .when(picked, |d| d.bg(theme::wash_strong()))
+                .when(!picked, |d| d.hover(|s| s.bg(theme::wash())))
+                .child(inside)
+                .on_click(crate::popup::listener_in(owner, cx, move |_, _: &ClickEvent, _, cx| {
+                    SettingsStore::global(cx).update(cx, |store, cx| {
+                        store.update(|prefs| set(&mut prefs.folder_looks, &path, new), cx);
+                    });
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let colors: Vec<AnyElement> = Color::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(ix, color)| {
+                let dot = div().size(theme::s_12()).rounded(theme::R_FULL).bg(color.dot());
+                cell(("look-color", ix), color.name(), FolderLook { color, ..look }, dot.into_any_element())
+            })
+            .collect();
+        let symbols: Vec<AnyElement> = Symbol::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(ix, symbol)| {
+                let new = FolderLook { symbol, ..look };
+                cell(("look-symbol", ix), symbol.name(), new, new.draw(theme::icon()))
+            })
+            .collect();
+        let row = |cells: Vec<AnyElement>| div().flex().justify_between().children(cells);
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_2())
+            .px(theme::s_8())
+            .child(div().h(px(1.)).mx(theme::s_4()).my(theme::s_4()).bg(theme::line()))
+            .child(row(colors))
+            .child(row(symbols))
+            .into_any_element()
     }
     fn tree_menu(
         &self,
@@ -1417,6 +1486,7 @@ impl Workspace {
             path: path.to_path_buf(),
             label: label.clone().into(),
             icon,
+            look: crate::folder_look::shown(path, cx),
             from_tile: true,
         };
         div()
@@ -1424,11 +1494,14 @@ impl Workspace {
             .debug_selector(move || format!("favorite-tile-{ix}"))
             .a11y_lazy(gpui::Role::TreeItem, || label.clone())
             .aria_selected(here)
-            .h(size + theme::scaled_px(36.))
+            // Taller for a name on two lines, with the other tiles in its row.
+            .min_h(size + theme::scaled_px(36.))
+            .w_full()
+            .pt(theme::s_8())
+            .pb(theme::s_6())
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
             .gap(theme::s_4())
             .rounded(theme::r_8())
             .cursor_pointer()
@@ -1445,8 +1518,17 @@ impl Workspace {
                     })
             })
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8())))
-            .map(|d| crate::icon_motion::place(d, icon, size, if here { theme::signal() } else { theme::text_muted() }))
-            .child(div().max_w_full().px(theme::s_2()).truncate().child(label.clone()))
+            .map(|d| match icon {
+                Icon::Folder => d.child(crate::folder_look::shown(path, cx).draw(size)),
+                _ => crate::icon_motion::place(d, icon, size, if here { theme::signal() } else { theme::text_muted() }),
+            })
+            .child(
+                div()
+                    .w_full()
+                    .px(theme::s_2())
+                    .line_height(gpui::relative(1.25))
+                    .child(crate::fit_name::place(label.clone().into())),
+            )
             .with_file_drop(path.to_path_buf(), cx)
             // Drag to reorder (live, see `tile_drag_shell`) or onto the list below.
             .on_drag(dragged, move |dragged, _, _, cx| {
@@ -1629,6 +1711,7 @@ impl Workspace {
             label: label.clone(),
         };
         let icon_size = SettingsStore::global(cx).read(cx).settings.sidebar_row_size();
+        let look = crate::folder_look::shown(path, cx);
         out.push(
             div()
                 .id(SharedString::from(format!(
@@ -1654,7 +1737,13 @@ impl Workspace {
                 .aria_selected(here)
                 .when(!leaf, |d| d.aria_expanded(expanded))
                 .relative()
-                .h((theme::h_row() + if depth == 0 { theme::s_6() } else { px(0.) }).max(icon_size + theme::s_8()))
+                .map(|d| if space.is_some() {
+                    // Name, usage bar and free space under each other; a long name takes two lines.
+                    d.min_h(theme::scaled_px(52.)).py(theme::s_6())
+                } else {
+                    let row = theme::h_row() + if depth == 0 { theme::s_6() } else { px(0.) };
+                    d.h(row.max(icon_size + theme::s_8()))
+                })
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1673,7 +1762,7 @@ impl Workspace {
                 .map(|d| match icon {
                     Some(icon) => crate::icon_motion::place(d, icon, icon_size,
                         if here { theme::signal() } else { theme::text_muted() }),
-                    None => d.child(kind_icon(FileKind::Folder, icon_size)),
+                    None => d.child(look.draw(icon_size)),
                 })
                 .child(match renaming {
                     Some(input) => crate::place_names::rename_box(input),
@@ -1927,6 +2016,7 @@ impl Workspace {
             position,
             items,
             tabs,
+            look: None,
             popup: crate::popup::Single::new(),
             scroll: Default::default(),
             wheel: Default::default(),
@@ -2324,6 +2414,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let menu = self.sidebar_menu.as_ref()?;
         let owner = menu.popup.owner();
+        let looks = menu.look.clone().map(|path| Self::look_rows(&path, owner, cx));
         let marks = menu.items.iter().any(|(_, a)| menu_icon(a).is_some());
         let rows: Vec<AnyElement> = menu
             .items
@@ -2421,7 +2512,8 @@ impl Workspace {
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
-            .children(rows);
+            .children(rows)
+            .children(looks);
         let (list, capture) = menu.wheel.bind(list, menu.scroll.clone(), false);
         Some(
             list.child(capture)
@@ -2654,7 +2746,12 @@ impl Workspace {
             .iter()
             .map(|p| self.tab_caption(&p.view, cx))
             .collect();
-        let close_button = Self::tab_close_button(ix, cx);
+        // The other tabs show their close button under the pointer, except narrow ones, where the kept room would look like a gap.
+        let hover_group = SharedString::from(format!("tab-hover-{}", tab.id));
+        let close_button = div()
+            .flex_none()
+            .when(!active && !compact, |d| d.invisible().group_hover(hover_group.clone(), gpui::Styled::visible))
+            .child(Self::tab_close_button(ix, cx));
         let row = div()
             .id(("tab", tab.id as usize))
             .debug_selector(|| format!("tab-{ix}"))
@@ -2662,14 +2759,15 @@ impl Workspace {
             .when(compact, |d| d.pl(theme::s_8()).pr(theme::s_4()).gap(theme::s_4()))
             .when(tab.pinned, |d| d.text_size(theme::fs_13()))
             .flex_none()
-            .when(!active, |d| d.rounded(theme::r_8()))
+            .rounded(theme::r_8())
+            .group(hover_group.clone())
             .cursor_pointer()
             // Slides from the old position after a reorder (the offset is relative).
             .relative()
             // The active tab shares the paper surface with the list.
             .when(!active, |d| d.text_color(theme::text_muted()))
             .when(active, |d| {
-                d.font_weight(theme::FW_STRONG).child(super::tabghost::joined_tab_surface(true)).text_color(theme::text())
+                d.font_weight(theme::FW_STRONG).text_color(theme::text())
             })
             .when(!active, |d| d.child(super::tabghost::tab_hover_surface()))
             // Asked for again in the background (middle click): fades out from the accent color.
@@ -2780,7 +2878,26 @@ impl Workspace {
         } else {
             row.child(close_button)
         };
-        self.tab_drag_shell(ix, row, cx)
+        // Behind the tab, so files dragged over it still tint it.
+        let surface = active.then(|| {
+            super::tabghost::joined_tab_surface(true, self.paper_edge_at(ix, cx))
+        });
+        self.tab_drag_shell(ix, div().relative().children(surface).child(row), cx)
+    }
+
+    /// The edge of the paper under tab `ix`: in a split, the active side's is in the accent color.
+    fn paper_edge_at(&self, ix: usize, cx: &App) -> super::tabghost::PaperEdge {
+        use super::tabghost::PaperEdge;
+        if self.page_shown() {
+            return PaperEdge::new(false);
+        }
+        let mut edge = PaperEdge::of_list(cx);
+        let tab = &self.tabs[ix];
+        if tab.is_split() {
+            let middle = theme::sidebar_width() + self.panes_width_hint() * tab.ratio;
+            edge.active_side = Some((middle, tab.active_pane));
+        }
+        edge
     }
 }
 
@@ -2864,13 +2981,14 @@ impl Workspace {
     }
 }
 
-/// Tree row label. Drives add their free space on the right and a usage bar under both, which
-/// starts at the label's left edge and fits inside the row (its height matches the other rows).
+/// Tree row label. A drive has its name on a line of its own, then a usage bar as wide as the row,
+/// then its letter and free space.
 fn tree_label(label: String, space: Option<DriveSpace>) -> impl IntoElement {
-    // "Removable Disk (D:)": when there is little room the name is cut, never the letter.
+    // "Removable Disk (D:)": the letter moves down, so the name has room and it is never cut.
     let letter = label.rfind(" (").filter(|_| space.is_some() && label.ends_with(":)"));
     let (name, letter) = label.split_at(letter.unwrap_or(label.len()));
-    let (name, letter) = (name.to_owned(), letter.trim_start().to_owned());
+    let letter = letter.trim_start_matches(" (").trim_end_matches(')').to_owned();
+    let name = name.to_owned();
     div()
         .flex_1()
         .min_w_0()
@@ -2878,54 +2996,53 @@ fn tree_label(label: String, space: Option<DriveSpace>) -> impl IntoElement {
         .flex()
         .flex_col()
         .justify_center()
-        .gap(theme::s_2())
+        .gap(theme::s_4())
         .line_height(gpui::relative(1.1))
-        .child(
-            div()
-                .flex()
-                .gap(theme::s_4())
-                .child(div().min_w_0().truncate().child(name))
-                .when(!letter.is_empty(), |d| d.child(div().flex_none().child(letter))),
-        )
+        .child(if space.is_some() {
+            div().w_full().child(crate::fit_name::place(name.into()).left())
+        } else {
+            div().min_w_0().truncate().child(name)
+        })
         .when_some(space, |d, space| {
             d.child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(theme::s_6())
+                    .debug_selector(|| "drive-usage".to_owned())
+                    .w_full()
+                    .flex_none()
+                    .h(usage_bar_h())
+                    .rounded(theme::R_FULL)
+                    .bg(theme::line_strong())
+                    .overflow_hidden()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(usage_bar_h())
+                            .h_full()
+                            .w(relative(space.used))
                             .rounded(theme::R_FULL)
-                            .bg(theme::line())
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(space.used))
-                                    .rounded(theme::R_FULL)
-                                    .bg(if space.used > USAGE_DANGER {
-                                        theme::danger()
-                                    } else {
-                                        theme::text_subtle()
-                                    }),
-                            ),
-                    )
+                            .bg(if space.used > USAGE_DANGER {
+                                theme::danger()
+                            } else {
+                                theme::text_muted()
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap(theme::s_4())
+                    .text_size(theme::fs_11())
+                    .line_height(gpui::relative(1.0))
+                    .text_color(theme::text_muted())
+                    .child(div().flex_none().child(letter))
                     .child(
                         div()
-                            .flex_none()
-                            .text_size(theme::fs_11())
-                            .line_height(gpui::relative(1.0))
-                            .text_color(theme::text_muted())
-                            .child(space.free),
+                            .min_w_0()
+                            .truncate()
+                            .child(t!("sidebar.free", size = space.free).into_owned()),
                     ),
             )
         })
 }
-
-
 
 /// Whether `path` is on the drive whose root is `drive` (letters in any case).
 fn on_drive(path: &Path, drive: &Path) -> bool {
