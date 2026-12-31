@@ -1,6 +1,6 @@
-# cargo-about: full license texts of everything in gho.exe, written to THIRD_PARTY_LICENSES.md by
+# cargo-about: full license texts of everything in gho.exe, written to THIRD_PARTY_LICENSES.md here by
 # `cargo xtask licenses` (and by `cargo xtask build` before every release build).
-# `accepted` mirrors the allowlist in deny.toml; keep the two in sync.
+# A license that is not in `accepted` stops the build. No GPL dependencies.
 accepted = [
   "0BSD",
   "Apache-2.0",

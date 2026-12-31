@@ -1,5 +1,5 @@
 //! Native, one-shot motion for controls. File rows keep their static SVGs.
-//! Adapted from AnimateIcons (see assets/AnimateIcons-LICENSE.txt).
+//! Adapted from AnimateIcons (see licenses/AnimateIcons-LICENSE.txt).
 use crate::{assets::Icon, motion, theme};
 use gpui::{
     App, Bounds, Div, Entity, HitboxBehavior, Hsla, Pixels, Rgba, Stateful, TransformationMatrix as Matrix, Window, canvas,

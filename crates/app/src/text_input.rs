@@ -2,8 +2,8 @@
 //! positioning.
 //!
 //! Adapted from GPUI's `examples/input.rs` (gpui-pre 0.3.11 / zed@f816e1f). Original license:
-//! Apache License 2.0, Copyright Zed Industries, Inc. Full text in `THIRD_PARTY_LICENSES.md`
-//! (under gpui-pre); `THIRD_PARTY_NOTICES.md` describes the adaptation.
+//! Apache License 2.0, Copyright Zed Industries, Inc. Full text in `licenses/THIRD_PARTY_LICENSES.md`
+//! (under gpui-pre); `licenses/THIRD_PARTY_NOTICES.md` describes the adaptation.
 //! Changes: theme colors, Windows shortcuts, Confirm/Cancel events, APIs such as `set_text` /
 //! `select_all`.
 //!

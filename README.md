@@ -111,4 +111,4 @@ The [build guide](RELEASING.md#build-locally) has the steps. Found a bug or have
 
 ## Credits and license
 
-Gho started as a fork of [Arke v0.7.3](https://github.com/Koimsurai/Arke/tree/v0.7.3) and is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). It is free software under the [AGPL-3.0](LICENSE). The [third-party notices](THIRD_PARTY_NOTICES.md) list the other work it builds on.
+Gho started as a fork of [Arke v0.7.3](https://github.com/Koimsurai/Arke/tree/v0.7.3) and is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). It is free software under the [AGPL-3.0](licenses/LICENSE). The [third-party notices](licenses/THIRD_PARTY_NOTICES.md) list the other work it builds on.

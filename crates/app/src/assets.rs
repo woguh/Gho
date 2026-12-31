@@ -1,4 +1,4 @@
-//! Embedded UI icons. See THIRD_PARTY_NOTICES.md for artwork credits.
+//! Embedded UI icons. See licenses/THIRD_PARTY_NOTICES.md for artwork credits.
 //!
 //! Each SVG is a single-color shape; GPUI draws it as a mask and `theme` picks the color.
 //! File artwork uses full-color images. Colored place icons use a tinted fill under the line.

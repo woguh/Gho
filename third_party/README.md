@@ -2,7 +2,7 @@
 
 Copies of crates.io packages with Arke's fixes on top. `[patch.crates-io]` in the workspace
 `Cargo.toml` uses them instead of the published version. They keep their own license
-(`LICENSE-APACHE`) and are listed in `THIRD_PARTY_LICENSES.md` like any other dependency.
+(`LICENSE-APACHE`) and are listed in `licenses/THIRD_PARTY_LICENSES.md` like any other dependency.
 
 When gpui-pre is upgraded:
 1. Copy the new version over the folder.

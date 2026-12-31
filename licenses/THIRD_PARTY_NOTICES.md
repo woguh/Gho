@@ -33,7 +33,7 @@ The GitHub mark identifies the destination.
 
 Gho distributes [Allo](https://github.com/joshpuckett/allo) and
 [Inter](https://github.com/rsms/inter) under the SIL Open Font License 1.1.
-Their original notices are in `crates/app/assets/fonts/` and ship with the installer.
+Their original notices are in this folder and ship with the installer.
 
 ## Liquid Glass UI and Glisse
 
@@ -43,9 +43,7 @@ which credits [Glisse](https://github.com/0kzh/glisse). The native renderer and
 Rust spring implementation are Gho code. The reference’s full-screen Sweep and
 its Distortion Waves implementation were studied but are not distributed in Gho.
 
-Gho 1.4.8 and earlier also adapted the squircle bevel and refraction math from
-[Liquid Rust](https://github.com/al1h3n/liquid-rust/blob/e5558cea5c52d5c73ab4a3e01056868ab4a0d1f4/src/shaders/glass.wgsl).
-See the [MIT license notices](crates/app/assets/Liquid-Glass-MIT.txt).
+See the [MIT license notice](Liquid-Glass-MIT.txt).
 
 ## Other dependencies
 
@@ -54,29 +52,9 @@ See the [MIT license notices](crates/app/assets/Liquid-Glass-MIT.txt).
 `lopdf` (PDF text for content search, MIT) and its dependencies (`nom`, `encoding_rs`, the
 RustCrypto `aes`/`cbc`/`md-5`/`sha2` crates for PDFs encrypted without a password, and others) and the
 remaining dependencies are permissively licensed (MIT, Apache-2.0, BSD, Zlib and similar) and used
-unmodified. `cargo deny check licenses` enforces the allowlist in `deny.toml`, and
+unmodified. The release build checks them against the allowlist in `about.toml`, and
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) lists each crate with its license text.
-
-## RAR and compressed tars (no bundled code)
-
-Gho contains no RAR decoder. RAR, `.tar.xz`, `.tar.bz2` and `.tar.zst` are read by the copy of
-libarchive that ships with Windows (`System32\archiveint.dll`, or `System32\tar.exe` on older
-versions), loaded or run at run time as part of the operating system.
-
-## Files app (MIT), design reference only
-
-The folder handler registration (`Folder\shell\open` / `explore` with an empty `DelegateExecute`, the
-Win+E class) and the stand-in shell window that receives "Show in folder" selections follow the design
-of the Files app's launcher (`Files.App.Launcher`, https://github.com/files-community/Files). Gho
-uses the documented shell interfaces and contains no Files app code.
-
-Copyright (c) Files Community. Licensed under the MIT License.
-
-## Zed `project_panel` / `worktree` (GPL-3.0)
-
-No code was copied. They were only read to understand list virtualization and file watching;
-Arke's implementation is independent.
 
 ## Animated controls
 
-Gho adapts SVG artwork and motion from [AnimateIcons](https://github.com/Avijit07x/animateicons) in native Rust. The [license notices](crates/app/assets/AnimateIcons-LICENSE.txt) cover AnimateIcons, Lucide, Feather and Hugeicons.
+Gho adapts SVG artwork and motion from [AnimateIcons](https://github.com/Avijit07x/animateicons) in native Rust. The [license notices](AnimateIcons-LICENSE.txt) cover AnimateIcons, Lucide, Feather and Hugeicons.
