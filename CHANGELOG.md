@@ -2,6 +2,14 @@
 
 What changed in each version of Gho, newest first.
 
+## Unreleased
+
+### Updates
+
+- Gho now installs in your own user folder instead of Program Files, so updates no longer need approval from Windows.
+- If you already have Gho, the next update moves it over and keeps your settings, saved passwords, search service, and taskbar and Start pins. Gho then offers to remove the old copy from Program Files, which needs approval one last time.
+- Gho is now installed for one Windows account at a time. Other accounts on the same PC install it themselves.
+
 ## 2.2.0 (2026-12-31)
 
 ### Names

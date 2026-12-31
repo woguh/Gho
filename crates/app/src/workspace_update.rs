@@ -13,7 +13,7 @@ use super::Workspace;
 use super::settings_panel::{card, row, segmented_with, set};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::build_info;
+use crate::{build_info, old_install};
 use crate::settings::{Settings, UpdateCheckSchedule};
 use crate::theme;
 use crate::update::{self, UpdateState};
@@ -52,13 +52,72 @@ pub(super) fn update_rows(s: &Settings, cx: &mut Context<Workspace>) -> Vec<AnyE
             },
         ),
     );
-    if build_info::RELEASES_REPO.is_empty() {
-        return vec![
-            status_row(t!("update.no_source").into_owned(), muted, None),
-            frequency,
-        ];
+    let status = if build_info::RELEASES_REPO.is_empty() {
+        status_row(t!("update.no_source").into_owned(), muted, None)
+    } else {
+        status(s, UpdateState::get(cx), cx.weak_entity())
+    };
+    let mut rows = vec![status, frequency];
+    rows.extend(old_install_row(cx));
+    rows
+}
+
+/// The old copy in Program Files, while there is one (`old_install.rs`).
+fn old_install_row(cx: &App) -> Option<AnyElement> {
+    let (desc, action) = match old_install::State::get(cx) {
+        old_install::State::None => return None,
+        old_install::State::Removing => (t!("old_install.removing"), None),
+        old_install::State::Found => (t!("old_install.row_desc"), Some(())),
+        old_install::State::Failed => (t!("old_install.failed"), Some(())),
+    };
+    Some(card(
+        t!("old_install.row"),
+        Some(desc),
+        action.map_or_else(
+            || div().into_any_element(),
+            |()| remove_old_button("old-install-row-remove", false),
+        ),
+    ))
+}
+
+fn remove_old_button(id: &'static str, primary: bool) -> AnyElement {
+    button(id, t!("old_install.remove"), primary, |_, _, cx| {
+        old_install::remove(cx);
+    })
+}
+
+/// Corner card after Gho moved out of Program Files, offering to remove the old copy. Closing it
+/// is for good; Settings › About › Updates keeps the offer. Waits its turn behind an update.
+pub(super) fn old_install_notice(cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let dismissed = crate::settings::SettingsStore::global(cx)
+        .read(cx)
+        .settings
+        .old_install_dismissed;
+    if dismissed || super::welcome::welcome_due(cx) || crate::choose::active(cx) {
+        return None;
     }
-    vec![status(s, UpdateState::get(cx), cx.weak_entity()), frequency]
+    let (body, offer) = match old_install::State::get(cx) {
+        old_install::State::None => return None,
+        old_install::State::Removing => (t!("old_install.removing"), false),
+        old_install::State::Found => (t!("old_install.body"), true),
+        old_install::State::Failed => (t!("old_install.failed"), true),
+    };
+    let actions = offer
+        .then(|| remove_old_button("old-install-remove", true))
+        .into_iter()
+        .collect();
+    Some(notice_card(
+        "old-install-notice",
+        "old-install-close",
+        t!("old_install.title").into_owned(),
+        body.into_owned(),
+        |cx| {
+            crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+                s.update(|st| st.old_install_dismissed = true, cx);
+            });
+        },
+        actions,
+    ))
 }
 
 /// Where the update stands, with the button for the next step.
@@ -360,16 +419,34 @@ pub(super) fn update_notice(cx: &mut Context<Workspace>) -> Option<AnyElement> {
         )],
         _ => Vec::new(),
     };
-    Some(notice_card(&release.version, body, actions))
+    let dismiss = release.version.clone();
+    Some(notice_card(
+        "update-notice",
+        "update-notice-close",
+        t!("update.available", version = release.version).into_owned(),
+        body,
+        move |cx| {
+            let version = dismiss.clone();
+            crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+                s.update(|st| st.update_dismissed = Some(version), cx);
+            });
+        },
+        actions,
+    ))
 }
 
 /// The notice's card: icon, title and text, a close button, and the actions underneath.
-fn notice_card(version: &str, body: String, actions: Vec<AnyElement>) -> AnyElement {
-    let title = t!("update.available", version = version).into_owned();
-    let dismiss = version.to_string();
+fn notice_card(
+    id: &'static str,
+    close_id: &'static str,
+    title: String,
+    body: String,
+    on_close: impl Fn(&mut App) + 'static,
+    actions: Vec<AnyElement>,
+) -> AnyElement {
     let close = div()
-        .id("update-notice-close")
-        .debug_selector(|| "update-notice-close".to_owned())
+        .id(close_id)
+        .debug_selector(move || close_id.to_owned())
         .a11y(gpui::Role::Button, t!("palette.hint_close"))
         .flex_none()
         .size(theme::h_ctl_sm())
@@ -385,16 +462,11 @@ fn notice_card(version: &str, body: String, actions: Vec<AnyElement>) -> AnyElem
                 .size(theme::icon_sm())
                 .text_color(theme::text_muted()),
         )
-        .on_click(move |_, _, cx| {
-            let version = dismiss.clone();
-            crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
-                s.update(|st| st.update_dismissed = Some(version), cx);
-            });
-        });
+        .on_click(move |_, _, cx| on_close(cx));
     crate::motion::corner_card(
         div()
-            .id("update-notice")
-            .debug_selector(|| "update-notice".to_owned())
+            .id(id)
+            .debug_selector(move || id.to_owned())
             .a11y(gpui::Role::Dialog, title.clone())
             .occlude()
             .w_full()

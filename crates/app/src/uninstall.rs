@@ -150,10 +150,10 @@ impl Machine {
 }
 
 /// The installer's entry in Settings > Apps (`AppId` in `installer/gho.iss`).
-const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{F718A1A2-3A5E-422E-B87B-55CD9FD57EF6}_is1";
+pub(crate) const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{F718A1A2-3A5E-422E-B87B-55CD9FD57EF6}_is1";
 
-/// Other copies of Gho this user has: installed by the installer (for this user or for all
-/// users), by winget or by Scoop, in the usual per-user folder, or running now in this session
+/// Other copies of Gho this user has: installed by the installer (for this user, or up to
+/// 2.2 for all users), by winget or by Scoop, in the usual per-user folder, or running now in this session
 /// (a portable copy). They share the search service, the folder handler, saved passwords, the
 /// jump list and the data folders with this one. Only reads.
 pub(crate) fn other_copies(exe: &Path) -> Vec<PathBuf> {

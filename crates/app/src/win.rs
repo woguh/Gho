@@ -324,13 +324,21 @@ pub(crate) fn remove_shortcut(path: &std::path::Path) -> std::io::Result<()> {
 
 /// Writes (on) or deletes (off) a shortcut at `path` to this exe with `args`.
 fn set_shortcut(path: &std::path::Path, on: bool, args: &str) -> Result<(), ShellError> {
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
-    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-    use windows::core::Interface;
     if !on {
         return Ok(remove_shortcut(path)?);
     }
-    let exe = std::env::current_exe()?;
+    write_shortcut(path, &std::env::current_exe()?, args)
+}
+
+/// Writes a shortcut at `path` that starts `exe` with `args`. Background thread.
+pub(crate) fn write_shortcut(
+    path: &std::path::Path,
+    exe: &std::path::Path,
+    args: &str,
+) -> Result<(), ShellError> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::Interface;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -349,6 +357,46 @@ fn set_shortcut(path: &std::path::Path, on: bool, args: &str) -> Result<(), Shel
             let _ = link.SetWorkingDirectory(PCWSTR(dir.as_ptr()));
         }
         let file: IPersistFile = link.cast()?;
+        Ok(file.Save(PCWSTR(path_w.as_ptr()), true)?)
+    }
+}
+
+/// Makes the shortcut at `path` start `exe` instead, icon included when it was the old exe's;
+/// its arguments, name and pin stay. Background thread.
+pub(crate) fn retarget_shortcut(
+    path: &std::path::Path,
+    exe: &std::path::Path,
+) -> Result<(), ShellError> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READWRITE,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::Interface;
+    let _com = crate::win_fileops::Com::init()?;
+    let path_w = wide(path.as_os_str());
+    let exe_w = wide(exe.as_os_str());
+    let dir_w = exe.parent().map(|d| wide(d.as_os_str()));
+    let mut old = vec![0u16; 32_768];
+    let mut icon = vec![0u16; 32_768];
+    let mut index = 0;
+    // SAFETY: COM is initialized on this thread; the wide strings are NUL-terminated and outlive
+    // the calls, as do the buffers. ShellLink is a built-in Windows component.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let file: IPersistFile = link.cast()?;
+        file.Load(PCWSTR(path_w.as_ptr()), STGM_READWRITE)?;
+        link.GetPath(&mut old, std::ptr::null_mut(), 0)?;
+        link.SetPath(PCWSTR(exe_w.as_ptr()))?;
+        if let Some(dir) = &dir_w {
+            let _ = link.SetWorkingDirectory(PCWSTR(dir.as_ptr()));
+        }
+        let text = |buf: &[u16]| {
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..len]).to_lowercase()
+        };
+        if link.GetIconLocation(&mut icon, &raw mut index).is_ok() && text(&icon) == text(&old) {
+            link.SetIconLocation(PCWSTR(exe_w.as_ptr()), index)?;
+        }
         Ok(file.Save(PCWSTR(path_w.as_ptr()), true)?)
     }
 }

@@ -79,7 +79,7 @@ Gho runs on 64-bit Windows 11, and on Windows 10 version 1809 or later.
 
 Open the [latest release](https://github.com/woguh/Gho/releases/latest) and download one of these:
 
-- **Installer:** the file that ends in `-setup.exe`. Pick this one if you are not sure.
+- **Installer:** the file that ends in `-setup.exe`. Pick this one if you are not sure. It installs Gho for your Windows account and needs no administrator approval.
 - **Portable:** the other `.exe`. It runs without installing.
 
 Windows may warn you about an unknown publisher, because Gho is not signed yet. Choose **More info**, then **Run anyway**.

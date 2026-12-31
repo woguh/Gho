@@ -3218,7 +3218,9 @@ impl Render for Workspace {
             .children(self.render_tab_drop_watch(cx))
             .children(sidebar_menu)
             .children(welcome::welcome_card(cx))
-            .children(update_page::update_notice(cx))
+            .children(
+                update_page::update_notice(cx).or_else(|| update_page::old_install_notice(cx)),
+            )
             .children(self.archive_password.as_ref().map(|slot| slot.dialog.clone()))
             .children(self.net_dialog.as_ref().map(|slot| slot.dialog.clone()))
             .children(self.workspaces.as_ref().map(|(panel, _)| panel.clone()))

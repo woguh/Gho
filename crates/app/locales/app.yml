@@ -668,6 +668,20 @@ update.canceled:
   en: "%{version} wasn't installed: the installer stopped before installing (for example, the Windows approval prompt was declined). Gho stays on this version."
 update.retry:
   en: Try again
+old_install.title:
+  en: Updates no longer need approval
+old_install.body:
+  en: "Gho now lives in your own user folder. Windows asks one last time to remove the old copy from Program Files, for everyone on this PC."
+old_install.failed:
+  en: "The old copy is still in Program Files, because the removal was declined or didn't finish. The Gho you are using is fine."
+old_install.removing:
+  en: Removing the old copy…
+old_install.remove:
+  en: Remove old copy
+old_install.row:
+  en: Old copy in Program Files
+old_install.row_desc:
+  en: "Left from before Gho moved to your user folder. Removing it needs administrator approval and removes it for everyone on this PC."
 update.managed:
   en: "Updates come through %{manager}. Run `%{command}` to update."
 update.no_source:

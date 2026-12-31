@@ -93,6 +93,7 @@ mod text_input;
 mod theme;
 mod thumb_host;
 mod tray;
+mod old_install;
 mod uninstall;
 mod update;
 mod update_quiet;
@@ -292,6 +293,10 @@ fn main() -> std::process::ExitCode {
     if args.get(1).map(String::as_str) == Some(uninstall::ARG) {
         rust_i18n::set_locale("en");
         return uninstall::run_cli(&args[2..]);
+    }
+    // Approved by the user to remove the copy in Program Files (see `old_install.rs`).
+    if args.get(1).map(String::as_str) == Some(old_install::ARG) {
+        return old_install::run_cli();
     }
     // A Browse button's file dialog, shown in its own process (see `win_picker.rs`).
     if args.get(1).map(String::as_str) == Some(win_picker::PICK_ARG) {
@@ -576,6 +581,7 @@ fn app_main(mut args: Args) {
             explorer::spawn_thread("update-cleanup", move || {
                 let _ = pending_tx.send(update::clean_up_old());
             });
+            old_install::detect(cx);
             update_quiet::mark_resident(resident, background);
             cx.on_app_quit(|cx| {
                 update_quiet::on_quit(cx);

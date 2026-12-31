@@ -166,7 +166,7 @@ const SETUP_SUFFIX: &str = "-setup";
 
 /// Pick from the GitHub releases list the newest one visible on this channel, newer than `current`,
 /// with an exe for this architecture: the installer when the installer put this copy here (it
-/// keeps Settings > Apps up to date and can write to Program Files), else the single exe.
+/// keeps Settings > Apps up to date), else the single exe.
 pub(crate) fn pick(json: &str, channel: Channel, current: &Version) -> Option<Release> {
     pick_for(json, channel, current, &asset_suffix())
 }
@@ -761,10 +761,10 @@ pub(crate) fn release_setup() {
 }
 
 /// Run the installer without its wizard. Gho stays open: the installer closes it once it starts
-/// installing (`arke --quit`, then Windows) and starts the new version when done. Windows first
-/// asks for approval when Gho is installed for all users; if that's declined the installer exits
-/// without changing anything, and Gho, still open, says the update didn't happen. Quitting right
-/// away would leave the user with no Gho and nothing to say why.
+/// installing (`arke --quit`, then Windows) and starts the new version when done. It installs for
+/// this user and needs no approval. If it stops before installing anything, Gho, still open, says
+/// the update didn't happen. Quitting right away would leave the user with no Gho and nothing to
+/// say why.
 fn run_setup(exe: &Path, cx: &mut App) {
     use std::sync::atomic::Ordering;
     if SETUP_RUNNING.swap(true, Ordering::SeqCst) {

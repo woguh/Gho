@@ -394,3 +394,41 @@ fn a_new_version_that_cant_start_is_rolled_back(cx: &mut TestAppContext) {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Once Gho has moved out of Program Files, a corner card offers to remove the old copy. An
+/// update's card goes first, and closing the card is for good.
+#[gpui::test]
+fn the_old_program_files_copy_is_offered_for_removal_once(cx: &mut TestAppContext) {
+    use crate::old_install::State;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    cx.update(|_, cx| Workspace::pretend_build_for_test("0.3.0", Some(Channel::Stable), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("old-install-notice").is_none(), "no copy");
+
+    cx.update(|_, cx| State::Found.set(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("old-install-remove").is_some());
+
+    cx.update(|_, cx| UpdateState::set_for_test(cx, UpdateState::Available(release("0.4.0"))));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("update-notice").is_some());
+    assert!(cx.debug_bounds("old-install-notice").is_none(), "one card");
+    click(cx, "update-notice-close");
+    assert!(cx.debug_bounds("old-install-notice").is_some());
+
+    cx.update(|_, cx| State::Removing.set(cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("old-install-remove").is_none(),
+        "not twice while it runs"
+    );
+    cx.update(|_, cx| State::Failed.set(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("old-install-remove").is_some(), "try again");
+
+    click(cx, "old-install-close");
+    assert!(cx.debug_bounds("old-install-notice").is_none(), "closed");
+    assert!(settings(cx).old_install_dismissed);
+}
