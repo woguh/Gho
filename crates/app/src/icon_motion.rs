@@ -2,11 +2,11 @@
 //! Adapted from AnimateIcons (see assets/AnimateIcons-LICENSE.txt).
 use crate::{assets::Icon, motion, theme};
 use gpui::{
-    App, Bounds, Div, Entity, Hsla, Pixels, Rgba, Stateful, TransformationMatrix as Matrix, Window, canvas,
+    App, Bounds, Div, Entity, HitboxBehavior, Hsla, Pixels, Rgba, Stateful, TransformationMatrix as Matrix, Window, canvas,
     point, prelude::*, radians, size, svg,
 };
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -242,6 +242,75 @@ fn control(
             )
             .size(edge)
             .flex_none(),
+        )
+}
+
+/// The X on a tab. Under the pointer a faint red disc grows out of it while it turns red and makes a
+/// quarter turn, which leaves it looking the same; it all folds back when the pointer leaves.
+pub(crate) fn tab_close(button: Button) -> Button {
+    #[derive(Default)]
+    struct State {
+        tween: Option<motion::Tween>,
+        painted: bool,
+    }
+    let slot = Rc::new(OnceCell::<Entity<RefCell<State>>>::new());
+    let input = slot.clone();
+    button
+        .on_hover(move |_, _, cx| {
+            if let Some(entity) = input.get() {
+                cx.notify(entity.entity_id());
+            }
+        })
+        .child(
+            canvas(
+                move |bounds, window, cx| {
+                    let entity = window.use_keyed_state("tab-close-motion", cx, |_, _| {
+                        RefCell::new(State::default())
+                    });
+                    let _ = slot.set(entity.clone());
+                    let mut state = entity.read(cx).borrow_mut();
+                    // Laid out but not painted last time: the tab hid its button. It starts over
+                    // from rest instead of showing the end of the last hover.
+                    if !std::mem::take(&mut state.painted) {
+                        state.tween = None;
+                        let _ = motion::tween_to(
+                            &mut state.tween, 0., Instant::now(), motion::ease_out, motion::FAST,
+                        );
+                    }
+                    drop(state);
+                    (entity, window.insert_hitbox(bounds, HitboxBehavior::Normal))
+                },
+                |bounds, (entity, hitbox), window, cx| {
+                    let over = hitbox.is_hovered(window) && !cx.has_active_drag();
+                    let target = f32::from(u8::from(over));
+                    let moves = motion::enabled() && !cx.reduce_motion();
+                    let mut state = entity.read(cx).borrow_mut();
+                    state.painted = true;
+                    if !moves {
+                        state.tween = None;
+                    }
+                    let (t, moving) = motion::tween_to(
+                        &mut state.tween, target, Instant::now(), motion::ease_out, motion::FAST,
+                    );
+                    drop(state);
+                    if moving {
+                        window.request_animation_frame();
+                    }
+                    let at = |edge: Pixels| {
+                        Bounds::centered_at(bounds.center(), size(edge, edge))
+                    };
+                    if t > 0. {
+                        let edge = theme::scaled_px(18.) * (0.5 + 0.5 * t);
+                        let mut red = Hsla::from(theme::TAB_CLOSE_DISC);
+                        red.a *= t;
+                        window.paint_quad(gpui::fill(at(edge), red).corner_radii(edge / 2.));
+                    }
+                    let ink = theme::blend(theme::text_muted(), theme::on_tab_close(), t);
+                    let pose = Pose { angle: if moves { 90. * t } else { 0. }, ..STILL };
+                    paint_pose(at(theme::icon()), Icon::TabClose.path(), pose, ink.into(), window, cx);
+                },
+            )
+            .size_full(),
         )
 }
 

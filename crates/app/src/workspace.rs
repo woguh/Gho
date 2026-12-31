@@ -3245,7 +3245,10 @@ impl Render for Workspace {
             .children(sidebar_menu)
             .children(welcome::welcome_card(cx))
             .children(
-                update_page::update_notice(cx).or_else(|| update_page::old_install_notice(cx)),
+                // Settings › About says the same at the top of the page.
+                (!self.about_shown())
+                    .then(|| update_page::update_notice(cx).or_else(|| update_page::old_install_notice(cx)))
+                    .flatten(),
             )
             .children(self.archive_password.as_ref().map(|slot| slot.dialog.clone()))
             .children(self.net_dialog.as_ref().map(|slot| slot.dialog.clone()))
@@ -3503,6 +3506,28 @@ impl Workspace {
         );
     }
 
+    /// How wide tab `ix` has to be to show its whole name, up to a limit. Measured in the active
+    /// tab's bolder weight, so switching tabs doesn't change their widths.
+    fn tab_fit_width(&self, ix: usize, window: &Window, cx: &App) -> gpui::Pixels {
+        let tab = &self.tabs[ix];
+        let size = if tab.pinned { theme::fs_13() } else { theme::fs_14() };
+        let name = |view| {
+            let title = self.tab_caption(view, cx).title;
+            crate::explorer::text_width(&title, size, theme::FW_STRONG, window).ceil() + px(1.)
+        };
+        // What surrounds the names: `tabghost::tab_content_style`, the icon and the button at the end.
+        let around = theme::s_16() + theme::s_8() + theme::s_24() + theme::s_12();
+        if tab.is_split() {
+            // Both halves are equally wide (`tabghost::tab_half`).
+            let widest = tab.panes.iter().map(|p| name(&p.view)).fold(px(0.), gpui::Pixels::max);
+            let half = widest + theme::icon() + theme::s_6() * 3.;
+            return (around + half * 2. + theme::s_8()).min(theme::scaled_px(520.));
+        }
+        let name = name(&tab.panes[0].view);
+        let limit = theme::scaled_px(if tab.pinned { 220. } else { 340. });
+        (around + theme::icon() + theme::s_8() + name).min(limit)
+    }
+
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         self.tab_layout.borrow_mut().clear();
         let change = self.sidebar_ui.strip_change.get().and_then(|(change, start)| {
@@ -3543,6 +3568,8 @@ impl Workspace {
                 if tab.is_split() {
                     width *= 1.5;
                 }
+                // Wider for a longer name. With too little room for all, they shrink again.
+                width = width.max(self.tab_fit_width(ix, window, cx));
                 let mut slot = div();
                 if let Some((change, t)) = change {
                     match change {

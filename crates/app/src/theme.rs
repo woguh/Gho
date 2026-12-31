@@ -1173,6 +1173,14 @@ pub(crate) fn wash_strong() -> Rgba {
     alpha(p().ink, p().a_wash_strong)
 }
 
+/// The faint red disc behind a tab's close button under the pointer. See-through, so it takes on
+/// the tab's own color in every theme.
+pub(crate) const TAB_CLOSE_DISC: Rgba = alpha(hex(0xd64a4c), 0.2);
+/// The red X on [`TAB_CLOSE_DISC`].
+pub(crate) fn on_tab_close() -> Rgba {
+    hex(if is_dark() { 0xf07f80 } else { 0xa3262a })
+}
+
 // --- Semantic: signal ---
 
 /// Accent (Gho orange by default): selection, focus, primary buttons, progress.

@@ -106,6 +106,8 @@ pub(crate) fn set_host_for_test(host: Arc<dyn Host>, cx: &mut App) {
 
 // ───────────────────────── State ─────────────────────────
 
+type AfterOps = Box<dyn FnOnce(&mut App)>;
+
 #[derive(Default)]
 struct Quiet {
     /// Downloaded and verified, waiting for a restart.
@@ -123,8 +125,9 @@ struct Quiet {
     /// Whether the no-window clock is running.
     idle_watch: bool,
     idle_minutes: u32,
-    /// "Restart now" was chosen while file operations ran: it waits for them.
-    restart_waiting: bool,
+    /// What waits for the running file operations: "Restart now", or putting in an update
+    /// downloaded by hand. The last one asked for counts.
+    after_ops: Option<AfterOps>,
     quit_reason: Option<QuitReason>,
 }
 
@@ -189,9 +192,9 @@ pub(crate) fn downloading(cx: &App) -> bool {
     cx.try_global::<Quiet>().is_some_and(|q| q.stop.is_some())
 }
 
-/// Whether "Restart now" waits for file operations to finish.
+/// Whether the restart into an update waits for file operations to finish.
 pub(crate) fn restart_waiting(cx: &App) -> bool {
-    cx.try_global::<Quiet>().is_some_and(|q| q.restart_waiting)
+    cx.try_global::<Quiet>().is_some_and(|q| q.after_ops.is_some())
 }
 
 fn ops_running(cx: &App) -> bool {
@@ -485,6 +488,10 @@ pub(crate) fn on_quit(cx: &mut App) {
     let Some(file) = to_apply(cx) else {
         return;
     };
+    if update::setup_running() {
+        // It is going in already.
+        return;
+    }
     if owns(&file, cx) && !enabled(cx) {
         return;
     }
@@ -507,28 +514,30 @@ pub(crate) fn on_quit(cx: &mut App) {
 /// "Restart now" for a background download: puts it in place and starts it with the tabs that
 /// were open. While file operations run it waits for them.
 pub(crate) fn restart_now(cx: &mut App) {
+    after_ops(cx, |cx| apply(Launch::Window, cx));
+}
+
+/// Runs `then` now, or once the running file operations are finished.
+pub(crate) fn after_ops(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     if !ops_running(cx) {
-        apply(Launch::Window, cx);
+        state(cx).after_ops = None;
+        then(cx);
         return;
     }
-    let q = state(cx);
-    if q.restart_waiting {
+    if state(cx).after_ops.replace(Box::new(then)).is_some() {
         return;
     }
-    q.restart_waiting = true;
     cx.refresh_windows();
     cx.spawn(async |cx| {
         loop {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             let done = cx.update(|cx| {
-                if !state(cx).restart_waiting {
-                    return true;
-                }
                 if ops_running(cx) {
                     return false;
                 }
-                state(cx).restart_waiting = false;
-                apply(Launch::Window, cx);
+                if let Some(then) = state(cx).after_ops.take() {
+                    then(cx);
+                }
                 true
             });
             if done {

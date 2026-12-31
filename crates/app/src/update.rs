@@ -574,7 +574,8 @@ pub(crate) enum UpdateState {
     Available(Release),
     /// Downloading: downloaded and total bytes (0 if unknown)
     Downloading(Release, u64, u64),
-    /// Downloaded and swapped; "Restart" switches to the new version
+    /// Downloaded and swapped. One the user asked for goes in right away ([`installing`]); one
+    /// downloaded in the background waits for "Restart now".
     Ready(Release, PathBuf),
     /// The downloaded installer stopped before installing (the Windows approval prompt was
     /// declined or timed out). It is kept: "Try again" runs it again.
@@ -616,7 +617,8 @@ pub(crate) fn start_check(channel: Channel, cx: &mut App) {
     if matches!(
         UpdateState::get(cx),
         UpdateState::Checking | UpdateState::Downloading(..)
-    ) || crate::update_quiet::downloading(cx)
+    ) || installing(cx)
+        || crate::update_quiet::downloading(cx)
     {
         return;
     }
@@ -669,8 +671,8 @@ pub(crate) fn checked(
     });
 }
 
-/// Download and swap in the new version in the background; progress and result go to
-/// [`UpdateState`].
+/// "Download & Install": downloads the new version, puts it in and restarts into it. Progress
+/// goes to [`UpdateState`].
 pub(crate) fn start_download(release: Release, cx: &mut App) {
     // Chosen by hand: a background download or its next try stops.
     crate::update_quiet::stop(cx);
@@ -700,7 +702,7 @@ pub(crate) fn start_download(release: Release, cx: &mut App) {
                     false
                 }
                 Err(Ok(exe)) => {
-                    UpdateState::set(cx, UpdateState::Ready(release.clone(), exe));
+                    install_now(release.clone(), exe, cx);
                     true
                 }
                 Err(Err(e)) => {
@@ -714,6 +716,21 @@ pub(crate) fn start_download(release: Release, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Puts in a downloaded update the user asked for and restarts into it, with the tabs that are
+/// open; while files are being copied or moved it waits for them. Also "Try again".
+pub(crate) fn install_now(release: Release, exe: PathBuf, cx: &mut App) {
+    UpdateState::set(cx, UpdateState::Ready(release, exe.clone()));
+    crate::update_quiet::after_ops(cx, move |cx| restart(&exe, cx));
+}
+
+/// Whether an update is going in and Gho restarts by itself: nothing left to press.
+pub(crate) fn installing(cx: &App) -> bool {
+    match UpdateState::get(cx) {
+        UpdateState::Ready(_, exe) => setup_running() || !crate::update_quiet::owns(&exe, cx),
+        _ => false,
+    }
 }
 
 /// Restart into the new version: launch the new exe (it waits for this process to exit), then quit.
@@ -749,6 +766,10 @@ pub(crate) fn restart(exe: &Path, cx: &mut App) {
 /// Whether an installer started by [`run_setup`] is still running, so a second click doesn't
 /// start another.
 static SETUP_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn setup_running() -> bool {
+    SETUP_RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// Marks an installer as running; `false` if one already is.
 pub(crate) fn claim_setup() -> bool {

@@ -638,8 +638,6 @@ update.weekly:
   en: Weekly
 update.off:
   en: "Off"
-update.check:
-  en: Check now
 update.checking:
   en: Checking…
 update.never_checked:
@@ -651,11 +649,25 @@ update.available:
 update.notes:
   en: What's new
 update.install:
-  en: Download and update
+  en: "Download & Install"
+update.downloading_pct:
+  en: "Downloading %{percent}%"
+update.amount:
+  en: "%{got} of %{total} MB"
+update.installing_short:
+  en: Installing…
+update.installing:
+  en: "Installing %{version}. Gho restarts by itself."
+update.restarts_itself:
+  en: "Gho restarts by itself"
+update.installing_after_ops:
+  en: "%{version} goes in when your file tasks finish"
+update.waiting_short:
+  en: Waiting for file tasks
 update.downloading:
   en: "Downloading %{version}: %{got} / %{total} MB"
 update.ready:
-  en: "%{version} downloaded; restart Gho to update"
+  en: "%{version} is downloaded. Restart Gho to update."
 update.ready_short:
   en: Restart to update
 update.restart:
@@ -669,7 +681,7 @@ update.rolled_back:
 update.setup_canceled:
   en: "the installer stopped before installing (for example, the Windows approval prompt was declined), so Gho stays on this version. Update again to retry."
 update.canceled:
-  en: "%{version} wasn't installed: the installer stopped before installing (for example, the Windows approval prompt was declined). Gho stays on this version."
+  en: "%{version} wasn't installed because its installer stopped early. Gho stays on this version."
 update.retry:
   en: Try again
 old_install.title:
@@ -699,7 +711,7 @@ update.cannot_replace:
 update.badge:
   en: Update
 update.notice_body:
-  en: "Nothing changes until you choose to update; the new version starts when Gho restarts"
+  en: "Gho restarts by itself when it's done, with your tabs still open."
 whats_new.title:
   en: "What's new"
 whats_new.desc:

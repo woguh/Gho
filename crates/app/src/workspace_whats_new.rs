@@ -150,9 +150,18 @@ impl WhatsNewPage {
             UpdateState::Downloading(r, got, total) if r.version == release.version => {
                 line(super::update_page::downloading_text(&r.version, got, total))
             }
-            UpdateState::Ready(r, exe) | UpdateState::Canceled(r, exe)
-                if r.version == release.version =>
-            {
+            UpdateState::Ready(r, _) if r.version == release.version && update::installing(cx) => {
+                line(super::update_page::installing_text(&r.version, cx))
+            }
+            UpdateState::Canceled(r, exe) if r.version == release.version => {
+                super::update_page::button(
+                    "whats-new-retry",
+                    t!("update.retry"),
+                    true,
+                    move |_, _, cx| update::install_now(r.clone(), exe.clone(), cx),
+                )
+            }
+            UpdateState::Ready(r, exe) if r.version == release.version => {
                 super::update_page::button(
                     "whats-new-restart",
                     t!("update.restart"),

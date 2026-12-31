@@ -2756,3 +2756,35 @@ fn enter_opens_every_selected_folder_in_a_tab(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("home menu");
     assert!(view.update(cx, |v, _| v.context_menu.is_some()));
 }
+
+/// A tab grows to show its folder's whole name, and a short name keeps the usual width. Switching
+/// tabs (the active one is bolder) doesn't move them, and many tabs share the room there is.
+#[gpui::test]
+fn a_tab_is_as_wide_as_its_name_needs(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    let (short, long) = (r"C:\ab", r"C:\Quarterly budget reports 2026");
+    fs.insert_dir(short, vec![file("a.txt", 1)]);
+    fs.insert_dir(long, vec![file("b.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, short);
+    ws.update_in(cx, |ws, window, cx| ws.sidebar_open_in_new_tab_for_test(p(long), window, cx));
+    cx.run_until_parked();
+    let width = |cx: &mut VisualTestContext, tab| cx.debug_bounds(tab).unwrap().size.width;
+    let (first, second) = (width(cx, "tab-0"), width(cx, "tab-1"));
+    let name = cx.update(|window, _| {
+        let text = "Quarterly budget reports 2026";
+        crate::explorer::text_width(text, crate::theme::fs_14(), crate::theme::FW_STRONG, window)
+    });
+    assert!(second > first, "{second:?} next to {first:?}");
+    assert!(second > name + crate::theme::scaled_px(80.), "room for {name:?} in {second:?}");
+
+    ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
+    cx.run_until_parked();
+    assert_eq!((width(cx, "tab-0"), width(cx, "tab-1")), (first, second));
+
+    for i in 0..12 {
+        let more = p(&format!(r"C:\Another long folder name {i}"));
+        ws.update_in(cx, |ws, window, cx| ws.sidebar_open_in_new_tab_for_test(more, window, cx));
+    }
+    cx.run_until_parked();
+    assert!(width(cx, "tab-1") < second, "they share the strip");
+}

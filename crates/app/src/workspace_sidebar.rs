@@ -2698,37 +2698,9 @@ impl Workspace {
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(theme::r_4())
             .cursor_pointer()
-            .relative()
-            .group("tab-close-hover")
-            .child(
-                div()
-                    .size(theme::icon_sm())
-                    .group_hover("tab-close-hover", gpui::Styled::invisible)
-                    .child(
-                        svg()
-                            .path(Icon::Close.path())
-                            .size(theme::icon_sm())
-                            .text_color(theme::text_muted()),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .invisible()
-                    .group_hover("tab-close-hover", gpui::Styled::visible)
-                    .child(
-                        svg()
-                            .path(Icon::Close.path())
-                            .size(theme::icon_sm())
-                            .text_color(theme::danger()),
-                    ),
-            )
+            .active(|s| s.opacity(0.75))
+            .map(crate::icon_motion::tab_close)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.close_tab(ix, window, cx);

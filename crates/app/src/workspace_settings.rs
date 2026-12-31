@@ -681,6 +681,11 @@ impl Workspace {
         self.settings_panel.as_ref().map(|p| p.accent_input.clone())
     }
 
+    /// Whether Settings › About is on screen.
+    pub(super) fn about_shown(&self) -> bool {
+        self.settings_open() && self.settings_panel.as_ref().is_some_and(|page| page.category == ABOUT)
+    }
+
     /// Shows a category by its title.
     #[cfg(test)]
     pub(crate) fn settings_category_for_test(&mut self, title: &str, cx: &mut Context<Self>) {
@@ -1748,7 +1753,7 @@ impl Workspace {
                 }),
             ],
             ABOUT => vec![
-                about_header().into(),
+                about_header(super::update_page::header_action(s, cx)).into(),
                 group(
                     Some(t!("settings.group_updates")),
                     {
@@ -2152,8 +2157,9 @@ fn nav_footer(cx: &mut Context<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
-/// About header: the app mark, the name and the full version.
-fn about_header() -> AnyElement {
+/// About header: the app mark, the name and the full version, and across from them the update
+/// button, which goes under them in a narrow window.
+fn about_header(update: Option<AnyElement>) -> AnyElement {
     div()
         .pt(theme::s_8())
         .pb(theme::s_16())
@@ -2164,35 +2170,55 @@ fn about_header() -> AnyElement {
         .child(crate::brand::about_mark())
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(theme::s_2())
                 .child(
                     div()
-                        .text_size(theme::fs_20())
-                        .font_weight(theme::FW_STRONG)
-                        .child("Gho"),
-                )
-                .child(
-                    div()
-                        .text_size(theme::fs_13())
-                        .child(t!("settings.about_tagline").into_owned()),
-                )
-                .child(
-                    div()
-                        .text_size(theme::fs_13())
-                        .text_color(theme::text_muted())
-                        .child(
-                            t!(
-                                "settings.version_line",
-                                version = crate::build_info::describe()
-                            )
-                            .into_owned(),
-                        ),
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(theme::s_24())
+                        .gap_y(theme::s_12())
+                        .child(about_version())
+                        .children(update),
                 )
                 .child(about_legal()),
         )
         .into_any_element()
+}
+
+fn about_version() -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w(theme::scaled_px(210.))
+        .flex()
+        .flex_col()
+        .gap(theme::s_2())
+        .child(
+            div()
+                .text_size(theme::fs_20())
+                .font_weight(theme::FW_STRONG)
+                .child("Gho"),
+        )
+        .child(
+            div()
+                .text_size(theme::fs_13())
+                .child(t!("settings.about_tagline").into_owned()),
+        )
+        .child(
+            div()
+                .text_size(theme::fs_13())
+                .text_color(theme::text_muted())
+                .child(
+                    t!(
+                        "settings.version_line",
+                        version = crate::build_info::describe()
+                    )
+                    .into_owned(),
+                ),
+        )
 }
 
 /// The license line under the version, with links to the source code and the license texts.

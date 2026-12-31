@@ -78,8 +78,8 @@ pub(super) fn drag_tab_action(pinned: bool) -> impl IntoElement {
         .justify_center()
         .child(
             gpui::svg()
-                .path(if pinned { Icon::Pin } else { Icon::Close }.path())
-                .size(theme::icon_sm())
+                .path(if pinned { Icon::Pin } else { Icon::TabClose }.path())
+                .size(if pinned { theme::icon_sm() } else { theme::icon() })
                 .text_color(theme::text_subtle()),
         )
 }

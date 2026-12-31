@@ -2,6 +2,18 @@
 
 What changed in each version of Gho, newest first.
 
+## Unreleased
+
+### Updates
+
+- **Download & Install** does the whole update: when the download is done, Gho installs it and restarts by itself with your tabs open. If files are still being copied or moved, it waits for them first.
+- Settings > About has one big update button at the top. It checks for updates, fills up while a new version downloads, and says what is going on underneath.
+
+### Tabs
+
+- Tabs grow to show a folder's whole name while there is room. They only get narrower, and cut names short, when many are open.
+- The close button on a tab has a crisper X. When you point at it, the X turns red and a small, faint red disc grows out of it. Both fold back when you move away.
+
 ## 2.2.2 (2026-12-31)
 
 ### Icons

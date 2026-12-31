@@ -368,6 +368,70 @@ fn a_declined_installer_keeps_the_notice_with_a_retry(cx: &mut TestAppContext) {
     );
 }
 
+/// "Download & Install" needs no second click: once downloaded, the update goes in and Gho
+/// restarts by itself. While files are being copied it waits for them and says so.
+#[gpui::test]
+fn a_chosen_update_goes_in_by_itself_after_file_operations(cx: &mut TestAppContext) {
+    use crate::op_center::OpCenter;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    cx.update(|_, cx| Workspace::pretend_build_for_test("0.3.0", Some(Channel::Stable), cx));
+    let dir = std::env::temp_dir().join(format!("gho-test-install-now-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("gho.exe");
+    std::fs::write(&exe, b"not a program").unwrap();
+    std::fs::write(dir.join("gho.exe.old"), b"the version that runs").unwrap();
+
+    let (id, _progress) = cx.update(|_, cx| OpCenter::begin(cx, "copy", None));
+    cx.update(|_, cx| crate::update::install_now(release("0.4.0"), exe.clone(), cx));
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| crate::update::installing(cx) && crate::update_quiet::restart_waiting(cx)));
+    assert!(cx.debug_bounds("update-notice").is_some(), "the card says what it waits for");
+    assert!(cx.debug_bounds("update-notice-restart").is_none(), "nothing to press");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"not a program", "not while files are copied");
+
+    cx.update(|_, cx| OpCenter::finish::<String>(cx, id, "copy", &Ok(crate::shell::OpOutcome::Done)));
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    // It started the new version by itself. This one isn't a program, so the old one came back.
+    assert!(matches!(cx.update(|_, cx| UpdateState::get(cx)), UpdateState::Failed(_)));
+    assert_eq!(std::fs::read(&exe).unwrap(), b"the version that runs");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The update button at the top of About stays in place and keeps its size through every step.
+#[gpui::test]
+fn the_about_page_has_one_update_button_for_every_step(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_settings_for_test(window, cx);
+        ws.settings_category_for_test(&t!("settings.about"), cx);
+    });
+    let exe = PathBuf::from(r"C:\t\gho-0.4.0-setup.exe");
+    let mut size = None;
+    for (state, button) in [
+        (UpdateState::Idle, "update-check"),
+        (UpdateState::Checking, "update-busy"),
+        (UpdateState::UpToDate, "update-check"),
+        (UpdateState::Available(release("0.4.0")), "update-install"),
+        (UpdateState::Downloading(release("0.4.0"), 40, 100), "update-busy"),
+        (UpdateState::Ready(release("0.4.0"), exe.clone()), "update-busy"),
+        (UpdateState::Canceled(release("0.4.0"), exe), "update-retry"),
+        (UpdateState::Failed("no network".into()), "update-check"),
+    ] {
+        cx.update(|_, cx| UpdateState::set_for_test(cx, state));
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(button).unwrap_or_else(|| panic!("no {button}"));
+        assert_eq!(*size.get_or_insert(bounds), bounds, "{button}");
+        assert!(cx.debug_bounds("update-notice").is_none(), "the page says it already");
+    }
+}
+
 /// "Restart now" when the new exe can't start (here: not a program at all; on real PCs often
 /// antivirus): the previous exe goes back in place, so Gho keeps working after it quits, and
 /// the page says why.

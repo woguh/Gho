@@ -62,6 +62,7 @@ icons![
     Drive => "drive" [0, 1, 2],
     NetDrive => "net-drive" [0, 1],
     Close => "close",
+    TabClose => "tab-close",
     Plus => "plus",
     GitHub => "github",
     Search => "search",

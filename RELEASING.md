@@ -24,4 +24,4 @@ Check the files in `dist`. For a manual release, use the exact commit that produ
 
 ## Verify updates
 
-[release.toml](release.toml) points Gho at `woguh/Gho`. From an earlier installation, open **Settings → About → Updates → Check now** and confirm that Gho offers the published version. Drafts stay hidden from the updater.
+[release.toml](release.toml) points Gho at `woguh/Gho`. From an earlier installation, open **Settings → About**, press **Check for updates** and confirm that Gho offers the published version. Drafts stay hidden from the updater.
