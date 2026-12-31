@@ -84,6 +84,8 @@ mod tests_columns;
 mod tests_commands;
 #[path = "tests_text_input_menu.rs"]
 mod text_input_menu;
+#[path = "tests_signal.rs"]
+mod signal;
 #[path = "tests_top_bar.rs"]
 mod top_bar;
 #[path = "tests_views.rs"]
@@ -1146,7 +1148,8 @@ impl gpui::Render for PaneHost {
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
         use gpui::{ParentElement as _, Styled as _};
-        let title = self.title.clone();
+        let mut title = self.title.clone();
+        title.report = self.view.read(cx).report(&self.view.downgrade(), cx);
         let row = self
             .view
             .update(cx, |e, cx| e.render_title_row(&title, None, window, cx));
@@ -2795,8 +2798,7 @@ fn purge_job(cx: &mut VisualTestContext) -> Option<(crate::op_center::JobState, 
 }
 
 /// Emptying the bin is Gho's own operation: after Gho's confirmation it runs in the background
-/// with a progress toast and an operation center entry, and Cancel in the toast stops it before
-/// the next item. What was already deleted is gone; the rest stays listed.
+/// with an operation center entry, whose Cancel stops it before the next item. What was already deleted is gone; the rest stays listed.
 #[gpui::test]
 fn emptying_the_bin_shows_progress_and_can_be_cancelled(cx: &mut TestAppContext) {
     use crate::op_center::JobState;
@@ -2814,7 +2816,9 @@ fn emptying_the_bin_shows_progress_and_can_be_cancelled(cx: &mut TestAppContext)
         purge_job(cx).map(|(state, ..)| state),
         Some(JobState::Running)
     );
-    assert!(cx.debug_bounds("toast-ops-action-0").is_some(), "Cancel");
+    // Cancel is in the top right button's list.
+    click_drawn(cx, "op-center");
+    assert!(cx.debug_bounds("op-center-cancel").is_some(), "Cancel");
 
     // One item goes; the bar moves (1 of 3).
     gate_tx.send(()).unwrap();
@@ -2827,7 +2831,7 @@ fn emptying_the_bin_shows_progress_and_can_be_cancelled(cx: &mut TestAppContext)
     assert_eq!(*shell.purged.lock(), ["a.txt"]);
 
     // Cancel: stops before the next item.
-    click_drawn(cx, "toast-ops-action-0");
+    click_drawn(cx, "op-center-cancel");
     for _ in 0..3 {
         gate_tx.send(()).unwrap();
     }
@@ -2843,14 +2847,14 @@ fn emptying_the_bin_shows_progress_and_can_be_cancelled(cx: &mut TestAppContext)
     assert_eq!(page.update(cx, |p, cx| p.status_for_test(cx)), cancelled);
     assert!(page.update(cx, |p, _| p.failure_for_test()).is_none());
     assert!(
-        cx.debug_bounds("toast-ops-action-0").is_none(),
-        "toast gone"
+        cx.debug_bounds("op-center-cancel").is_none(),
+        "nothing left to cancel"
     );
 }
 
-/// Items that can't be deleted (a file in use) don't stop the others. The error toast names them
+/// Items that can't be deleted (a file in use) don't stop the others. The error card names them
 /// and the program holding them, the operation center records the failure, the failed item stays
-/// in the bin, and Close dismisses the toast.
+/// in the bin, and Close dismisses the card.
 #[gpui::test]
 fn deleting_from_the_bin_reports_items_that_failed(cx: &mut TestAppContext) {
     use crate::op_center::JobState;
@@ -2888,9 +2892,9 @@ fn deleting_from_the_bin_reports_items_that_failed(cx: &mut TestAppContext) {
         purge_job(cx)
     );
 
-    click_drawn(cx, "recycle-error-action-0");
+    click_drawn(cx, "signal-close");
     assert!(page.update(cx, |p, _| p.failure_for_test()).is_none());
-    assert!(cx.debug_bounds("recycle-error-action-0").is_none());
+    assert!(cx.debug_bounds("signal-error").is_none());
 }
 
 /// Closing and reopening the page while the bin empties doesn't forget that it is emptying: the
@@ -2928,7 +2932,8 @@ fn reopening_the_bin_while_it_empties_keeps_it_busy(cx: &mut TestAppContext) {
     );
     let purging = t!("recycle.purging").into_owned();
     assert_eq!(page.update(cx, |p, cx| p.status_for_test(cx)), purging);
-    assert!(cx.debug_bounds("toast-ops-action-0").is_some(), "Cancel");
+    click_drawn(cx, "op-center");
+    assert!(cx.debug_bounds("op-center-cancel").is_some(), "Cancel");
 
     for _ in 0..2 {
         gate_tx.send(()).unwrap();
@@ -3481,7 +3486,7 @@ fn ctrl_z_undoes_the_last_file_op_but_not_in_text_boxes(cx: &mut TestAppContext)
         }])]
     );
     view.update(cx, |v, _| {
-        let undone = tn!("undo.done", 1, op = t!("op.recycle"));
+        let undone = tn!("undo.put_back", 1);
         assert_eq!(v.notice.as_deref(), Some(&*undone));
     });
     // Undo is listed in the progress center too.
@@ -3528,10 +3533,7 @@ fn recycling_offers_undo_on_the_notice_and_in_the_progress_center(cx: &mut TestA
     });
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let toast = cx.debug_bounds("toast-notice").expect("recycle toast");
-    let viewport = cx.update(|window, _| window.viewport_size());
-    assert!((toast.center().x - viewport.width / 2.).abs() <= gpui::px(1.));
-    assert!((toast.bottom() - (viewport.height - crate::theme::s_16())).abs() <= gpui::px(1.));
+    assert!(cx.debug_bounds("signal-note").is_some(), "told in the top right button");
     // Listed as moved to the Recycle Bin, not deleted, with the same undo.
     let job = cx.update(|_, cx| {
         crate::op_center::OpCenter::jobs(cx)
@@ -5243,7 +5245,13 @@ fn grid_view_loads_thumbnails_and_icons_without_blocking(cx: &mut TestAppContext
         (PathBuf::from(r"C:\pics\b.png"), MediaKind::Thumbnail),
     ];
     let deadline = Instant::now() + Duration::from_secs(20);
-    while loaded_media(&view, cx) != expected {
+    // The program's icon comes twice: small for the list it opened in, large for the grid.
+    let loaded_once = |cx: &mut VisualTestContext| {
+        let mut loaded = loaded_media(&view, cx);
+        loaded.dedup();
+        loaded
+    };
+    while loaded_once(cx) != expected {
         assert!(
             Instant::now() < deadline,
             "thumbnails not loaded: {:?}",
@@ -5253,9 +5261,8 @@ fn grid_view_loads_thumbnails_and_icons_without_blocking(cx: &mut TestAppContext
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(
-        shell.icons.lock().as_slice(),
-        [PathBuf::from(r"C:\pics\app.exe")],
+    assert!(
+        shell.icons.lock().iter().all(|path| path == Path::new(r"C:\pics\app.exe")),
         "only .exe/.lnk/.ico should get system icons"
     );
 
@@ -7500,6 +7507,30 @@ fn sidebar_size_is_independent_of_favorite_count(cx: &mut TestAppContext) {
     cx.simulate_click(reset.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(settings(cx).sidebar_icon_size, crate::settings::SIDEBAR_DEFAULT);
+}
+
+/// The Details icon size starts at 21 px, follows its slider in Settings, and the number beside
+/// the slider puts 21 px back.
+#[gpui::test]
+fn details_icon_size_has_a_slider_and_a_reset(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\s", vec![file("file", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\s");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\s"));
+    assert_eq!(settings(cx).details_icon_size, 21);
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(2400.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    let row = cx.debug_bounds("details-icon-size").expect("the slider");
+    let reset = cx.debug_bounds("reset-details-icons").expect("the number");
+    let end = gpui::point(reset.left() - crate::theme::s_16(), row.center().y);
+    cx.simulate_click(end, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let large = settings(cx).details_icon_size;
+    assert!(large > 32, "{large}");
+    click_drawn(cx, "reset-details-icons");
+    assert_eq!(settings(cx).details_icon_size, 21);
 }
 
 #[test]

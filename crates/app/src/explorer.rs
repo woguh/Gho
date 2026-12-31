@@ -75,6 +75,9 @@ mod path_bar;
 mod preview;
 #[path = "explorer_scope.rs"]
 pub(crate) mod scope;
+#[path = "explorer_signal.rs"]
+mod signal;
+pub(crate) use signal::{Failure, Report};
 #[path = "explorer_sizes.rs"]
 mod sizes;
 #[path = "explorer_topbar.rs"]
@@ -110,7 +113,7 @@ pub(crate) use ops::{
 #[cfg(test)]
 pub(crate) use ops::{changes_share_list, typing_problem};
 pub(crate) use view::{
-    bar, bar_style, caption_buttons, error_toast, file_art_image, ghost_button, kind_icon, kind_icon_for_extension, tooltip,
+    bar, bar_style, caption_buttons, file_art_image, ghost_button, item_art, kind_icon, kind_icon_for_extension, tooltip,
 };
 
 use crate::bench::{Bench, BenchStep};
@@ -837,16 +840,17 @@ pub(crate) struct Explorer {
     pub(crate) ops_open: bool,
     ops_scroll: gpui::ScrollHandle,
     ops_wheel: crate::wheel_scroll::WheelScroll,
-    /// Status bar message, e.g. "Copied 3 items".
+    /// Message for the top right button, e.g. "Copied 3 items" (`explorer_signal.rs`).
     pub(crate) notice: Option<String>,
     /// Notice counting down to auto-dismiss.
     notice_timer: Option<(String, Task<()>)>,
-    /// Text of the current notice if it reports a successful recycle.
-    recycled_notice: Option<String>,
-    /// The notice toast drawn last frame (text, offers Undo, centered).
-    notice_shown: Option<(String, bool, bool)>,
-    /// A notice toast that just went away, fading out.
-    pub(crate) closing_notice: Option<crate::motion::Leaving<(String, bool, bool)>>,
+    /// What the notice with this text is about, for its icon (see [`Explorer::say`]).
+    notice_cue: Option<(String, crate::icon_motion::Cue)>,
+    /// Counts what was said, so the same words again are told as news.
+    notice_serial: u64,
+    /// The operation center's id for a small operation (a rename) that takes long, listed only so
+    /// it can be seen and cancelled.
+    slow_op: Option<u64>,
     /// Undo offered on the notice: the notice text it belongs to and the undo id. Ignored once
     /// the notice shows something else.
     pub(crate) notice_undo: Option<(String, u64)>,
@@ -1214,9 +1218,9 @@ impl Explorer {
             ops_wheel: Default::default(),
             notice: None,
             notice_timer: None,
-            recycled_notice: None,
-            notice_shown: None,
-            closing_notice: None,
+            notice_cue: None,
+            notice_serial: 0,
+            slow_op: None,
             notice_undo: None,
             places: Vec::new(),
             pane: PaneInfo::default(),
@@ -3351,14 +3355,14 @@ impl Explorer {
 
     /// Split panes are half width, so they use compact density.
     pub(crate) fn row_height(&self) -> Pixels {
-        if self.pane.split {
-            return theme::h_row_compact();
-        }
-        match self.density {
+        let height = match self.density {
+            _ if self.pane.split => theme::h_row_compact(),
             Density::Compact => theme::h_row_compact(),
             Density::Standard => theme::h_row(),
             Density::Comfortable => theme::h_row_comfortable(),
-        }
+        };
+        // Large icons (Settings) make room for themselves; the default fits the compact height.
+        height.max(crate::prefs::details_icon() + theme::s_6())
     }
 
     fn page_rows(&self, window: &Window) -> usize {

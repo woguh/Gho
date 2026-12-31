@@ -18,6 +18,10 @@ use gpui::{
 };
 
 use super::{AppEvent, Explorer, spawn_thread};
+use crate::icon_motion::Cue;
+
+/// When an operation that isn't listed is listed after all, so it can be seen and cancelled
+const SLOW_OP: std::time::Duration = std::time::Duration::from_millis(700);
 use crate::shell::{ClipboardFiles, FileOp, OpOutcome, OpProgress, ShellError, Undo};
 use crate::text_input::{InputEvent, TextInput};
 
@@ -793,11 +797,11 @@ impl Explorer {
                 if cut {
                     cx.set_global(CutMarks { seq, parent, names });
                 }
-                self.notice = Some(if cut {
-                    tn!("clip.cut", count).into_owned()
+                if cut {
+                    self.say(Cue::Cut, tn!("clip.cut", count).into_owned());
                 } else {
-                    tn!("clip.copied", count).into_owned()
-                });
+                    self.say(Cue::Copied, tn!("clip.copied", count).into_owned());
+                }
             }
             Err(e) => self.error = Some(t!("clip.failed", error = e).into_owned()),
         }
@@ -946,7 +950,7 @@ impl Explorer {
             .map(|(p, _)| p)
             .collect();
         if !sources.is_empty() && sources.iter().all(|p| p.parent() == Some(dest.as_path())) {
-            self.notice = Some(t!("ops.same_folder").into_owned());
+            self.say(Cue::Note, t!("ops.same_folder").into_owned());
             cx.notify();
             return;
         }
@@ -1646,7 +1650,7 @@ impl Explorer {
 
     fn redo_by_id(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
         let Some(entry) = id.and_then(|id| RedoStack::take(cx, id)) else {
-            self.notice = Some(t!("redo.nothing").into_owned());
+            self.say(Cue::Note, t!("redo.nothing").into_owned());
             cx.notify();
             return;
         };
@@ -1678,7 +1682,7 @@ impl Explorer {
 
     fn undo_by_id(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
         let Some(entry) = id.and_then(|id| UndoHistory::take(cx, id)) else {
-            self.notice = Some(t!("undo.nothing").into_owned());
+            self.say(Cue::Note, t!("undo.nothing").into_owned());
             cx.notify();
             return;
         };
@@ -1736,7 +1740,9 @@ impl Explorer {
             let (id, progress) = crate::op_center::OpCenter::begin(cx, verb, subject);
             (Some(id), progress)
         } else {
-            (None, Arc::new(crate::shell::OpProgress::default()))
+            let progress = Arc::new(crate::shell::OpProgress::default());
+            self.list_when_slow(&progress, verb, subject, cx);
+            (None, progress)
         };
         if listed {
             let _ = progress.transfer.events.set(self.events_tx.clone());
@@ -1745,7 +1751,33 @@ impl Explorer {
         (job, progress)
     }
 
-    /// The error toast for a failed operation, with Retry (also in the operation center) when
+    /// Small operations (a rename, a new folder) aren't listed: they are over before one could
+    /// look. One that takes long, on a slow network drive, is listed until it ends.
+    fn list_when_slow(
+        &mut self,
+        progress: &Arc<crate::shell::OpProgress>,
+        verb: &'static str,
+        subject: Option<(String, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        let progress = Arc::clone(progress);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLOW_OP).await;
+            let _ = this.update(cx, |this, cx| {
+                let running = this
+                    .op_progress
+                    .as_ref()
+                    .is_some_and(|(now, _)| Arc::ptr_eq(now, &progress));
+                if running && this.slow_op.is_none() {
+                    let id = crate::op_center::OpCenter::adopt(cx, verb, subject, &progress);
+                    this.slow_op = Some(id);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The error for a failed operation, with Retry (also in the operation center) when
     /// trying again can help.
     fn show_op_failure(
         &mut self,
@@ -1827,6 +1859,9 @@ impl Explorer {
         self.ops_running = self.ops_running.saturating_sub(1);
         if self.ops_running == 0 {
             self.op_progress = None;
+            if let Some(id) = self.slow_op.take() {
+                crate::op_center::OpCenter::forget(cx, id);
+            }
         }
         // Delete, copy and move change free space, so refresh the sidebar capacity bars.
         self.refresh_disk_space();
@@ -1855,7 +1890,11 @@ impl Explorer {
             crate::op_center::OpCenter::set_undo(cx, job, undo);
         }
         if let (Some((original, count)), Ok(OpOutcome::Done)) = (follow.undid, &result) {
-            self.notice = Some(tn!("undo.done", count, op = t!(original)).into_owned());
+            let text = match original {
+                "op.recycle" | "op.move" => tn!("undo.put_back", count),
+                _ => tn!("undo.done", count, op = t!(original)),
+            };
+            self.say(Cue::Undone, text.into_owned());
         }
         // Undone completely: Ctrl+Y can redo it.
         if let (Some(redo), Ok(OpOutcome::Done)) = (follow.redo.clone(), &result) {
@@ -1866,17 +1905,19 @@ impl Explorer {
             }
         }
         if let (Some(original), Ok(OpOutcome::Done)) = (follow.redone, &result) {
-            self.notice = Some(t!("redo.done", op = t!(original)).into_owned());
+            self.say(Cue::Redone, t!("redo.done", op = t!(original)).into_owned());
         }
         if follow.handed_off && result.is_ok() {
-            self.notice = Some(t!("teracopy.handed_off").into_owned());
+            self.say(Cue::Note, t!("teracopy.handed_off").into_owned());
         }
         if let (Some(announce), Ok(OpOutcome::Done)) = (follow.announce, &result) {
             let text = announce.text();
-            self.recycled_notice = matches!(announce, Announce::Recycled(_)).then(|| text.clone());
-            self.notice_timer = None;
             self.notice_undo = undo_id.map(|id| (text.clone(), id));
-            self.notice = Some(text);
+            let cue = match announce {
+                Announce::Recycled(_) => Cue::Recycled,
+                Announce::MovedToNewFolder(_) => Cue::Moved,
+            };
+            self.say(cue, text);
         }
         let here = follow.dest.is_none() || follow.dest.as_deref() == self.current_path();
         // Servers send no change notifications: relist to show what the operation changed.
@@ -1923,7 +1964,7 @@ impl Explorer {
             Err(e) => self.show_op_failure(verb, &e, follow.op.as_deref(), follow.job, cx),
             Ok(OpOutcome::Cancelled) => {
                 self.scroll_to_cursor = None;
-                self.notice = Some(t!("ops.cancelled", op = t!(verb)).into_owned());
+                self.say(Cue::Cancelled, t!("ops.cancelled", op = t!(verb)).into_owned());
             }
             Ok(OpOutcome::Done) if here => {
                 if !follow.select.is_empty() {

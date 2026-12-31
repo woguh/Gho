@@ -549,6 +549,7 @@ impl Workspace {
             .gap(theme::s_2())
             // The tab names the page, as in Settings.
             .child(self.render_tab_strip(window, cx))
+            .children(self.page_signal(window, cx))
             .child(crate::explorer::caption_buttons(window));
         Some(
             div()

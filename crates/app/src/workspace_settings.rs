@@ -136,6 +136,7 @@ pub(super) struct SettingsPage {
     /// Slides from one category to the next.
     nav_highlight: super::sidebar::SidebarHighlight,
     icon_drag: std::rc::Rc<std::cell::Cell<bool>>,
+    details_icon_drag: std::rc::Rc<std::cell::Cell<bool>>,
     transparency_drag: Rc<std::cell::Cell<bool>>,
     blur_drag: Rc<std::cell::Cell<bool>>,
     glass_drag: [Rc<std::cell::Cell<bool>>; crate::liquid_glass::Area::ALL.len()],
@@ -541,6 +542,7 @@ impl Workspace {
             dropdown_buttons: Rc::default(),
             nav_highlight: super::sidebar::SidebarHighlight::default(),
             icon_drag: std::rc::Rc::default(),
+            details_icon_drag: std::rc::Rc::default(),
             transparency_drag: Rc::default(),
             blur_drag: Rc::default(),
             glass_drag: Default::default(),
@@ -1362,6 +1364,7 @@ impl Workspace {
                 )
             })
             .child(tabs)
+            .children(self.page_signal(window, cx))
             .child(crate::explorer::caption_buttons(window))
     }
 
@@ -1422,6 +1425,7 @@ impl Workspace {
                                 |st, v| st.density = v,
                             ),
                         ),
+                        details_icons(s, page, window),
                     ],
                 ),
                 group(Some(t!("settings.group_frame")), {
@@ -3824,37 +3828,79 @@ fn font_card(s: &Settings, page: &SettingsPage, ui: &Ui, cx: &App) -> AnyElement
 }
 
 fn sidebar_icons(s: &Settings, page: &SettingsPage, window: &Window) -> AnyElement {
-    let value = s.sidebar_icon_size.clamp(16, 36);
-    let slider = crate::slider::slider_with_mark(
-        f32::from(value - 16) / 20.,
-        Some(f32::from(crate::settings::SIDEBAR_DEFAULT - 16) / 20.),
-        Rc::clone(&page.icon_drag),
-        Rc::new(|fraction, _, cx| {
-            let size = 16 + (fraction.clamp(0., 1.) * 20.).round() as u8;
+    size_slider(
+        ("sidebar-icon-size", "reset-sidebar-icons"),
+        (t!("settings.sidebar_icons"), t!("settings.sidebar_reset")),
+        s.sidebar_icon_size,
+        (16, 36),
+        crate::settings::SIDEBAR_DEFAULT,
+        &page.icon_drag,
+        |size, cx| {
             SettingsStore::global(cx).update(cx, |store, cx| store.set_sidebar_icon_size(size, cx));
+        },
+        window,
+    )
+}
+
+/// Size of file and folder icons in the Details view.
+fn details_icons(s: &Settings, page: &SettingsPage, window: &Window) -> AnyElement {
+    size_slider(
+        ("details-icon-size", "reset-details-icons"),
+        (t!("settings.details_icons"), t!("settings.details_icons_reset")),
+        s.details_icon_size,
+        crate::settings::DETAILS_ICON_RANGE,
+        crate::settings::DETAILS_ICON_DEFAULT,
+        &page.details_icon_drag,
+        |size, cx| {
+            SettingsStore::global(cx)
+                .update(cx, |store, cx| store.update(|s| s.details_icon_size = size, cx));
+        },
+        window,
+    )
+}
+
+/// A row with a slider for an icon size in pixels, marked at its default. The number beside it
+/// puts the default back. `ids` and `texts` are the slider's and the number's.
+#[allow(clippy::too_many_arguments, reason = "two callers, each argument named there")]
+fn size_slider(
+    ids: (&'static str, &'static str),
+    texts: (Cow<'static, str>, Cow<'static, str>),
+    value: u8,
+    (low, high): (u8, u8),
+    default: u8,
+    drag: &Rc<std::cell::Cell<bool>>,
+    set: fn(u8, &mut App),
+    window: &Window,
+) -> AnyElement {
+    let value = value.clamp(low, high);
+    let span = f32::from(high - low);
+    let (title, reset) = texts;
+    let slider = crate::slider::slider_with_mark(
+        f32::from(value - low) / span,
+        Some(f32::from(default - low) / span),
+        Rc::clone(drag),
+        Rc::new(move |fraction, _, cx| {
+            set(low + (fraction.clamp(0., 1.) * span).round() as u8, cx);
         }),
     )
     .w((window.viewport_size().width * 0.20).clamp(theme::scaled_px(96.), slider_w()));
     card(
-        t!("settings.sidebar_icons"),
+        title.clone(),
         None,
         div()
-            .id("sidebar-icon-size")
-            .debug_selector(|| "sidebar-icon-size".to_owned())
-            .a11y(
-                gpui::Role::Slider,
-                format!("{} {value} px", t!("settings.sidebar_icons")),
-            )
+            .id(ids.0)
+            .debug_selector(move || ids.0.to_owned())
+            .a11y(gpui::Role::Slider, format!("{title} {value} px"))
             .flex()
             .items_center()
             .gap(theme::s_12())
             .child(slider)
             .child(
                 div()
-                    .id("reset-sidebar-icons")
-                    .debug_selector(|| "reset-sidebar-icons".to_owned())
-                    .a11y_button(t!("settings.sidebar_reset"))
-                    .tooltip(super::tooltip(t!("settings.sidebar_reset").into_owned()))
+                    .id(ids.1)
+                    .debug_selector(move || ids.1.to_owned())
+                    .a11y_button(reset.clone())
+                    .tooltip(super::tooltip(reset.into_owned()))
                     .w(theme::scaled_px(50.))
                     .py(theme::s_4())
                     .rounded(theme::r_4())
@@ -3863,11 +3909,7 @@ fn sidebar_icons(s: &Settings, page: &SettingsPage, window: &Window) -> AnyEleme
                     .text_color(theme::text())
                     .cursor_pointer()
                     .hover(|d| d.bg(theme::wash()))
-                    .on_click(|_, _, cx| {
-                        SettingsStore::global(cx).update(cx, |store, cx| {
-                            store.set_sidebar_icon_size(crate::settings::SIDEBAR_DEFAULT, cx);
-                        });
-                    })
+                    .on_click(move |_, _, cx| set(default, cx))
                     .child(format!("{value} px")),
             )
             .into_any_element(),

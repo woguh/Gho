@@ -2,7 +2,7 @@
 //! Adapted from AnimateIcons (see assets/AnimateIcons-LICENSE.txt).
 use crate::{assets::Icon, motion, theme};
 use gpui::{
-    App, Div, Entity, Hsla, Pixels, Rgba, Stateful, TransformationMatrix as Matrix, Window, canvas,
+    App, Bounds, Div, Entity, Hsla, Pixels, Rgba, Stateful, TransformationMatrix as Matrix, Window, canvas,
     point, prelude::*, radians, size, svg,
 };
 use std::{
@@ -11,12 +11,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "icon_motion_cue.rs"]
+mod cue;
+pub(crate) use cue::{Cue, cue_icon};
+
 const fn duration_ms(icon: Icon) -> u64 {
     use Icon::*;
     match icon {
         Trash => 900,
         Settings | KfDownload => 600,
-        Refresh | Cut | Copy | KfMusic | Drive | Theme | Terminal | Cloud | Info => 450,
+        Refresh | Cut | Copy | KfMusic | Drive | Theme | Terminal | Cloud | Info
+        | SymStar | SymHeart | SymGame | SymWork | SymBook | SymRocket => 450,
+        FolderFront | SymCode => 400,
         ArrowLeft | ArrowRight | ArrowUp | Plus => 280,
         Search | Pin | Rename | ViewGrid | ViewPictures | ViewList | KfDocuments | KfVideos | More | Menu | Bolt | Power
         | OpenWith | GitHub => 400,
@@ -64,6 +70,11 @@ pub(crate) fn place(button: Button, icon: Icon, edge: Pixels, color: Rgba) -> Bu
         _ => (color, None),
     };
     control(button, icon, edge, line, None, fill, |_, _, _| {})
+}
+
+/// The folder artwork in a folder's own colors, back and front: its front half opens.
+pub(crate) fn folder(button: Button, edge: Pixels, (back, front): (Rgba, Rgba)) -> Button {
+    control(button, Icon::FolderFront, edge, front, None, Some((Icon::FolderBack, back)), |_, _, _| {})
 }
 
 pub(crate) fn attach(
@@ -155,7 +166,7 @@ fn control(
                     .into();
                     // No clock queries, transforms, or frame requests for resting icons.
                     let progress = state.start.and_then(|_| {
-                        if cx.reduce_motion() || !window.is_window_active() {
+                        if cx.reduce_motion() || !in_use(window, cx) {
                             state.start = None;
                             None
                         } else {
@@ -187,27 +198,8 @@ fn control(
                         return;
                     };
                     window.request_animation_frame();
-                    let scale = window.scale_factor();
-                    let origin = bounds.origin.scale(scale);
-                    let unit = (bounds.size.width / 24.).scale(scale);
-                    let mut paint = |path: &'static str, p: Pose, mut tint: Hsla| {
-                        if p.alpha <= 0. {
-                            return;
-                        }
-                        let shift = point(unit * p.dx, unit * p.dy);
-                        let mut m = Matrix::unit().translate(shift);
-                        if p.angle != 0. || p.sx != 1. || p.sy != 1. {
-                            let pivot = origin + point(unit * p.x, unit * p.y);
-                            m = m.translate(pivot);
-                            if p.angle != 0. {
-                                m = m.rotate(radians(p.angle.to_radians()));
-                            }
-                            m = m
-                                .scale(size(p.sx, p.sy))
-                                .translate(point(pivot.x * -1., pivot.y * -1.));
-                        }
-                        tint.a *= p.alpha;
-                        let _ = window.paint_svg(bounds, path.into(), None, m, tint, cx);
+                    let mut paint = |path: &'static str, p: Pose, tint: Hsla| {
+                        paint_pose(bounds, path, p, tint, window, cx);
                     };
                     if let Some((mask, tint)) = fill {
                         let pose = match icon {
@@ -251,6 +243,42 @@ fn control(
             .size(edge)
             .flex_none(),
         )
+}
+
+/// Whether Gho is the program in use. A menu's window is never the active one itself: it is open
+/// only while the window it belongs to is.
+fn in_use(window: &Window, cx: &App) -> bool {
+    window.is_window_active() || cx.active_window().is_some()
+}
+
+/// One layer of an icon drawn in `bounds`, moved, turned and scaled by `p`.
+fn paint_pose(
+    bounds: Bounds<Pixels>,
+    path: &'static str,
+    p: Pose,
+    mut tint: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if p.alpha <= 0. {
+        return;
+    }
+    let scale = window.scale_factor();
+    let origin = bounds.origin.scale(scale);
+    let unit = (bounds.size.width / 24.).scale(scale);
+    let mut m = Matrix::unit().translate(point(unit * p.dx, unit * p.dy));
+    if p.angle != 0. || p.sx != 1. || p.sy != 1. {
+        let pivot = origin + point(unit * p.x, unit * p.y);
+        m = m.translate(pivot);
+        if p.angle != 0. {
+            m = m.rotate(radians(p.angle.to_radians()));
+        }
+        m = m
+            .scale(size(p.sx, p.sy))
+            .translate(point(pivot.x * -1., pivot.y * -1.));
+    }
+    tint.a *= p.alpha;
+    let _ = window.paint_svg(bounds, path.into(), None, m, tint, cx);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -488,6 +516,47 @@ fn pose(icon: Icon, i: usize, t: f32) -> Pose {
             p.dy = bump(-2., 0.4);
             p.sy = keys(t, [0.35, 0.7], [1., 1.06, 0.95, 1.], smooth);
         }
+        // The front half tips open, hinged at the bottom.
+        FolderFront => {
+            p.y = 20.;
+            p.sy = keys(t, [0.4, 0.75], [1., 0.72, 1.04, 1.], smooth);
+        }
+        SymStar => {
+            p.y = 12.4;
+            p.angle = 360. * smooth(t);
+            p.sx = keys(t, [0.35, 0.7], [1., 0.8, 1.12, 1.], smooth);
+            p.sy = p.sx;
+        }
+        // Two beats, the second one softer.
+        SymHeart => {
+            p.sx = 1. + beats(t, 0.2, -0.04, 0.12);
+            p.sy = p.sx;
+        }
+        // The controller rocks, and its two buttons blink one after the other.
+        SymGame => {
+            p.angle = beats(t, -10., 8., -4.);
+            if i > 1 {
+                p.alpha = 1. - pulse(offset(t, i - 2, 0.35, 2));
+            }
+        }
+        SymCode if i > 0 => {
+            let out = bump(1.8, -0.5);
+            p.dx = if i == 1 { -out } else { out };
+        }
+        // Swings from its handle.
+        SymWork => {
+            p.y = 4.;
+            p.angle = beats(t, -12., 9., -4.);
+        }
+        // Closes toward the spine and falls open again.
+        SymBook => p.sx = keys(t, [0.4, 0.75], [1., 0.45, 1.06, 1.], smooth),
+        SymRocket => {
+            p.dy = keys(t, [0.45, 0.8], [0., -2.6, 0.5, 0.], smooth);
+            if i == 1 {
+                p.y = 18.;
+                p.sy = keys(t, [0.45, 0.8], [1., 2., 0.8, 1.], smooth);
+            }
+        }
         Menu if i > 0 => {
             p.x = 7.5;
             p.sx = 1. - 0.6 * pulse(offset(t, i - 1, 0.16, 3));
@@ -637,6 +706,14 @@ mod tests {
         Icon::NetDrive,
         Icon::Cloud,
         Icon::GitHub,
+        Icon::FolderFront,
+        Icon::SymStar,
+        Icon::SymHeart,
+        Icon::SymGame,
+        Icon::SymCode,
+        Icon::SymWork,
+        Icon::SymBook,
+        Icon::SymRocket,
     ];
 
     #[test]

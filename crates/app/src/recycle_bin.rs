@@ -3,8 +3,7 @@
 //! Lists the recycle bins of all drives: name, original location, deletion date, size. Restore or
 //! permanently delete the selection, restore all, or empty. Permanent delete always asks first
 //! (Gho's own dialog) and then runs as Gho's own operation, with no Windows dialogs: progress and
-//! Cancel in a toast, listed in the operation center, items that fail named in an error toast while
-//! the rest go. Name conflicts on restore are left to Windows. Listing, restore and delete run in
+//! Cancel in the operation center, items that fail named below its button while the rest go. Name conflicts on restore are left to Windows. Listing, restore and delete run in
 //! the background.
 
 use std::collections::BTreeSet;
@@ -27,14 +26,14 @@ use arke_core::{Entry, EntryKind};
 
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::{Explorer, Services, kind_icon_for_extension, spawn_thread};
+use crate::explorer::{Explorer, Failure, Services, item_art, kind_icon_for_extension, spawn_thread};
 use crate::media::{MediaKey, MediaStore};
 use crate::op_center::OpCenter;
 use crate::scrollbar::ScrollbarDrag;
 use crate::shell::{OpOutcome, OpProgress, RecycledItem, Shell, ShellError};
 use crate::theme;
 
-/// Permanent delete's name in the operation center and its toast (locale key)
+/// Permanent delete's name in the operation center (locale key)
 const PURGE_VERB: &str = "op.delete_permanently";
 
 actions!(
@@ -238,14 +237,6 @@ impl RecycleBin {
     /// The restore or permanent delete running now, from this page or an earlier one.
     fn busy(cx: &App) -> Option<Job> {
         cx.try_global::<Running>()?.0.as_ref().map(|(job, _)| *job)
-    }
-
-    /// Progress of the permanent delete running now (drawn as a toast, with Cancel).
-    fn progress(cx: &App) -> Option<Arc<OpProgress>> {
-        match &cx.try_global::<Running>()?.0 {
-            Some((Job::Purge, progress)) => Some(Arc::clone(progress)),
-            _ => None,
-        }
     }
 
     /// Reload the listing in the background. Selection is kept by item.
@@ -495,7 +486,7 @@ impl RecycleBin {
 
     /// Restore or permanently delete in the background, then reload and report the count in the
     /// command bar. A permanent delete is Gho's own (no Windows dialogs): it is listed in the
-    /// operation center and shows a progress toast with Cancel; failures stay in an error toast.
+    /// operation center with its progress and Cancel; failures stay below its button until closed.
     fn run(&mut self, job: Job, items: Vec<RecycledItem>, cx: &mut Context<Self>) {
         if items.is_empty() || Self::busy(cx).is_some() {
             return;
@@ -621,7 +612,7 @@ impl RecycleBin {
 
     #[cfg(test)]
     pub(crate) fn purging_for_test(cx: &App) -> bool {
-        Self::progress(cx).is_some()
+        Self::busy(cx) == Some(Job::Purge)
     }
 
     #[cfg(test)]
@@ -720,7 +711,7 @@ impl Render for RecycleBin {
                 d.child(self.render_header(wide, cx))
             })
             .child(body)
-            .children(self.render_toasts(cx))
+
             .children(self.render_menu(window, cx))
             .children(self.render_ask(cx))
     }
@@ -758,38 +749,15 @@ impl RecycleBin {
         }
     }
 
-    /// Bottom right, like the file list's: the running permanent delete (progress, Cancel) and
-    /// what failed (Close).
-    fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let mut toasts: Vec<AnyElement> = Vec::new();
-        if let Some(progress) = &Self::progress(cx) {
-            toasts.push(Explorer::op_toast(progress, PURGE_VERB, cx));
-        }
-        if let Some(failure) = &self.failure {
-            toasts.push(crate::explorer::error_toast(
-                "recycle-error",
-                failure.to_string(),
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.failure = None;
-                    cx.notify();
-                }),
-            ));
-        }
-        if toasts.is_empty() {
-            return None;
-        }
-        Some(
-            div()
-                .absolute()
-                .right(theme::s_16())
-                .bottom(theme::s_16())
-                .w(crate::theme::scaled_px(360.))
-                .flex()
-                .flex_col()
-                .gap(theme::s_8())
-                .children(toasts)
-                .into_any_element(),
-        )
+    /// What failed, for the top right button; `me` is this page.
+    pub(crate) fn failure(&self, me: &Entity<Self>) -> Option<Failure> {
+        let me = me.downgrade();
+        Some(Failure::new(self.failure.as_ref()?.to_string(), move |_, cx| {
+            let _ = me.update(cx, |this, cx| {
+                this.failure = None;
+                cx.notify();
+            });
+        }))
     }
 
     /// Command bar: status on the left, actions on the right.
@@ -1042,7 +1010,13 @@ impl RecycleBin {
                 // (columns aligned with the header).
                 let label = || item_a11y_label(item, &deleted, &size);
                 let visual = thumbnails.get(offset).and_then(Clone::clone).map_or_else(
-                    || kind_icon_for_extension(kind, &ext, if grid { tile.icon } else { theme::icon() }),
+                    || {
+                        if grid {
+                            item_art(kind, &ext, tile.image)
+                        } else {
+                            kind_icon_for_extension(kind, &ext, theme::icon())
+                        }
+                    },
                     |thumbnail| {
                         img(thumbnail)
                             .size(tile.image)

@@ -108,6 +108,9 @@ icons![
     KfMusic => "kf-music" [0, 1, 2],
     KfVideos => "kf-videos" [0, 1],
     Folder => "folder",
+    // The folder artwork's two halves, for `icon_motion::folder`
+    FolderBack => "folder-back",
+    FolderFront => "folder-front",
     // Tint layers under colored place icons (`theme::place_tint`), see `tinted`
     KfHomeFill => "kf-home-fill",
     KfUserFill => "kf-user-fill",
@@ -170,11 +173,11 @@ icons![
     // Symbols for a folder in the sidebar (`folder_look.rs`), with their soft fill
     SymStar => "sym-star",
     SymHeart => "sym-heart",
-    SymGame => "sym-game",
-    SymCode => "sym-code",
+    SymGame => "sym-game" [0, 1, 2, 3],
+    SymCode => "sym-code" [0, 1, 2],
     SymWork => "sym-work",
     SymBook => "sym-book",
-    SymRocket => "sym-rocket",
+    SymRocket => "sym-rocket" [0, 1],
 ];
 
 impl Icon {

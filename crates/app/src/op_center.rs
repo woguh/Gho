@@ -1,9 +1,10 @@
 //! Operation center: file operations (copy, move, delete) tracked in one place, shared by all
 //! windows and tabs.
 //!
-//! The bottom-right toast only says "working" and "just finished"; this keeps the list. Each
-//! running job has progress, speed, time left and cancel; finished jobs keep their result (count,
-//! duration, failure reasons) for later. Memory only, gone when Gho quits.
+//! The button in the title row shows how far the running ones are, and says for a moment what the
+//! last one did (`explorer_signal.rs`); its list has the rest. Each running job has progress,
+//! speed, time left and cancel; finished jobs keep their result (count, duration, failure reasons)
+//! for later. Memory only, gone when Gho quits.
 
 use std::collections::VecDeque;
 
@@ -18,6 +19,8 @@ use crate::shell::{OpOutcome, OpProgress};
 
 /// Finished jobs kept
 const HISTORY_MAX: usize = 20;
+/// How long the title row says what the last job did
+const LATEST_TTL: Duration = Duration::from_secs(6);
 /// Progress poll interval (redraw, speed)
 const TICK: Duration = Duration::from_millis(200);
 /// Speed averages over this window
@@ -156,6 +159,26 @@ impl Job {
         }
     }
 
+    /// What a finished job did, in a few words: "Moved 3 items".
+    pub(crate) fn headline(&self) -> String {
+        let count = self.subject.as_ref().map_or_else(
+            || usize::try_from(self.done_items()).unwrap_or(usize::MAX),
+            |(_, count)| *count,
+        );
+        match (&self.state, self.verb) {
+            (JobState::Failed(_), verb) => t!("ops.did_fail", op = t!(verb)),
+            (JobState::Cancelled, verb) => t!("ops.cancelled", op = t!(verb)),
+            (_, "op.recycle") => tn!("notice.recycled", count),
+            (_, "op.delete_permanently") => tn!("ops.did_delete", count),
+            (_, "op.move") => tn!("ops.did_move", count),
+            (_, "op.undo") => t!("ops.did_undo"),
+            (_, "op.compress") => tn!("ops.did_compress", count),
+            (_, "op.extract") => t!("ops.did_extract"),
+            _ => tn!("ops.did_copy", count),
+        }
+        .into_owned()
+    }
+
     /// Line below the title: progress, speed, time left, or the final result.
     pub(crate) fn detail(&self) -> String {
         let items = usize::try_from(self.done_items()).unwrap_or(usize::MAX);
@@ -275,6 +298,8 @@ pub(crate) struct OpCenter {
     ticking: bool,
     /// Something finished while the list was closed: mark the button (`true` if anything failed)
     unseen: Option<bool>,
+    /// The job that finished last, for as long as the title row says so ([`LATEST_TTL`])
+    latest: Option<u64>,
 }
 
 impl Global for OpCenter {}
@@ -287,6 +312,16 @@ impl OpCenter {
         subject: Option<(String, usize)>,
     ) -> (u64, Arc<OpProgress>) {
         let progress = Arc::new(OpProgress::default());
+        (Self::adopt(cx, verb, subject, &progress), progress)
+    }
+
+    /// Lists an operation that is running already, with its progress: returns its id.
+    pub(crate) fn adopt(
+        cx: &mut App,
+        verb: &'static str,
+        subject: Option<(String, usize)>,
+        progress: &Arc<OpProgress>,
+    ) -> u64 {
         let center = cx.default_global::<Self>();
         center.next_id += 1;
         let id = center.next_id;
@@ -294,7 +329,7 @@ impl OpCenter {
             id,
             verb,
             subject,
-            progress: Arc::clone(&progress),
+            progress: Arc::clone(progress),
             started: Instant::now(),
             state: JobState::Running,
             undo: None,
@@ -324,7 +359,7 @@ impl OpCenter {
             })
             .detach();
         }
-        (id, progress)
+        id
     }
 
     /// Job done (or canceled, failed). `verb` may be more specific than at start (paste turns out
@@ -352,11 +387,31 @@ impl OpCenter {
             };
             let failed = matches!(job.state, JobState::Failed(_));
             center.unseen = Some(center.unseen.unwrap_or(false) || failed);
+            center.latest = Some(id);
             center.trim();
         });
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(LATEST_TTL).await;
+            cx.update(|cx| Self::forget_latest(cx, id));
+        })
+        .detach();
     }
 
-    /// The finished job can be undone with this undo history id.
+    /// The job that finished a moment ago.
+    pub(crate) fn latest(cx: &App) -> Option<&Job> {
+        let center = cx.try_global::<Self>()?;
+        let id = center.latest?;
+        center.jobs.iter().find(|job| job.id == id)
+    }
+
+    /// The title row stops saying what job `id` did.
+    pub(crate) fn forget_latest(cx: &mut App, id: u64) {
+        if cx.try_global::<Self>().is_some_and(|c| c.latest == Some(id)) {
+            cx.update_global::<Self, _>(|center, _| center.latest = None);
+        }
+    }
+
+    /// Drops a job from the list, whatever its state.
     pub(crate) fn forget(cx: &mut App, id: u64) {
         if !cx.has_global::<Self>() {
             return;
@@ -364,6 +419,7 @@ impl OpCenter {
         cx.update_global::<Self, _>(|center, _| center.jobs.retain(|job| job.id != id));
     }
 
+    /// The finished job can be undone with this undo history id.
     pub(crate) fn set_undo(cx: &mut App, id: u64, undo: u64) {
         if !cx.has_global::<Self>() {
             return;

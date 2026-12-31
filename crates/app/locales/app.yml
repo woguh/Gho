@@ -474,6 +474,10 @@ settings.sidebar_reset:
   en: "Reset sidebar icons to the default size"
 settings.sidebar_icons:
   en: "Sidebar icon size"
+settings.details_icons_reset:
+  en: "Reset the icons in Details to the default size"
+settings.details_icons:
+  en: "Icon size in Details"
 settings.show_workspaces:
   en: "Show Workspaces button"
 settings.integration:
@@ -1064,20 +1068,8 @@ list.cannot_show:
   en: This location can't be shown
 
 # ─── Toasts
-toast.extracting:
-  en: Extracting “%{name}”
 toast.cancel:
   en: Cancel
-toast.op_detail:
-  en: "%{op}: %{detail}"
-toast.op_preparing:
-  en: "%{op}: getting ready…"
-toast.op_progress:
-  en: "%{op}: %{done} done"
-toast.op_cancelling:
-  en: "%{op}: stopping…"
-toast.ops_running:
-  en: File operation in progress…
 toast.close:
   en: Close
 toast.undo:
@@ -1501,9 +1493,31 @@ notice.paths_copied_one:
 notice.paths_copied_other:
   en: "Copied %{count} paths"
 notice.recycled_one:
-  en: "Moved to Recycle Bin"
+  en: "Recycled 1 item"
 notice.recycled_other:
-  en: "Moved %{count} items to Recycle Bin"
+  en: "Recycled %{count} items"
+ops.did_copy_one:
+  en: "Copied 1 item"
+ops.did_copy_other:
+  en: "Copied %{count} items"
+ops.did_move_one:
+  en: "Moved 1 item"
+ops.did_move_other:
+  en: "Moved %{count} items"
+ops.did_delete_one:
+  en: "Deleted 1 item"
+ops.did_delete_other:
+  en: "Deleted %{count} items"
+ops.did_compress_one:
+  en: "Compressed 1 item"
+ops.did_compress_other:
+  en: "Compressed %{count} items"
+ops.did_extract:
+  en: "Extracted"
+ops.did_undo:
+  en: "Undone"
+ops.did_fail:
+  en: "%{op} failed"
 notice.moved_to_new_folder_one:
   en: "Moved 1 item into a new folder"
 notice.moved_to_new_folder_other:
@@ -1576,6 +1590,10 @@ undo.done_one:
   en: "Undid %{op} (1 item)"
 undo.done_other:
   en: "Undid %{op} (%{count} items)"
+undo.put_back_one:
+  en: "Put back 1 item"
+undo.put_back_other:
+  en: "Put back %{count} items"
 undo.nothing:
   en: "Nothing to undo"
 undo.missing:
@@ -1702,8 +1720,7 @@ menu.open_with:
   en: "Open with %{name}"
 menu.compress:
   en: "Compress to “%{name}”"
-toast.compressing:
-  en: "Compressing %{name}"
+
 compress.done_one:
   en: "Compressed 1 file into “%{name}”"
 compress.done_other:

@@ -420,6 +420,7 @@ impl Workspace {
             .items_center()
             .gap(theme::s_2())
             .child(self.render_tab_strip(window, cx))
+            .children(self.page_signal(window, cx))
             .child(crate::explorer::caption_buttons(window));
         Some(
             div()

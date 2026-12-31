@@ -38,6 +38,7 @@ use super::ops::{CopyFiles, CutFiles, DeleteFiles, NewFolder, PasteFiles, Rename
 use super::{AppEvent, Explorer, ExplorerEvent, Refresh, ViewDetails, ViewMode, spawn_thread};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+use crate::icon_motion::Cue;
 use crate::settings::SettingsStore;
 use crate::shell::{ShellMenu, ShellMenuEntry};
 
@@ -997,12 +998,8 @@ impl ContextMenu {
 pub(crate) struct ExtractJob {
     archive: Option<(PathBuf, bool)>,
     pub(crate) name: String,
-    /// Compressing rather than extracting; changes the banner text.
-    pub(crate) compress: bool,
-    /// Progress center job. Cancelling sets its `cancel`; the progress center and banner share one
-    /// cancel button.
+    /// Its entry in the operation center, which shows its progress and Cancel.
     job: u64,
-    ops: Arc<crate::shell::OpProgress>,
     pub(crate) progress: ExtractProgress,
 }
 
@@ -2831,9 +2828,7 @@ impl Explorer {
         self.extract_job = Some(ExtractJob {
             name,
             archive: Some((archive_path.clone(), here)),
-            compress: false,
             job,
-            ops: Arc::clone(&ops),
             progress: ExtractProgress::default(),
         });
         self.notice = None;
@@ -2919,9 +2914,7 @@ impl Explorer {
         self.extract_job = Some(ExtractJob {
             name: name.clone(),
             archive: None,
-            compress: true,
             job,
-            ops: Arc::clone(&ops),
             progress: ExtractProgress::default(),
         });
         self.notice = None;
@@ -2971,7 +2964,7 @@ impl Explorer {
                 self.error = Some(t!("compress.failed", name = name, error = e).into_owned());
             }
             Ok(s) if s.cancelled => {
-                self.notice = Some(t!("compress.cancelled").into_owned());
+                self.say(Cue::Cancelled, t!("compress.cancelled").into_owned());
             }
             Ok(s) => {
                 let mut msg = tn!(
@@ -2980,10 +2973,10 @@ impl Explorer {
                     name = name.as_str()
                 )
                 .into_owned();
-                // A clean run is in the operation center only (#266); skipped files are worth a toast.
+                // The operation center tells of a clean run by itself (#266); not of skipped files.
                 if s.skipped > 0 {
                     msg.push_str(&t!("compress.skipped", count = s.skipped));
-                    self.notice = Some(msg);
+                    self.say(Cue::Packed, msg);
                 }
                 // Ctrl+Z moves the new archive to the recycle bin.
                 super::ops::UndoHistory::push(
@@ -3075,9 +3068,9 @@ impl Explorer {
                         usize::try_from(s.skipped_unsafe).unwrap_or(usize::MAX)
                     ));
                 }
-                // A clean, complete run is in the operation center only (#266).
+                // The operation center tells of a clean, complete run by itself (#266).
                 if s.cancelled || s.skipped_existing > 0 || s.skipped_unsafe > 0 {
-                    self.notice = Some(msg);
+                    self.say(if s.cancelled { Cue::Cancelled } else { Cue::Unpacked }, msg);
                 }
                 if let Some(folder) = folder {
                     // Selected as soon as the new folder shows up in the list.
@@ -3088,12 +3081,6 @@ impl Explorer {
             }
         }
         cx.notify();
-    }
-
-    pub(crate) fn cancel_extract(&mut self) {
-        if let Some(job) = &self.extract_job {
-            job.ops.cancel.store(true, Ordering::Relaxed);
-        }
     }
 
     // ───────────────────────── Rendering ─────────────────────────

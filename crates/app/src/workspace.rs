@@ -2674,9 +2674,35 @@ impl Workspace {
             && crate::part::Part::reusable(cx)
     }
 
+    /// What the panes and page on screen have to say in the top right button, the active pane
+    /// first. A page covers the panes' errors: they are about what it hides.
+    fn report(&self, cx: &App) -> crate::explorer::Report {
+        let tab = &self.tabs[self.active];
+        let active = tab.active_pane.min(tab.panes.len() - 1);
+        let others = (0..tab.panes.len()).filter(|ix| *ix != active);
+        let mut report = crate::explorer::Report::default();
+        for ix in std::iter::once(active).chain(others) {
+            let view = &tab.panes[ix].view;
+            report = report.or(view.read(cx).report(&view.downgrade(), cx));
+        }
+        if self.page_shown() {
+            report.failure = self.recycle_failure(cx);
+        }
+        report
+    }
+
+    /// The top right button in a page's own top row.
+    fn page_signal(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut title = self.title_layout.clone();
+        title.report = self.report(cx);
+        let view = self.active_view().clone();
+        view.update(cx, |e, cx| e.render_page_signal(&title, window, cx))
+    }
+
     fn draw_title_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = self.active_view().clone();
-        let title = self.title_layout.clone();
+        let mut title = self.title_layout.clone();
+        title.report = self.report(cx);
         let tabs = self.render_tab_strip(window, cx);
         let row = view.update(cx, |e, cx| {
             e.render_title_row(&title, Some((tabs, self.tabs.len())), window, cx)

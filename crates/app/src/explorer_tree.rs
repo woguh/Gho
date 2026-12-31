@@ -159,9 +159,9 @@ impl Explorer {
     /// Width of the space before the Name text taken by the chevron and the icon, for the header.
     pub(super) fn name_lead_width(&self) -> gpui::Pixels {
         if self.tree_active() {
-            theme::tree_chevron() + theme::s_4() + theme::icon()
+            theme::tree_chevron() + theme::s_4() + crate::prefs::details_icon()
         } else {
-            theme::icon()
+            crate::prefs::details_icon()
         }
     }
 

@@ -80,6 +80,12 @@ impl Workspace {
         self.recycle_page.as_ref().map(|p| p.view.focus_handle(cx))
     }
 
+    /// What failed on the Recycle Bin page, if that is on screen.
+    pub(super) fn recycle_failure(&self, cx: &App) -> Option<crate::explorer::Failure> {
+        let page = self.recycle_page.as_ref().filter(|_| self.recycle_open())?;
+        page.view.read(cx).failure(&page.view)
+    }
+
     pub(super) fn close_recycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.recycle_page.take() {
             self.dismiss_page(&page.owner, window, cx);
@@ -248,6 +254,7 @@ impl Workspace {
                     |_: &ClickEvent, _: &mut Window, cx: &mut App| Self::set_recycle_pinned(true, cx),
                 ))
             })
+            .children(self.page_signal(window, cx))
             .child(crate::explorer::caption_buttons(window));
         Some(
             div()

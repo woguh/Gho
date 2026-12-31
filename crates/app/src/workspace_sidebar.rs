@@ -1306,7 +1306,7 @@ impl Workspace {
     fn look_rows(path: &Path, owner: Option<gpui::AnyWindowHandle>, cx: &mut Context<Self>) -> AnyElement {
         use crate::folder_look::{Color, FolderLook, Symbol, of, set};
         let look = of(&SettingsStore::global(cx).read(cx).settings.folder_looks, path);
-        let cell = |id: (&'static str, usize), name: &str, new: FolderLook, inside: AnyElement| {
+        let cell = |id: (&'static str, usize), name: &str, new: FolderLook| {
             let path = path.to_path_buf();
             let picked = new == look;
             div()
@@ -1323,32 +1323,30 @@ impl Workspace {
                 .cursor_pointer()
                 .when(picked, |d| d.bg(theme::wash_strong()))
                 .when(!picked, |d| d.hover(|s| s.bg(theme::wash())))
-                .child(inside)
                 .on_click(crate::popup::listener_in(owner, cx, move |_, _: &ClickEvent, _, cx| {
                     SettingsStore::global(cx).update(cx, |store, cx| {
                         store.update(|prefs| set(&mut prefs.folder_looks, &path, new), cx);
                     });
                     cx.notify();
                 }))
-                .into_any_element()
         };
-        let colors: Vec<AnyElement> = Color::ALL
+        let colors: Vec<_> = Color::ALL
             .into_iter()
             .enumerate()
             .map(|(ix, color)| {
                 let dot = div().size(theme::s_12()).rounded(theme::R_FULL).bg(color.dot());
-                cell(("look-color", ix), color.name(), FolderLook { color, ..look }, dot.into_any_element())
+                cell(("look-color", ix), color.name(), FolderLook { color, ..look }).child(dot)
             })
             .collect();
-        let symbols: Vec<AnyElement> = Symbol::ALL
+        let symbols: Vec<_> = Symbol::ALL
             .into_iter()
             .enumerate()
             .map(|(ix, symbol)| {
                 let new = FolderLook { symbol, ..look };
-                cell(("look-symbol", ix), symbol.name(), new, new.draw(theme::icon()))
+                new.place(cell(("look-symbol", ix), symbol.name(), new), theme::icon())
             })
             .collect();
-        let row = |cells: Vec<AnyElement>| div().flex().justify_between().children(cells);
+        let row = |cells: Vec<gpui::Stateful<gpui::Div>>| div().flex().justify_between().children(cells);
         div()
             .flex()
             .flex_col()
@@ -1519,7 +1517,7 @@ impl Workspace {
             })
             .when(crate::liquid_glass::enabled(), |d| d.relative().children(crate::liquid_glass::navigation_hover(theme::r_8())))
             .map(|d| match icon {
-                Icon::Folder => d.child(crate::folder_look::shown(path, cx).draw(size)),
+                Icon::Folder => crate::folder_look::shown(path, cx).place(d, size),
                 _ => crate::icon_motion::place(d, icon, size, if here { theme::signal() } else { theme::text_muted() }),
             })
             .child(
@@ -1762,7 +1760,7 @@ impl Workspace {
                 .map(|d| match icon {
                     Some(icon) => crate::icon_motion::place(d, icon, icon_size,
                         if here { theme::signal() } else { theme::text_muted() }),
-                    None => d.child(look.draw(icon_size)),
+                    None => look.place(d, icon_size),
                 })
                 .child(match renaming {
                     Some(input) => crate::place_names::rename_box(input),

@@ -63,7 +63,7 @@ pub(super) fn list_gutter() -> Pixels {
 /// list's side padding (2 × 8), [`list_gutter()`], the row's padding ([`row_pad_l()`] +
 /// [`row_pad_r()`]), and the icon with its gap.
 pub(super) fn row_chrome() -> Pixels {
-    crate::theme::scaled_px(16. + 16. + 24. + 12. + 16. + 16. + 12.)
+    crate::theme::scaled_px(16. + 16. + 24. + 12. + 16. + 12.) + crate::prefs::details_icon()
 }
 /// What a pane's box loses before its rows: the paper's outer margins, the list's side padding
 /// and [`list_gutter()`].

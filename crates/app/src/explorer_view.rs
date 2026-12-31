@@ -46,7 +46,7 @@ use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
 
-/// How long regular toasts stay before closing
+/// How long messages stay before closing
 const NOTICE_TTL: Duration = Duration::from_secs(5);
 /// A notice with Undo stays longer, so there's time to reach the button.
 const NOTICE_UNDO_TTL: Duration = Duration::from_secs(10);
@@ -1083,6 +1083,7 @@ impl Explorer {
                     .map(|(_, rename)| rename.clone());
                 let is_selected = self.selection.contains(&entry.name);
                 let is_cursor = cursor == Some(ix) && !(single && is_selected);
+                let icon = crate::prefs::details_icon();
                 let check = self
                     .show_checkboxes
                     .then(|| self.item_checkbox(ix, is_selected, cx));
@@ -1108,7 +1109,7 @@ impl Explorer {
                             .child(self.tree_lead(
                                 ix,
                                 entry,
-                                listed_visual(shares, entry, image, theme::icon(), theme::icon()),
+                                listed_visual(shares, entry, image, icon, icon),
                                 cx,
                             ))
                             .children(tags.as_ref().and_then(|t| t.render(entry, false)))
@@ -1157,11 +1158,14 @@ impl Explorer {
         let allowed = self.media_ok(dir, cx);
         let thumb_px = (thumbnails && self.show_thumbnails).then(|| self.thumbnail_px());
         let wall = thumb_px.filter(|_| self.gallery_active()).map(|_| self.wall_px());
+        // In the grid a program's own icon fills the same room as a thumbnail.
+        let icon_px = thumbnails.then(|| self.thumbnail_px());
         let media = self.media.read(cx);
         if let Some(page) = &media.page
             && page.entries.as_ptr() == Arc::as_ptr(entries)
             && page.range == range
             && page.px == thumb_px
+            && page.icon_px == icon_px
             && page.wall == wall
             && page.backwards == self.grid_backwards
             && page.allowed == allowed
@@ -1184,6 +1188,10 @@ impl Explorer {
                 } else {
                     MediaKey::type_icon(e)
                 }
+                .map(|key| match icon_px {
+                    Some(px) => key.icon_at(px),
+                    None => key,
+                })
             })
         };
         // Keep only a slot per visible entry. The request owns each path once,
@@ -1211,6 +1219,7 @@ impl Explorer {
             dir,
             range,
             px: thumb_px,
+            icon_px,
             wall,
             allowed,
             backwards: self.grid_backwards,
@@ -1750,7 +1759,10 @@ impl Explorer {
                     // after the name.
                     .child(
                         self.name_block()
-                            .child(entry_visual(entry, None, theme::icon(), theme::icon()))
+                            .child({
+                                let icon = crate::prefs::details_icon();
+                                entry_visual(entry, None, icon, icon)
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -1861,7 +1873,8 @@ impl Explorer {
                 let key = match path.parent() {
                     Some(dir) if self.media_ok(dir, cx) => MediaKey::at(path, &hit.entry, thumb_px),
                     _ => MediaKey::type_icon(&hit.entry),
-                }?;
+                }?
+                .icon_at(self.thumbnail_px());
                 let slot = wanted.len();
                 wanted.push(key);
                 Some(slot)
@@ -2128,10 +2141,10 @@ impl Explorer {
             .child(Self::render_zoom_capture(cx))
     }
 
-    // ───────────────────────── Toasts ─────────────────────────
+    // ───────────────────────── Messages ─────────────────────────
 
-    /// Regular toasts close after a while; errors and progress don't.
-    fn schedule_notice_dismiss(&mut self, cx: &mut Context<Self>) {
+    /// Messages in the top right button (`explorer_signal.rs`) go after a while; errors don't.
+    pub(super) fn schedule_notice_dismiss(&mut self, cx: &mut Context<Self>) {
         let Some(notice) = self.notice.clone() else {
             return;
         };
@@ -2163,507 +2176,12 @@ impl Explorer {
         });
         self.notice_timer = Some((notice, task));
     }
-
-    /// Running file operation: current item, progress bar, cancel. Also drawn by other views
-    /// that run an operation of their own (the Recycle Bin page).
-    pub(crate) fn op_toast<V: 'static>(
-        progress: &Arc<crate::shell::OpProgress>,
-        verb: &'static str,
-        cx: &mut Context<V>,
-    ) -> AnyElement {
-        use std::sync::atomic::Ordering;
-        let done = progress.done.load(Ordering::Relaxed);
-        let total = progress.work_total.load(Ordering::Relaxed);
-        let so_far = progress.work_done.load(Ordering::Relaxed);
-        let cancelling = progress.cancel.load(Ordering::Relaxed);
-        let op = t!(verb);
-        // If the operation center has this job, use its text (percent, speed, time left) and
-        // progress so both match.
-        let job = crate::op_center::OpCenter::jobs(cx)
-            .iter()
-            .find(|job| Arc::ptr_eq(&job.progress, progress))
-            .map(|job| (job.detail(), job.fraction()));
-        if let Some((detail, fraction)) = job.filter(|_| !cancelling) {
-            let mut actions: Vec<(std::borrow::Cow<'static, str>, Listener)> = Vec::new();
-            if progress.can_pause() {
-                let pause = Arc::clone(progress);
-                actions.push((
-                    progress.pause_label().into(),
-                    Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        pause.toggle_pause();
-                        cx.notify();
-                    })),
-                ));
-            }
-            let cancel = Arc::clone(progress);
-            actions.push((
-                t!("toast.cancel"),
-                Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cancel.request_cancel();
-                    cx.notify();
-                })),
-            ));
-            return toast(
-                "toast-ops",
-                Icon::Copy,
-                t!("toast.op_detail", op = op, detail = detail).into_owned(),
-                Tone::Normal,
-                fraction.map_or(Progress::Indeterminate, Progress::Fraction),
-                actions,
-            );
-        }
-        let text = if cancelling {
-            t!("toast.op_cancelling", op = op).into_owned()
-        } else if done == 0 {
-            // Windows is still enumerating the items.
-            t!("toast.op_preparing", op = op).into_owned()
-        } else {
-            t!(
-                "toast.op_progress",
-                op = op,
-                done = arke_core::format::format_count(usize::try_from(done).unwrap_or(usize::MAX))
-            )
-            .into_owned()
-        };
-        let bar = if total > 0 && done > 0 {
-            Progress::Fraction(so_far.min(total) as f32 / total as f32)
-        } else {
-            Progress::Indeterminate
-        };
-        let cancel = Arc::clone(progress);
-        toast(
-            "toast-ops",
-            Icon::Copy,
-            text,
-            Tone::Normal,
-            bar,
-            (!cancelling)
-                .then(|| {
-                    (
-                        t!("toast.cancel"),
-                        Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cancel.request_cancel();
-                            cx.notify();
-                        })) as Listener,
-                    )
-                })
-                .into_iter()
-                .collect(),
-        )
-    }
-
-    /// Short message with Close, plus Undo when it reports an operation that can still be undone.
-    fn notice_toast(&self, notice: &str, cx: &mut Context<Self>) -> AnyElement {
-        let mut actions: Vec<(_, Listener)> = Vec::new();
-        if let Some((_, id)) = self
-            .notice_undo
-            .as_ref()
-            .filter(|(text, id)| text == notice && super::UndoHistory::has(cx, *id))
-        {
-            let id = *id;
-            actions.push((
-                t!("toast.undo"),
-                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.notice = None;
-                    this.undo_op(id, cx);
-                })),
-            ));
-        }
-        // Something that was done has a check; the rest just informs.
-        let icon = if actions.is_empty() { Icon::Info } else { Icon::Check };
-        actions.push((
-            t!("toast.close"),
-            Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.notice = None;
-                cx.notify();
-            })),
-        ));
-        let body = toast_body(
-            "toast-notice",
-            icon,
-            notice.to_owned(),
-            Tone::Normal,
-            Progress::None,
-            actions,
-        );
-        let card = div().child(body);
-        if self.recycled_notice.as_deref() == Some(notice) && crate::motion::enabled() {
-            return card
-                .with_animation("toast-notice-appear", crate::motion::fast(), |el, t| {
-                    crate::motion::slide_in(el, t, 0., notice_slide(true))
-                })
-                .into_any_element();
-        }
-        crate::motion::appear(card, "toast-notice-appear", 0., notice_slide(false))
-    }
-
-    fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let mut toasts: Vec<AnyElement> = Vec::new();
-        if let Some(job) = &self.extract_job {
-            let p = job.progress;
-            let progress = if p.total > 0 {
-                Progress::Fraction(p.done.min(p.total) as f32 / p.total as f32)
-            } else {
-                Progress::Indeterminate
-            };
-            toasts.push(toast(
-                "toast-extract",
-                Icon::FolderPlus,
-                if job.compress {
-                    t!("toast.compressing", name = job.name).into_owned()
-                } else {
-                    t!("toast.extracting", name = job.name).into_owned()
-                },
-                Tone::Normal,
-                progress,
-                vec![(
-                    t!("toast.cancel"),
-                    Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.cancel_extract();
-                        cx.notify();
-                    })),
-                )],
-            ));
-        }
-        if let Some((progress, verb)) = self.op_progress.as_ref().filter(|_| self.ops_running > 0) {
-            toasts.push(Self::op_toast(progress, verb, cx));
-        } else if self.ops_running > 0 {
-            toasts.push(toast(
-                "toast-ops",
-                Icon::Copy,
-                t!("toast.ops_running").into_owned(),
-                Tone::Normal,
-                Progress::Indeterminate,
-                Vec::new(),
-            ));
-        } else if let Some(notice) = &self.notice
-            && self.recycled_notice.as_ref() != Some(notice)
-        {
-            toasts.push(self.notice_toast(notice, cx));
-        }
-        if let Some(error) = &self.error {
-            let action: Option<(_, Listener)> = self.error_action.as_ref().map(|a| {
-                let label = match a {
-                    ErrorAction::Retry(_) | ErrorAction::RetryOp(_) => t!("toast.retry"),
-                    ErrorAction::OpenDefault(_) => t!("toast.open_default"),
-                    ErrorAction::Login(_) => t!("toast.login"),
-                };
-                let listener: Listener =
-                    Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.run_error_action(window, cx);
-                    }));
-                (label, listener)
-            });
-            // Errors stay until dismissed (or the folder changes), so they can always be closed.
-            let close: Listener = Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.error = None;
-                this.error_action = None;
-                cx.notify();
-            }));
-            toasts.push(toast(
-                "toast-error",
-                Icon::Close,
-                error.clone(),
-                Tone::Danger,
-                Progress::None,
-                action
-                    .into_iter()
-                    .chain(std::iter::once((t!("toast.close"), close)))
-                    .collect(),
-            ));
-        }
-        if toasts.is_empty() {
-            return None;
-        }
-        Some(
-            div()
-                .absolute()
-                .right(theme::s_16())
-                .bottom(theme::s_16())
-                .w(crate::theme::scaled_px(360.))
-                .flex()
-                .flex_col()
-                .gap(theme::s_8())
-                .children(toasts)
-                .into_any_element(),
-        )
-    }
 }
-
-impl Explorer {
-    /// The notice toast as drawn now: its text and whether it offers Undo. Only shown while no
-    /// operation runs (the progress toast takes its place).
-    fn shown_notice(&self, cx: &App) -> Option<(String, bool, bool)> {
-        let notice = self.notice.as_ref().filter(|_| self.ops_running == 0)?;
-        let undo = self
-            .notice_undo
-            .as_ref()
-            .is_some_and(|(text, id)| text == notice && super::UndoHistory::has(cx, *id));
-        Some((
-            notice.clone(),
-            undo,
-            self.recycled_notice.as_ref() == Some(notice),
-        ))
-    }
-
-    /// A notice that just went away (timed out, closed, replaced by nothing) fades out. Notices are
-    /// cleared from many places, so this compares what is shown with the last frame instead.
-    fn track_notice_exit(&mut self, cx: &mut Context<Self>) {
-        if self.notice != self.recycled_notice {
-            self.recycled_notice = None;
-        }
-        let shown = self.shown_notice(cx);
-        if shown == self.notice_shown {
-            return;
-        }
-        let gone = std::mem::replace(&mut self.notice_shown, shown);
-        if self.notice_shown.is_some() {
-            self.closing_notice = None;
-        } else if let Some(gone) = gone {
-            crate::motion::Leaving::start(self, gone, |this| &mut this.closing_notice, cx);
-        }
-    }
-
-    fn render_toast_stack(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> [Option<AnyElement>; 2] {
-        let centered_exit = self.closing_notice.as_ref().is_some_and(|g| g.value.2);
-        let corner = self.render_toasts(cx).or_else(|| {
-            (!centered_exit)
-                .then(|| self.render_leaving_notice(window))
-                .flatten()
-        });
-        let centered = match &self.notice {
-            Some(notice)
-                if self.ops_running == 0 && self.recycled_notice.as_ref() == Some(notice) =>
-            {
-                Some(center_recycle_toast(window, self.notice_toast(notice, cx)))
-            }
-            _ if centered_exit => self.render_leaving_notice(window),
-            _ => None,
-        };
-        [corner, centered]
-    }
-
-    /// The leaving notice, anchored where it was. Its buttons are kept inert while it moves.
-    fn render_leaving_notice(&self, window: &Window) -> Option<AnyElement> {
-        let ghost = self.closing_notice.as_ref()?;
-        let (text, undo, centered) = &ghost.value;
-        let noop = || -> Listener { Box::new(|_, _, _| {}) };
-        let mut actions: Vec<(std::borrow::Cow<'static, str>, Listener)> = Vec::new();
-        if *undo {
-            actions.push((t!("toast.undo"), noop()));
-        }
-        actions.push((t!("toast.close"), noop()));
-        let toast = toast_body(
-            "toast-notice",
-            if *undo { Icon::Check } else { Icon::Info },
-            text.clone(),
-            Tone::Normal,
-            Progress::None,
-            actions,
-        );
-        let card = div().child(toast);
-        let leaving = if *centered {
-            crate::motion::inert(card.with_animation(
-                ghost.id("toast-leave"),
-                gpui::Animation::new(crate::motion::MENU),
-                |el, t| crate::motion::slide_out(el, t, 0., notice_slide(true)),
-            ))
-        } else {
-            crate::motion::leave(card, ghost.id("toast-leave"), 0., notice_slide(false))
-        };
-        Some(if *centered {
-            center_recycle_toast(window, leaving)
-        } else {
-            crate::motion::corner_card(leaving)
-        })
-    }
-}
-
-/// Keep the confirmation close to its final position so Undo is easy to target.
-fn notice_slide(centered: bool) -> f32 {
-    if centered {
-        f32::from(theme::scaled_px(16.))
-    } else {
-        crate::motion::bottom_notice_rise()
-    }
-}
-
-fn center_recycle_toast(window: &Window, toast: AnyElement) -> AnyElement {
-    let viewport = window.viewport_size();
-    let width = theme::scaled_px(360.).min((viewport.width - theme::s_32()).max(px(0.)));
-    deferred(
-        anchored()
-            .anchor(gpui::Anchor::BottomLeft)
-            .position(gpui::point(
-                (viewport.width - width) / 2.,
-                viewport.height - theme::s_16(),
-            ))
-            .child(div().w(width).child(toast)),
-    )
-    .into_any_element()
-}
-
-// ───────────────────────── Shared components ─────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
     Normal,
     Danger,
-}
-
-type Listener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-
-/// Toast progress bar
-#[derive(Clone, Copy)]
-enum Progress {
-    None,
-    /// Unknown remaining time: draw a fixed-length segment
-    Indeterminate,
-    Fraction(f32),
-}
-
-/// An error toast with Close, for views outside the file list (the Recycle Bin page).
-pub(crate) fn error_toast(
-    id: &'static str,
-    text: String,
-    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    toast(
-        id,
-        Icon::Close,
-        text,
-        Tone::Danger,
-        Progress::None,
-        vec![(t!("toast.close"), Box::new(on_close) as Listener)],
-    )
-}
-
-/// A toast that rises in when it first shows up.
-fn toast(
-    id: &'static str,
-    icon: Icon,
-    text: String,
-    tone: Tone,
-    progress: Progress,
-    actions: Vec<(std::borrow::Cow<'static, str>, Listener)>,
-) -> AnyElement {
-    crate::motion::appear(
-        div().child(toast_body(id, icon, text, tone, progress, actions)),
-        gpui::ElementId::Name(format!("{id}-appear").into()),
-        0.,
-        crate::motion::bottom_notice_rise(),
-    )
-}
-
-fn toast_body(
-    id: &'static str,
-    icon: Icon,
-    text: String,
-    tone: Tone,
-    progress: Progress,
-    actions: Vec<(std::borrow::Cow<'static, str>, Listener)>,
-) -> AnyElement {
-    let danger = tone == Tone::Danger;
-    let a11y_role = if danger {
-        gpui::Role::Alert
-    } else {
-        gpui::Role::Status
-    };
-    // Errors read like a WinUI InfoBar (critical): a soft red fill, the message in regular ink
-    // and only the icon in the danger color. A red paragraph is hard to read and looks alarming.
-    let glyph = if danger {
-        // The "i" upside down is an exclamation mark in a circle, the error glyph.
-        svg()
-            .path(Icon::Info.path())
-            .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                std::f32::consts::PI,
-            )))
-            .text_color(theme::danger())
-    } else {
-        svg().path(icon.path()).text_color(theme::text_muted())
-    };
-    // Messages are read out when they appear; progress text changes too often for that, so a
-    // reader finds it by moving there (the bar below reports the percentage).
-    let toast = div().id(id).debug_selector(move || id.to_owned());
-    let toast = if matches!(progress, Progress::None) {
-        toast.a11y_live(a11y_role, text.clone())
-    } else {
-        toast.a11y(a11y_role, text.clone())
-    };
-    toast
-        .flex()
-        .flex_col()
-        .gap(theme::s_8())
-        .px(theme::s_16())
-        .py(theme::s_12())
-        .rounded(theme::r_12())
-        .bg(if danger {
-            theme::danger_surface()
-        } else {
-            theme::overlay()
-        })
-        .shadow(theme::elev_float())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(theme::s_8())
-                .child(glyph.size(theme::icon()).flex_none())
-                .child(div().flex_1().min_w_0().line_clamp(4).child(text))
-                .children(
-                    actions
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, (label, on_click))| {
-                            div()
-                                .id(("toast-action", ix))
-                                .debug_selector(move || format!("{id}-action-{ix}"))
-                                .a11y_button(label.to_string())
-                                .flex_none()
-                                // Easier to hit, without making the card taller.
-                                .px(theme::s_8())
-                                .py(theme::s_4())
-                                .my(-theme::s_4())
-                                .rounded(theme::r_8())
-                                .cursor_pointer()
-                                .text_size(theme::fs_12())
-                                .text_color(if ix == 0 { theme::text() } else { theme::text_muted() })
-                                .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
-                                .child(label.to_string())
-                                .on_click(on_click)
-                        }),
-                ),
-        )
-        .children(
-            match progress {
-                Progress::None => None,
-                Progress::Indeterminate => Some((0.3, None)),
-                Progress::Fraction(f) => Some((f, Some(f))),
-            }
-            .map(|(fraction, known)| {
-                div()
-                    .id("toast-progress")
-                    .a11y_progress(known)
-                    .h(theme::s_4())
-                    .w_full()
-                    .rounded(theme::R_FULL)
-                    .bg(theme::line())
-                    .overflow_hidden()
-                    .child(crate::motion::eased("toast-bar", fraction, |t| {
-                        div()
-                            .h_full()
-                            .rounded(theme::R_FULL)
-                            .bg(theme::signal())
-                            .w(gpui::relative(t))
-                            .into_any_element()
-                    }))
-            }),
-        )
-        .into_any_element()
 }
 
 fn selection_size_label(size: FolderSize) -> String {
@@ -3323,8 +2841,11 @@ fn plain_visual(
     image_size: Pixels,
     icon_size: Pixels,
 ) -> AnyElement {
+    // Rows have one size for everything, tiles a larger one for pictures.
+    let in_row = image_size <= icon_size;
     if let Some(image) = image {
         match file_kind(entry) {
+            FileKind::Folder if in_row => return preview_in_folder(image, image_size),
             FileKind::Folder => return folder_with_preview(image, image_size),
             FileKind::Video => return film_frame(image, image_size),
             _ => {}
@@ -3342,11 +2863,42 @@ fn plain_visual(
             .object_fit(ObjectFit::Contain)
             .into_any_element();
     }
-    let size = (icon_size * 1.30).min(image_size);
-    kind_icon_for_extension(file_kind(entry), entry.extension(), size)
+    if in_row {
+        return kind_icon_for_extension(file_kind(entry), entry.extension(), icon_size);
+    }
+    // As large as a thumbnail, like File Explorer's.
+    item_art(file_kind(entry), entry.extension(), image_size)
+}
+
+/// The folder artwork spans 5/6 of its width; this much larger it is as wide as a picture. Only the
+/// empty margin reaches past the image area. For tiles; list rows keep the plain artwork.
+const FOLDER_ZOOM: f32 = 1.2;
+
+/// `folder` drawn in an image area of `size`, over its artwork's margin.
+fn zoomed_folder(size: Pixels, folder: impl FnOnce(Pixels) -> AnyElement) -> AnyElement {
+
+    let out = size * ((1. - FOLDER_ZOOM) / 2.);
+    div()
+        .relative()
+        .size(size)
+        .flex_none()
+        .child(div().absolute().left(out).top(out).child(folder(size * FOLDER_ZOOM)))
+        .into_any_element()
+}
+
+/// An item's kind icon filling an image area of `size`.
+pub(crate) fn item_art(kind: FileKind, extension: &str, size: Pixels) -> AnyElement {
+    if kind == FileKind::Folder {
+        return zoomed_folder(size, |size| kind_icon(FileKind::Folder, size));
+    }
+    kind_icon_for_extension(kind, extension, size)
 }
 
 fn folder_with_preview(image: Arc<RenderImage>, size: Pixels) -> AnyElement {
+    zoomed_folder(size, |size| preview_in_folder(image, size))
+}
+
+fn preview_in_folder(image: Arc<RenderImage>, size: Pixels) -> AnyElement {
     div()
         .relative()
         .size(size)
@@ -3495,7 +3047,7 @@ impl Explorer {
         {
             self.ensure_sorted(cx);
         }
-        self.track_notice_exit(cx);
+
         self.screen = (window.viewport_size(), window.scale_factor());
         let window_w = window.viewport_size().width;
         // A split tab's shared preview takes its room first; the panes share the rest.
@@ -3646,8 +3198,7 @@ impl Render for Explorer {
                             )
                         })
                     })
-                    .children((self.pane.split && self.pane.active).then(active_outline))
-                    .children(self.render_toast_stack(window, cx).into_iter().flatten()),
+                    .children((self.pane.split && self.pane.active).then(active_outline)),
             )
             .children(self.render_floating(window, cx))
             .children(self.render_right_drag_listener(cx))

@@ -2,6 +2,28 @@
 
 What changed in each version of Gho, newest first.
 
+## Unreleased
+
+### Icons
+
+- File and folder icons are bigger in the icon view: they fill the same space as pictures do, programs' own icons included.
+- File and folder icons in the Details view are a little larger, 21 px instead of 16. A new slider in Settings > Appearance > Text and size changes the size, and rows grow with large icons.
+- The folder symbols move when you point at them, in the sidebar and in the menu where you pick them: the folder opens, the star spins, the heart beats, the rocket lifts off.
+- Icons in right-click menus play their small animations again.
+- Icons no longer show stray dots at their edge while they move.
+
+### File operations
+
+- What happened to your files is now told in one place, the button at the top right. After a delete, move, copy, extraction, or undo it opens for a few seconds with a few words, Undo, and an icon that acts out what happened: a file drops into the bin, a sheet splits off a copy, an arrow slides into a folder. The messages at the bottom of the window are gone.
+- While something runs, the button shows the progress and speed. Click it for the list, with Pause and Cancel. A rename or new folder that takes long is listed there too.
+- Errors appear below the same button, with Retry where that can help, and stay until you close them.
+
+### Themes
+
+- Dark is much darker: near black instead of charcoal, with slightly softer text.
+- Dark gray is rebuilt. Its frame was brighter than your files; now the frame is the darker part, as in the other dark themes. If you liked the charcoal of the old Dark, Dark gray is now the closest.
+- Midnight, Pine, and Plum are deeper too, with richer color.
+
 ## 2.2.1 (2026-12-31)
 
 ### Updates

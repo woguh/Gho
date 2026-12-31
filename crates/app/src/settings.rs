@@ -32,6 +32,9 @@ pub(crate) const RECENT_MAX: usize = 50;
 pub(crate) const FAVORITES_MAX: usize = 12;
 /// Default quick access tile size. List and compact icons sit four pixels below it.
 pub(crate) const SIDEBAR_DEFAULT: u8 = 21;
+/// Default size of file and folder icons in the Details view, and the sizes the slider goes to.
+pub(crate) const DETAILS_ICON_DEFAULT: u8 = 21;
+pub(crate) const DETAILS_ICON_RANGE: (u8, u8) = (12, 40);
 
 /// Where a pin ended up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,11 +165,11 @@ impl From<Tint> for String {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DarkShade {
-    /// Charcoal. Stored as "gray", the name it had before 2.1.1, so saved choices keep their color.
+    /// Near black. Stored as "gray", the name it had before 2.1.1, so saved choices keep their color.
     #[default]
     #[serde(rename = "gray")]
     Dark,
-    /// #464646. Stored as "black" for the same reason.
+    /// A gray file pane in a darker frame. Stored as "black" for the same reason.
     #[serde(rename = "black")]
     DarkGray,
     Midnight,
@@ -511,6 +514,8 @@ pub(crate) struct Settings {
     pub(crate) added_fonts: Vec<String>,
     /// Favorite tile size in logical pixels, independent of the pin count.
     pub(crate) sidebar_icon_size: u8,
+    /// Size of file and folder icons in the Details view, in logical pixels.
+    pub(crate) details_icon_size: u8,
     pub(crate) labels: std::sync::Arc<crate::explorer::studio::Labels>,
     pub(crate) show_workspaces: bool,
     /// Interface scale in percent (80..=150), on top of the Windows DPI scale.
@@ -712,6 +717,7 @@ impl Default for Settings {
             font: String::new(),
             added_fonts: Vec::new(),
             sidebar_icon_size: SIDEBAR_DEFAULT,
+            details_icon_size: DETAILS_ICON_DEFAULT,
             labels: Default::default(),
             show_workspaces: true,
             ui_scale: 100,

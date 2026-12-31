@@ -31,7 +31,7 @@ use parking_lot::Mutex;
 
 use crate::explorer::Services;
 
-/// System icon pixel size (the grid shows them at 64 px, the list at 16).
+/// System icon pixel size in lists. The grid loads larger ones ([`MediaKey::icon_at`]).
 pub(crate) const SYSTEM_ICON_SIZE: u32 = 64;
 /// Path of a type icon's key: `*` can't be in a file name, so it never names a file.
 const TYPE_ICON_PREFIX: &str = "*.";
@@ -85,7 +85,8 @@ pub(crate) struct MediaKey {
     modified: Option<SystemTime>,
     size: u64,
     pub(crate) kind: MediaKind,
-    /// Longest side to decode a thumbnail at, or its width with `wall`; 0 for system icons.
+    /// Longest side to decode a thumbnail at, or its width with `wall`; for a file's own icon in
+    /// the grid, the size to load it at; 0 for other system icons.
     px: u32,
     /// A photo for the Pictures view, sized and cut for its column.
     wall: bool,
@@ -222,6 +223,16 @@ impl MediaKey {
         })
     }
 
+    /// The key for the icon grid, whose pictures are `px` large: a file's own icon is loaded large
+    /// enough to fill the same room. Other keys stay as they are (a type's icon always comes as
+    /// large as Windows has it).
+    pub(crate) fn icon_at(self, px: u32) -> Self {
+        if self.kind != MediaKind::SystemIcon || self.type_icon_extension().is_some() {
+            return self;
+        }
+        Self { px: if px <= 128 { 128 } else { 256 }, ..self }
+    }
+
     /// The key for the same photo in the Pictures view, in a column `width` pixels wide.
     pub(crate) fn on_wall(self, width: u32) -> Self {
         Self { px: width, wall: true, ..self }
@@ -315,6 +326,8 @@ pub(crate) struct MediaPage {
     pub dir: PathBuf,
     pub range: std::ops::Range<usize>,
     pub px: Option<u32>,
+    /// Size of the grid's pictures, for programs' own icons; `None` in lists.
+    pub icon_px: Option<u32>,
     /// Column width of the Pictures view.
     pub wall: Option<u32>,
     pub allowed: bool,
@@ -505,7 +518,7 @@ impl MediaStore {
             Loader::new("system-icon", 3, move |key: &MediaKey| {
                 let icon = match key.type_icon_extension() {
                     Some(ext) => shell.type_icon(ext),
-                    None => shell.file_icon(&key.path, SYSTEM_ICON_SIZE),
+                    None => shell.file_icon(&key.path, key.px.max(SYSTEM_ICON_SIZE)),
                 };
                 let _ = tx.send(MediaEvent::Loaded(key.clone(), icon.and_then(prepare)));
             })

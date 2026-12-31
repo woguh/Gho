@@ -1,6 +1,7 @@
 //! Operation center in the top bar: a progress ring button that shows while file operations run or
-//! just finished, opening a list. State lives in `op_center.rs` (global, shared by all tabs); this
-//! only draws.
+//! just finished, opening a list. When something ends it says so for a moment, with an icon that
+//! acts it out (`explorer_signal.rs`). State lives in `op_center.rs` (global, shared by all tabs);
+//! this only draws.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,8 +16,10 @@ use gpui::{
 use rust_i18n::t;
 
 use super::Explorer;
+use super::signal::{SignalFrame, words};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+use crate::icon_motion::Cue;
 use crate::op_center::{JobState, OpCenter};
 use crate::shell::OpProgress;
 use crate::theme;
@@ -119,16 +122,18 @@ impl Explorer {
         (start, sweep)
     }
 
-    /// Top bar button plus its open list; takes no space when there are no jobs.
+    /// Top bar button plus its open list; takes no space when there are no jobs and nothing to say.
     pub(super) fn render_op_center(
         &self,
+        signal: &SignalFrame,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let jobs = OpCenter::jobs(cx);
-        if jobs.is_empty() {
+        if signal.width <= px(0.) {
             return None;
         }
+        let empty = jobs.is_empty();
         // Newest first
         let rows: Vec<Row> = jobs
             .iter()
@@ -137,7 +142,9 @@ impl Explorer {
                 id: job.id,
                 icon: match job.verb {
                     "op.recycle" | "op.delete_permanently" => Icon::Trash,
-                    "op.move" => Icon::Cut,
+                    "op.move" => Icon::Folder,
+                    "op.undo" => Icon::Undo,
+                    "op.compress" | "op.extract" => Icon::Zip,
                     _ => Icon::Copy,
                 },
                 title: job.title(),
@@ -187,9 +194,17 @@ impl Explorer {
                 self.ring_frame(overall, cx)
             }
         });
-        let button = button(ring, unseen, open, tip, speed, cx);
+        let open = open && !empty;
+        let button = button(ring, signal, unseen, open, !empty, tip, speed, cx);
         if !open {
-            return Some(button.into_any_element());
+            return Some(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(button)
+                    .children(signal.cards())
+                    .into_any_element(),
+            );
         }
         let viewport = window.viewport_size();
         let scrim = deferred(
@@ -236,66 +251,92 @@ impl Explorer {
     }
 }
 
-/// Top bar button: a ring while running (`ring`: its start and length in turns), a check when
-/// done, and a dot if something finished while the list was closed.
+/// Top bar button: a ring while running (`ring`: its start and length in turns), an icon for what
+/// just happened with a few words next to it, and a dot if something failed while the list was
+/// closed. `listed`: there is a list to open.
+#[allow(clippy::too_many_arguments, reason = "one element, drawn in one place")]
 fn button(
     ring: Option<(f32, f32)>,
+    signal: &SignalFrame,
     unseen: Option<bool>,
     open: bool,
+    listed: bool,
     tip: String,
     speed: Option<String>,
     cx: &mut Context<Explorer>,
 ) -> gpui::Stateful<gpui::Div> {
     let busy = ring.is_some();
+    // The words fold away with the icon that goes with them, and the resting one comes back.
+    let unfolded = signal.note.as_ref().map_or(0., |(_, unfolded)| *unfolded);
+    let failed = signal.cue.is_some_and(|(cue, _)| cue == Cue::Failed);
+    let glyph = if let Some((start, sweep)) = ring {
+        self::ring(start, sweep).into_any_element()
+    } else if let Some((cue, since)) = signal.cue {
+        let color = if failed { theme::danger() } else { theme::text() };
+        crate::icon_motion::cue_icon(cue, since, theme::icon(), color)
+    } else {
+        svg()
+            .path(Icon::History.path())
+            .size(theme::icon())
+            .text_color(theme::text_muted())
+            .into_any_element()
+    };
+    let fill = if failed { theme::danger_surface() } else { theme::wash() };
     div()
         .id("op-center")
+        .debug_selector(|| "op-center".to_owned())
         .a11y_button(tip.clone())
         .aria_expanded(open)
         .relative()
         .h(theme::h_ctl())
-        .min_w(theme::h_ctl())
-        .px(if speed.is_some() { theme::s_8() } else { px(0.) })
-        .gap(theme::s_6())
+        .w(signal.width)
         .flex()
         .flex_none()
         .items_center()
-        .justify_center()
+        // The icon stays put at the right; the words come out from behind it.
+        .justify_end()
+        .overflow_hidden()
         .rounded(theme::r_8())
         .cursor_pointer()
         .when(open, |d| d.bg(theme::wash_strong()))
-        .when(!open, |d| crate::liquid_glass::hover(d, theme::r_8()))
-        .children(speed.filter(|_| busy).map(|speed| {
+        .when(!open, |d| {
+            let d = crate::liquid_glass::hover(d, theme::r_8());
+            if unfolded > 0. { d.bg(fill.alpha(fill.a * unfolded)) } else { d }
+        })
+        .children(signal.note.as_ref().map(|(note, unfolded)| words(note, *unfolded)))
+        .children(speed.filter(|_| busy && signal.note.is_none()).map(|speed| {
             div()
+                .flex_none()
+                .whitespace_nowrap()
                 .text_size(theme::fs_12())
                 .text_color(theme::text_muted())
                 .child(speed)
         }))
-        .child(if let Some((start, sweep)) = ring {
-            self::ring(start, sweep).into_any_element()
-        } else {
-            svg()
-                .path(Icon::History.path())
-                .size(theme::icon())
-                .text_color(theme::text_muted())
-                .into_any_element()
-        })
-        // Finished while the list was closed: dot in the top-right (red if anything failed)
-        .children(unseen.filter(|_| !open).map(|failed| {
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .size(theme::h_ctl())
+                .items_center()
+                .justify_center()
+                .child(glyph),
+        )
+        // Failed while the list was closed. What went well was said already.
+        .children(unseen.filter(|failed| *failed && !open).map(|_| {
             div()
                 .absolute()
                 .top(theme::s_4())
                 .right(theme::s_4())
                 .size(theme::s_6())
                 .rounded(theme::R_FULL)
-                .bg(if failed {
-                    theme::danger()
-                } else {
-                    theme::signal()
-                })
+                .bg(theme::danger())
         }))
-        // No tooltip while its list is open: it would sit on top of it.
-        .when(!open, |d| d.tooltip_below(tip))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        // No tooltip while its list is open: it would sit on top of it. Nor over its own words.
+        .when(!open && signal.note.is_none() && signal.cue.is_none(), |d| d.tooltip_below(tip))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if !listed {
+                return;
+            }
             this.ops_open = !this.ops_open;
             if this.ops_open {
                 OpCenter::mark_seen(cx);
@@ -504,6 +545,7 @@ fn cancel_button(row: &Row, cx: &mut Context<Explorer>) -> AnyElement {
     let progress = Arc::clone(&row.progress);
     div()
         .id(("op-center-cancel", usize::try_from(row.id).unwrap_or(0)))
+        .debug_selector(|| "op-center-cancel".to_owned())
         .a11y_button(t!("toast.cancel"))
         .flex_none()
         .px(theme::s_8())
@@ -525,6 +567,7 @@ fn cancel_button(row: &Row, cx: &mut Context<Explorer>) -> AnyElement {
 fn retry_button(row: u64, cx: &mut Context<Explorer>) -> AnyElement {
     div()
         .id(("op-center-retry", usize::try_from(row).unwrap_or(0)))
+        .debug_selector(|| "op-center-retry".to_owned())
         .a11y_button(t!("toast.retry"))
         .flex_none()
         .px(theme::s_8())
@@ -547,6 +590,7 @@ fn retry_button(row: u64, cx: &mut Context<Explorer>) -> AnyElement {
 fn undo_button(row: u64, undo: u64, cx: &mut Context<Explorer>) -> AnyElement {
     div()
         .id(("op-center-undo", usize::try_from(row).unwrap_or(0)))
+        .debug_selector(|| "op-center-undo".to_owned())
         .a11y_button(t!("toast.undo"))
         .flex_none()
         .px(theme::s_8())
@@ -567,6 +611,7 @@ fn undo_button(row: u64, undo: u64, cx: &mut Context<Explorer>) -> AnyElement {
 fn redo_button(row: u64, redo: u64, cx: &mut Context<Explorer>) -> AnyElement {
     div()
         .id(("op-center-redo", usize::try_from(row).unwrap_or(0)))
+        .debug_selector(|| "op-center-redo".to_owned())
         .a11y_button(t!("toast.redo"))
         .flex_none()
         .px(theme::s_8())

@@ -22,6 +22,8 @@ static SHOW_EXTENSION: AtomicBool = AtomicBool::new(false);
 static SHOW_ATTRIBUTES: AtomicBool = AtomicBool::new(false);
 static SHOW_LINK_TARGET: AtomicBool = AtomicBool::new(false);
 static SINGLE_CLICK: AtomicBool = AtomicBool::new(false);
+/// Size of the icons in Details (px at 100% interface scale).
+static DETAILS_ICON: AtomicU32 = AtomicU32::new(crate::settings::DETAILS_ICON_DEFAULT as u32);
 /// Dragged column widths (px, 0 = default), in [`Col`] order
 static WIDTHS: [AtomicU32; Col::ALL.len()] = [const { AtomicU32::new(0) }; Col::ALL.len()];
 /// Dragged preview pane width (px, 0 = automatic).
@@ -413,6 +415,9 @@ pub(crate) fn apply(settings: &Settings) {
         let value = settings.column_widths.get(col).map_or(0, u32::from);
         changed |= col.slot().swap(value, Ordering::Relaxed) != value;
     }
+    let (small, large) = crate::settings::DETAILS_ICON_RANGE;
+    let icon = u32::from(settings.details_icon_size.clamp(small, large));
+    changed |= DETAILS_ICON.swap(icon, Ordering::Relaxed) != icon;
     let preview = settings.preview_width.map_or(0, u32::from);
     changed |= PREVIEW_W.swap(preview, Ordering::Relaxed) != preview;
     // Clamped like a drag: a hand-edited value can't hide the name and details or the content.
@@ -438,6 +443,11 @@ pub(crate) fn apply(settings: &Settings) {
     if changed {
         theme::touch();
     }
+}
+
+/// Size of file and folder icons in the Details view.
+pub(crate) fn details_icon() -> Pixels {
+    theme::scaled_px(DETAILS_ICON.load(Ordering::Relaxed) as f32)
 }
 
 /// Show full date-times for Modified (instead of short forms like "Today 07:49").

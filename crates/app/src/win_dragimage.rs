@@ -380,7 +380,7 @@ fn index_icon(index: i32) -> Option<Thumbnail> {
 /// middle) of the larger lists' bitmaps, and drawn from there at list size it shrinks to a dot,
 /// so those are skipped. When none fills its bitmap, the one with the largest picture, cropped
 /// to it.
-fn pick_icon(icons: impl IntoIterator<Item = Option<Thumbnail>>) -> Option<Thumbnail> {
+pub(crate) fn pick_icon(icons: impl IntoIterator<Item = Option<Thumbnail>>) -> Option<Thumbnail> {
     let mut best: Option<(u32, Thumbnail)> = None;
     for icon in icons.into_iter().flatten() {
         let Some((x, y, w, h)) = content_box(&icon) else {

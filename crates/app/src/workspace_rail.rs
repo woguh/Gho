@@ -291,7 +291,7 @@ impl Workspace {
                 Self::rail_folder(
                     ("rail-tile", ix),
                     |d| match kf_icon {
-                        Icon::Folder => d.child(look.draw(size)),
+                        Icon::Folder => look.place(d, size),
                         _ => crate::icon_motion::place(d, kf_icon, size, if here { theme::signal() } else { theme::text_muted() }),
                     },
                     &label,
@@ -358,7 +358,7 @@ impl Workspace {
             let look = crate::folder_look::of(&looks, &path);
             out.push(Self::rail_folder(
                 ("rail-pin", ix),
-                |d| d.child(look.draw(size)),
+                |d| look.place(d, size),
                 &label,
                 path,
                 here,

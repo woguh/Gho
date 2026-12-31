@@ -101,7 +101,11 @@ impl AtlasBackend for DirectXAtlasTextures {
         let texture = self
             .texture(tile.texture_id)
             .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
-        texture.upload(&self.device_context, tile.bounds, bytes);
+        if kind == AtlasTextureKind::Monochrome {
+            texture.upload_bordered(&self.device_context, tile.bounds, bytes);
+        } else {
+            texture.upload(&self.device_context, tile.bounds, bytes);
+        }
         Ok(tile)
     }
 
@@ -170,6 +174,11 @@ impl DirectXAtlasTextures {
         const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(16384),
             height: DevicePixels(16384),
+        };
+        let border = DevicePixels(2 * border(kind));
+        let min_size = Size {
+            width: min_size.width + border,
+            height: min_size.height + border,
         };
         let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
         let pixel_format;
@@ -260,20 +269,76 @@ impl DirectXAtlasTextures {
     }
 }
 
+/// Arke: empty pixels kept around each tile. Icons are drawn from monochrome tiles and may be
+/// turned or scaled; smooth sampling at their edge then reads just past the tile, where a
+/// neighboring icon's pixels showed as stray dots.
+fn border(kind: AtlasTextureKind) -> i32 {
+    i32::from(kind == AtlasTextureKind::Monochrome)
+}
+
+/// Arke: `bytes` (one per pixel, `width` x `height`) with one empty pixel on every side.
+fn with_border(bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let row = width + 2;
+    let mut out = vec![0; row * (height + 2)];
+    for y in 0..height {
+        let at = row * (y + 1) + 1;
+        out[at..at + width].copy_from_slice(&bytes[width * y..width * (y + 1)]);
+    }
+    out
+}
+
 impl DirectXAtlasTexture {
     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
-        let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
+        let border = border(self.id.kind);
+        let room = Size {
+            width: size.width + DevicePixels(2 * border),
+            height: size.height + DevicePixels(2 * border),
+        };
+        let allocation = self.allocator.allocate(device_size_to_etagere(room))?;
+        let corner = etagere_point_to_device(allocation.rectangle.min);
         let tile = AtlasTile {
             texture_id: self.id,
             tile_id: allocation.id.into(),
             bounds: Bounds {
-                origin: etagere_point_to_device(allocation.rectangle.min),
+                origin: Point {
+                    x: corner.x + DevicePixels(border),
+                    y: corner.y + DevicePixels(border),
+                },
                 size,
             },
             padding: 0,
         };
         self.live_atlas_keys += 1;
         Some(tile)
+    }
+
+    /// Arke: uploads a monochrome tile with its empty border, which may hold an older tile's pixels.
+    fn upload_bordered(
+        &self,
+        device_context: &ID3D11DeviceContext,
+        bounds: Bounds<DevicePixels>,
+        bytes: &[u8],
+    ) {
+        let (width, height) = (
+            bounds.size.width.0.max(0) as usize,
+            bounds.size.height.0.max(0) as usize,
+        );
+        if bytes.len() < width * height {
+            // Logs and skips it.
+            return self.upload(device_context, bounds, bytes);
+        }
+        let one = DevicePixels(1);
+        let outer = Bounds {
+            origin: Point {
+                x: bounds.origin.x - one,
+                y: bounds.origin.y - one,
+            },
+            size: Size {
+                width: bounds.size.width + DevicePixels(2),
+                height: bounds.size.height + DevicePixels(2),
+            },
+        };
+        self.upload(device_context, outer, &with_border(bytes, width, height));
     }
 
     fn upload(
@@ -387,6 +452,19 @@ mod tests {
             })
             .expect("allocation should succeed")
             .expect("callback returns Some")
+    }
+
+    #[test]
+    fn icons_keep_an_empty_border() {
+        assert_eq!(border(AtlasTextureKind::Monochrome), 1);
+        assert_eq!(border(AtlasTextureKind::Polychrome), 0);
+        #[rustfmt::skip]
+        assert_eq!(with_border(&[1, 2, 3, 4, 5, 6], 3, 2), [
+            0, 0, 0, 0, 0,
+            0, 1, 2, 3, 0,
+            0, 4, 5, 6, 0,
+            0, 0, 0, 0, 0,
+        ]);
     }
 
     #[test]

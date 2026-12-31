@@ -68,6 +68,10 @@ fn filter_chip_max() -> gpui::Pixels {
 pub(crate) struct TitleLayout {
     row: Rc<Cell<Bounds<Pixels>>>,
     middle: Rc<Cell<Bounds<Pixels>>>,
+    /// The top right button's state.
+    pub(super) signal: Rc<std::cell::RefCell<super::signal::Signal>>,
+    /// What the window's panes and page have to say this frame.
+    pub(crate) report: super::Report,
 }
 
 /// Title row state kept between frames.
@@ -165,11 +169,16 @@ impl Explorer {
         content: Pixels,
         title: &TitleLayout,
         tab_count: usize,
+        signal: Pixels,
         window: &Window,
     ) -> Pixels {
         let tabs_on_top = tab_count > 0;
         let measured_row = title.row.get().size.width;
-        let measured_room = title.middle.get().size.width;
+        // As if there were no top right button (`signal`: the room it takes now).
+        let measured_room = match title.middle.get().size.width {
+            room if room > px(0.) => room + signal,
+            room => room,
+        };
         let (room, rest) = if tabs_on_top {
             // Use the live viewport as a ceiling while title measurements catch up with a resize.
             let row = (window.viewport_size().width - theme::sidebar_width()).max(px(1.));
@@ -226,6 +235,10 @@ impl Explorer {
             width
         };
         self.top_row.last = Some((state, width));
+        // The button takes its room from an unused search box, so nothing left of it moves.
+        if tabs_on_top && state == (SearchBox::Idle { text: false }) {
+            return (width - signal).max(width.min(theme::scaled_px(140.)));
+        }
         width
     }
 
@@ -294,11 +307,13 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+
+        let signal = self.signal_frame(title, window, cx);
         let state = self.search_box_state(window, cx);
         let content = self.search_content_width(window, cx);
         let tabs_on_top = tabs.is_some();
         let count = tabs.as_ref().map_or(0, |(_, count)| *count);
-        let width = self.search_box_width(state, content, title, count, window);
+        let width = self.search_box_width(state, content, title, count, signal.room(), window);
         let tabs = tabs.map(|(row, _)| row);
         let shortcut = self.sync_search_placeholder(state, width, window, cx);
         // Centered on the row, kept between the buttons on either side.
@@ -339,7 +354,7 @@ impl Explorer {
                 .into_any_element(),
         );
         controls.extend(
-            self.render_op_center(window, cx)
+            self.render_op_center(&signal, window, cx)
                 .map(IntoElement::into_any_element),
         );
         // Keep the title bar drag bands clear of the caption buttons.
@@ -356,7 +371,7 @@ impl Explorer {
             .children(Self::title_drag_bands(caption_w, cx));
         for (i, control) in controls.into_iter().enumerate() {
             if i > 0 {
-                bar = bar.child(Self::title_drag(("title-gap", i), cx).w(theme::s_2()));
+                bar = bar.child(Self::title_drag(("title-gap", i), cx).w(theme::s_8()));
             }
             bar = bar.child(control);
         }
@@ -380,6 +395,7 @@ impl Explorer {
     ) -> AnyElement {
         div()
             .id("title-search")
+            .debug_selector(|| "title-search".to_owned())
             .key_context("Explorer")
             .map(|d| Self::root_actions(d, cx))
             .flex_none()

@@ -331,8 +331,8 @@ scaled!(col_extension, 72.);
 scaled!(col_attributes, 64.);
 scaled!(col_link_target, 240.);
 scaled!(col_location, 260.);
-/// One icon size of the grid: cell size, the area a thumbnail fills, and the kind icon drawn when
-/// there is no thumbnail.
+/// One icon size of the grid: cell size, the area thumbnails and icons fill, and what an icon that
+/// only exists at a small size is drawn at instead (stretched further it would blur).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Tile {
     pub(crate) w: Pixels,
@@ -480,18 +480,19 @@ pub(crate) const LIGHT: Palette = Palette {
     kind_c: 0.15,
 };
 
-/// Dark, the default: the frame is darker than the file pane. The colored presets
-/// inherit its neutral text and control weights.
+/// Dark, the default: near black and neutral, so pictures and file icons are what lights up. In
+/// every dark theme the frame is the darkest layer, the file pane one step up, and floating layers
+/// one more. The colored presets inherit its text and control weights.
 pub(crate) const DARK: Palette = Palette {
-    ground: hex(0x191919),
-    surface: hex(0x272727),
-    // Floating layers sit clearly above the paper.
-    overlay: hex(0x353535),
-    ink: hex(0xf3f3f3),
+    ground: hex(0x0c0c0c),
+    surface: hex(0x171717),
+    overlay: hex(0x282828),
+    // Softer than white, which glares on a background this dark.
+    ink: hex(0xececec),
     // Tailwind orange-400: saturated orange, not salmon.
     signal: hex(0xfb923c),
     danger: hex(0xf07a8c),
-    danger_surface: hex(0x331e20),
+    danger_surface: hex(0x2e191b),
     synced: hex(0x6ccb5f),
     diff_unique: hex(0x60cdff),
     diff_changed: hex(0xf2c661),
@@ -501,39 +502,36 @@ pub(crate) const DARK: Palette = Palette {
     a_muted: 0.77,
     a_subtle: 0.58,
     a_disabled: 0.34,
-    a_line: 0.08,
-    a_line_strong: 0.16,
-    a_wash: 0.045,
-    a_wash_strong: 0.08,
+    // Lines and washes carry more of the structure than the small steps between the layers.
+    a_line: 0.09,
+    a_line_strong: 0.18,
+    a_wash: 0.05,
+    a_wash_strong: 0.09,
     // The signal is bright, so its wash stays low (text on it stays above 9.5:1).
     a_signal_wash: 0.10,
     kind_l: 0.74,
     kind_c: 0.12,
 };
 
-/// Dark gray: a lighter #464646 frame around a darker file pane.
+/// Dark gray: soft contrast for bright rooms. The same layers as Dark, on a clearly gray pane.
 pub(crate) const DARK_GRAY: Palette = Palette {
-    ground: hex(0x464646),
-    surface: hex(0x303030),
-    overlay: hex(0x505050),
-    ink: hex(0xffffff),
+    ground: hex(0x202020),
+    surface: hex(0x2c2c2c),
+    overlay: hex(0x3b3b3b),
+    ink: hex(0xfafafa),
     signal: hex(0xffab62),
     danger_surface: hex(0x442726),
-    a_muted: 0.89,
-    a_subtle: 0.69,
-    a_disabled: 0.32,
-    a_line: 0.09,
-    a_line_strong: 0.20,
-    a_wash: 0.05,
-    a_wash_strong: 0.09,
-    a_signal_wash: 0.10,
+    a_muted: 0.84,
+    a_subtle: 0.66,
+    a_disabled: 0.34,
+    a_wash_strong: 0.075,
     ..DARK
 };
 
 const MIDNIGHT: Palette = Palette {
-    ground: hex(0x121923),
-    surface: hex(0x1b2431),
-    overlay: hex(0x273447),
+    ground: hex(0x0b111b),
+    surface: hex(0x131c2a),
+    overlay: hex(0x213046),
     ink: hex(0xe2ecfa),
     signal: hex(0x8abaff),
     on_signal: hex(0x101a2c),
@@ -541,9 +539,9 @@ const MIDNIGHT: Palette = Palette {
 };
 
 const PINE: Palette = Palette {
-    ground: hex(0x101b18),
-    surface: hex(0x182722),
-    overlay: hex(0x24362e),
+    ground: hex(0x0a1310),
+    surface: hex(0x111e19),
+    overlay: hex(0x1f322a),
     ink: hex(0xe0eee6),
     signal: hex(0x73d9ad),
     on_signal: hex(0x0d2017),
@@ -551,9 +549,9 @@ const PINE: Palette = Palette {
 };
 
 const PLUM: Palette = Palette {
-    ground: hex(0x1b1520),
-    surface: hex(0x26202d),
-    overlay: hex(0x352b40),
+    ground: hex(0x130d18),
+    surface: hex(0x1d1625),
+    overlay: hex(0x30253d),
     ink: hex(0xece3f4),
     signal: hex(0xd1a7f2),
     on_signal: hex(0x22162e),
@@ -1628,13 +1626,24 @@ mod tests {
     #[test]
     fn dark_preset_frames_match_their_settings_tiles() {
         for (shade, frame, paper) in [
-            (DarkShade::DarkGray, 0x464646, 0x303030),
-            (DarkShade::Dark, 0x191919, 0x272727),
+            (DarkShade::DarkGray, 0x202020, 0x2c2c2c),
+            (DarkShade::Dark, 0x0c0c0c, 0x171717),
         ] {
             let tile = mode_preview(Some(shade), false);
             assert_eq!(pack(tile.frame), frame);
             assert_eq!(pack(tile.paper), paper);
         }
+    }
+
+    /// The frame is the darkest layer, then the paper, then what floats above it, each step
+    /// visible; and Dark is the darkest neutral theme.
+    #[test]
+    fn dark_themes_rise_from_frame_to_paper_to_overlay() {
+        for p in &DARK_PALETTES {
+            assert!(contrast(p.surface, p.ground) >= 1.08, "{:06x}", pack(p.surface));
+            assert!(contrast(p.overlay, p.surface) >= 1.2, "{:06x}", pack(p.overlay));
+        }
+        assert!(contrast(DARK_GRAY.surface, DARK.surface) >= 1.25, "told apart at a glance");
     }
 
     /// Every tile shows the accent chosen for its mode, also those of shades not in use.

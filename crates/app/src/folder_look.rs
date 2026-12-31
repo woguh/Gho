@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use gpui::{AnyElement, App, Image, ImageFormat, Pixels, Rgba, prelude::*, svg};
+use gpui::{AnyElement, App, Div, Image, ImageFormat, Pixels, Rgba, Stateful, prelude::*, svg};
 use serde::{Deserialize, Serialize};
 
 use crate::assets::Icon;
@@ -182,6 +182,20 @@ impl FolderLook {
                 .text_color(self.color.line())
                 .into_any_element(),
             None => crate::explorer::file_art_image(self.color.art(), size),
+        }
+    }
+
+    /// Like [`Self::draw`], in a button: the symbol moves once when the button is pointed at.
+    pub(crate) fn place(self, button: Stateful<Div>, size: Pixels) -> Stateful<Div> {
+        if !crate::motion::enabled() {
+            return button.child(self.draw(size));
+        }
+        match self.symbol.icon() {
+            Some(icon) => crate::icon_motion::attach(button, icon, size, self.color.line(), None),
+            None => {
+                let (back, front) = self.color.folder();
+                crate::icon_motion::folder(button, size, (gpui::rgb(back), gpui::rgb(front)))
+            }
         }
     }
 }

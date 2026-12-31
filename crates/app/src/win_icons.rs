@@ -50,6 +50,10 @@ pub(crate) fn file_icon(path: &Path, size: u32) -> Option<Thumbnail> {
     let pixels = bitmap_pixels(bitmap);
     // SAFETY: GetImage hands us ownership of the HBITMAP.
     let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+    // Asked for more than a program has, Windows puts its small icon in the middle of the bitmap.
+    if size > crate::media::SYSTEM_ICON_SIZE {
+        return crate::win_dragimage::pick_icon([pixels]);
+    }
     pixels
 }
 

@@ -57,6 +57,9 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   a cold start with 187 families). A font that isn't found still triggers that check.
 - `src/direct_write.rs` `add_fonts`: bundled fonts are read where they are in the exe. Without an
   owner object DirectWrite copies each one.
+- `src/directx_atlas.rs` `border`, `with_border` and `upload_bordered`: monochrome tiles (icons)
+  keep an empty pixel on every side. Tiles sat edge to edge, so an icon drawn turned or scaled
+  showed stray dots from the icon next to it in the texture.
 - `src/window.rs` `impl Drop for WindowsWindow`: a window closed from its title bar has already
   been destroyed by Windows when GPUI drops it, so hiding it, revoking its drop target and
   destroying it again each failed and logged an "invalid window handle" error (four per closed

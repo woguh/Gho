@@ -156,37 +156,6 @@ fn view_options_flyout_fades_out(cx: &mut TestAppContext) {
     assert_eq!(state(cx), (false, false));
 }
 
-/// A notice that goes away fades out where it was, unless another notice takes its place.
-#[gpui::test]
-fn notices_fade_out_when_they_go_away(cx: &mut TestAppContext) {
-    let _motion = Motion::on();
-    let fs = FakeFs::new();
-    fs.insert_dir(r"C:\n", vec![file("a.txt", 1)]);
-    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\n");
-    wait_until(cx, &view, "load", loaded(r"C:\n"));
-    let set = |cx: &mut VisualTestContext, notice: Option<&str>| {
-        view.update(cx, |v, cx| {
-            v.notice = notice.map(str::to_owned);
-            cx.notify();
-        });
-        cx.run_until_parked();
-    };
-    let ghost = |cx: &mut VisualTestContext| {
-        view.update(cx, |v, _| {
-            v.closing_notice.as_ref().map(|g| g.value.0.clone())
-        })
-    };
-    set(cx, Some("Copied 3 items"));
-    assert_eq!(ghost(cx), None);
-    set(cx, None);
-    assert_eq!(ghost(cx).as_deref(), Some("Copied 3 items"));
-    set(cx, Some("Moved 1 item"));
-    assert_eq!(ghost(cx), None, "a new notice replaces the ghost");
-    set(cx, None);
-    after_exit(cx);
-    assert_eq!(ghost(cx), None, "gone after the fade");
-}
-
 /// Picking another layout plays the list's crossfade; a size change within Icons (direct
 /// manipulation) and a folder's remembered view don't.
 #[gpui::test]
