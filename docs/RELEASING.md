@@ -4,7 +4,7 @@
 
 1. Update the version under `[workspace.package]` in [Cargo.toml](../Cargo.toml). In [CHANGELOG.md](../CHANGELOG.md), rename the "Unreleased" heading at the top to the version and date, like `## 2.1.0 (2026-12-31)`.
 2. Review the diff for personal paths, settings, logs and credentials. Run the tests and merge the changes into `main`.
-3. The [Windows workflow](../.github/workflows/build-installer.yml) builds the x64 installer and portable app, verifies their checksums and publishes a matching version tag. It runs on pushes to `main` that change the root `Cargo.toml` and on version tags. A version bump on `main` needs no separate tag push.
+3. The [Windows workflow](../.github/workflows/build-installer.yml) builds the x64 installer and portable app, verifies their checksums and publishes a matching version tag. It runs on pushes to `main` that change the root `Cargo.toml` and on version tags. A version bump on `main` needs no separate tag push. Until the release is out, push no changes to the workflow: GitHub refuses to publish a commit whose workflows differ from those on `main`.
 
 Keep both executables and their `.sha256` files in [Releases](https://github.com/woguh/Gho/releases). Gho uses the checksums to verify updates.
 

@@ -13,7 +13,7 @@ default-members = ["crates/app", "crates/indexd"]
 exclude = ["third_party"]
 
 [workspace.package]
-# Pushing a new version to main builds it and publishes the release (RELEASING.md).
+# Pushing a new version to main builds it and publishes the release (docs/RELEASING.md).
 version = "2.2.3"
 edition = "2024"
 rust-version = "1.100"
@@ -45,7 +45,7 @@ memmap2 = "0.9"
 # Search index name dedup: `HashTable` stores only a node id per name (std's HashMap would need
 # the key too); already in the build through accesskit
 hashbrown = { version = "0.16", default-features = false }
-# Fuzzy matching (Helix's engine). MPL-2.0, used unmodified; see THIRD_PARTY_NOTICES.md
+# Fuzzy matching (Helix's engine). MPL-2.0, used unmodified; see licenses/THIRD_PARTY_NOTICES.md
 nucleo = "0.5"
 # Archive support: zip with common compression methods and encryption, tar and .tar.gz
 zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma", "xz", "ppmd", "aes-crypto"] }
