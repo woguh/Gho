@@ -101,6 +101,10 @@ fn the_context_menu_opens_in_a_window_of_its_own(cx: &mut TestAppContext) {
         "{placed:?} {drawn:?}"
     );
 
+    // A menu that fits does not scroll.
+    let (_, max) = view.update(cx, |v, _| v.context_menu.as_ref().unwrap().end_room_for_test(0));
+    assert_eq!(max, px(0.));
+
     // Keys go to the main window, which keeps the menu's focus: Esc closes it.
     cx.simulate_keystrokes("escape");
     assert!(view.update(cx, |v, _| v.context_menu.is_none()));

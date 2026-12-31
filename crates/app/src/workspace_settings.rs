@@ -3060,11 +3060,18 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
                 )
                 .into_any_element()
         } else {
+            // Scrolls inside the panel: its background would count as content.
             div()
-                .flex()
-                .flex_col()
-                .gap(theme::s_2())
-                .children((0..count).map(|ix| row(ix)))
+                .id((id, usize::MAX - 4))
+                .max_h(dropdown_max_h() - theme::s_8())
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s_2())
+                        .children((0..count).map(|ix| row(ix))),
+                )
                 .into_any_element()
         };
         div()
@@ -3073,7 +3080,6 @@ pub(super) fn choice_with<T: Copy + PartialEq + 'static>(
             .aria_size_of_set(count)
             .occlude()
             .max_h(dropdown_max_h())
-            .when(!long, gpui::StatefulInteractiveElement::overflow_y_scroll)
             .min_w(min_w)
             .p(theme::s_4())
             .rounded(theme::r_8())

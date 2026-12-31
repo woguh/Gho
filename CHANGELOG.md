@@ -21,11 +21,19 @@ What changed in each version of Gho, newest first.
 
 ### Scrolling
 
-- Folders no longer scroll past their last file into empty space, and a folder whose files all fit does not scroll at all.
+- Folders end right at their last file instead of scrolling on into empty space, and a folder whose files all fit does not scroll at all.
+- Right-click menus and the dropdowns in Settings no longer scroll past their last item. One that fits does not scroll.
 
 ### Toolbar
 
 - Split view has its own icon of two separate panes, and the preview and split buttons stand apart from the view buttons.
+
+### Speed
+
+- Folders with many programs, PDFs, videos or photo albums fill in faster: several of their icons and previews are now made at the same time instead of one after another.
+- Going back to a folder of albums no longer reads their photos again.
+- The icon and column views no longer add up the size of every folder on screen, which they never showed. A folder you select still gets its size.
+- Gho no longer checks every installed font each time it starts.
 
 ## 2.1.4 (2026-12-26)
 

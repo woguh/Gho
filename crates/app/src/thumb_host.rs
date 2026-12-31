@@ -12,13 +12,14 @@
 //! - A host that can't start (blocked by policy or antivirus) isn't tried again for
 //!   [`SPAWN_COOLDOWN`], and the files asked for meanwhile aren't marked as having none.
 //! - Hosts belong to a job object that ends them when Gho ends, even one stuck in a decoder.
-//! - A host with nothing to do for [`IDLE`] exits; the next request starts another.
+//! - A host with nothing to do for [`IDLE`] exits; the next request starts another. Those started
+//!   to work beside a busy one leave after [`IDLE_EXTRA`], as each holds some 60 MB.
 //!
 //! PDFs take the same way, thumbnails and preview pages alike: Windows' PDF renderer has crashed on
 //! real files, and in Gho's own process that took every window with it.
 //!
 //! Transport is one JSON message per line over stdin/stdout; the picture comes back compressed
-//! ([`arke_core::thumb_cache::encode`]) as hex. Only Gho's background loader thread talks to it.
+//! ([`arke_core::thumb_cache::encode`]) as hex. Only Gho's background loader threads talk to them.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
@@ -50,6 +51,11 @@ const PAGE_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(60);
 #[cfg(test)]
 const IDLE: Duration = Duration::from_millis(400);
+/// The same for hosts beyond the first of a [`Pool`]: long enough to stay through scrolling.
+#[cfg(not(test))]
+const IDLE_EXTRA: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const IDLE_EXTRA: Duration = Duration::from_millis(200);
 /// After the host failed to start, how long before trying again.
 #[cfg(not(test))]
 const SPAWN_COOLDOWN: Duration = Duration::from_secs(60);
@@ -77,6 +83,9 @@ struct Request {
     kind: Kind,
     path: PathBuf,
     max_side: u32,
+    /// Leave after [`IDLE_EXTRA`] instead of [`IDLE`].
+    #[serde(default)]
+    extra: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -116,7 +125,9 @@ pub(crate) fn run() {
             }
         });
     let mut out = std::io::stdout().lock();
-    while let Ok(request) = rx.recv_timeout(IDLE) {
+    let mut idle = IDLE;
+    while let Ok(request) = rx.recv_timeout(idle) {
+        idle = if request.extra { IDLE_EXTRA } else { IDLE };
         let (pages, picture) = if let Kind::PdfPage { page, max_h } = request.kind {
             crate::win_pdf::render_png(&request.path, page, (request.max_side, max_h))
                 .map_or((0, None), |(pages, png)| (pages, Some(png)))
@@ -195,37 +206,72 @@ impl Drop for Host {
 #[derive(Default)]
 struct State {
     host: Option<Host>,
+    /// Not the first of its [`Pool`].
+    extra: bool,
     next_id: u64,
     /// Until when not to try starting a host again.
     blocked_until: Option<Instant>,
 }
 
-/// The running video host and its bookkeeping.
-static STATE: OnceLock<Mutex<State>> = OnceLock::new();
-/// The PDF hosts, one per PDF loader thread so PDFs render two at a time as they did in-process;
-/// separate from the video host, so a slow video never holds up PDFs and a stuck PDF never holds
-/// up videos.
-static PDF_STATES: [OnceLock<Mutex<State>>; 2] = [const { OnceLock::new() }; 2];
-/// Which PDF host to wait for when both are busy.
-static PDF_NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Most hosts of one sort, and so how many videos or PDFs are made side by side. One starts only
+/// when every running one is busy, so a folder with a single video still takes one process.
+pub(crate) const HOSTS: usize = 4;
+
+/// How many of [`HOSTS`] this PC gets: at most one per four logical processors, so a small one
+/// stays usable meanwhile.
+pub(crate) fn hosts() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(2, HOSTS))
+}
+
+/// Host processes that share the same sort of work.
+struct Pool {
+    states: [OnceLock<Mutex<State>>; HOSTS],
+    /// Which host to wait for when all are busy.
+    next: std::sync::atomic::AtomicUsize,
+}
+
+impl Pool {
+    const fn new() -> Self {
+        Self {
+            states: [const { OnceLock::new() }; HOSTS],
+            next: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Asks a free host if there is one, else waits for one of them in turn. Running hosts come
+    /// first: the lowest free one is taken.
+    fn ask(&self, kind: Kind, path: &Path, max_side: u32) -> Result<Option<Reply>, HostError> {
+        for n in 0..hosts() {
+            if let Some(mut state) = self.state(n).try_lock() {
+                return ask(&mut state, kind, path, max_side);
+            }
+        }
+        let n = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % hosts();
+        // One request at a time: the lock is held until the answer is in.
+        ask(&mut self.state(n).lock(), kind, path, max_side)
+    }
+
+    fn state(&self, n: usize) -> &Mutex<State> {
+        self.states[n].get_or_init(|| Mutex::new(State { extra: n > 0, ..State::default() }))
+    }
+}
+
+/// Videos, album covers and photos only Windows can read.
+static VIDEOS: Pool = Pool::new();
+/// PDFs have their own hosts, so a slow video never holds up PDFs and a stuck PDF never holds up
+/// videos.
+static PDFS: Pool = Pool::new();
 
 /// Windows' thumbnail for a video, fitted within `max_side`, from the host process. `Ok(None)`
 /// when the file has none (unsupported format, no codec, or decoding it hung or crashed twice).
 pub(crate) fn video_thumbnail(path: &Path, max_side: u32) -> Result<Option<Thumbnail>, HostError> {
-    // One request at a time: the lock is held until the answer is in.
-    ask(
-        &mut STATE.get_or_init(Mutex::default).lock(),
-        Kind::Video,
-        path,
-        max_side,
-    )
-    .map(thumbnail)
+    VIDEOS.ask(Kind::Video, path, max_side).map(thumbnail)
 }
 
 /// First page of a PDF fitted within `max_side`, rendered in a host process: a malformed file
 /// that stalls or crashes the renderer costs only that file. `Ok(None)` when it has none.
 pub(crate) fn pdf_thumbnail(path: &Path, max_side: u32) -> Result<Option<Thumbnail>, HostError> {
-    ask_pdf(Kind::Pdf, path, max_side).map(thumbnail)
+    PDFS.ask(Kind::Pdf, path, max_side).map(thumbnail)
 }
 
 /// One page of a PDF fitted within `max`, from a host process, as `(pages, PNG)`. `Ok(None)` when
@@ -236,23 +282,7 @@ pub(crate) fn pdf_page(
     max: (u32, u32),
 ) -> Result<Option<(u32, Vec<u8>)>, HostError> {
     let kind = Kind::PdfPage { page, max_h: max.1 };
-    Ok(ask_pdf(kind, path, max.0)?.and_then(|r| Some((r.pages, from_hex(&r.picture?)?))))
-}
-
-/// Asks a free PDF host if there is one, else waits for one of them in turn.
-fn ask_pdf(kind: Kind, path: &Path, max_side: u32) -> Result<Option<Reply>, HostError> {
-    for state in &PDF_STATES {
-        if let Some(mut state) = state.get_or_init(Mutex::default).try_lock() {
-            return ask(&mut state, kind, path, max_side);
-        }
-    }
-    let n = PDF_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % PDF_STATES.len();
-    ask(
-        &mut PDF_STATES[n].get_or_init(Mutex::default).lock(),
-        kind,
-        path,
-        max_side,
-    )
+    Ok(PDFS.ask(kind, path, max.0)?.and_then(|r| Some((r.pages, from_hex(&r.picture?)?))))
 }
 
 fn thumbnail(reply: Option<Reply>) -> Option<Thumbnail> {
@@ -293,6 +323,7 @@ fn ask(
             kind,
             path: path.to_path_buf(),
             max_side,
+            extra: state.extra,
         })
         .map_err(|e| HostError::Unavailable(e.to_string()))?;
         let Some(host) = state.host.as_mut() else {
@@ -495,7 +526,7 @@ pub(crate) mod tests {
     }
 
     fn host_pid() -> Option<u32> {
-        STATE
+        VIDEOS.states[0]
             .get()
             .and_then(|s| s.lock().host.as_ref().map(|h| h.child.id()))
     }
@@ -534,6 +565,30 @@ pub(crate) mod tests {
         assert!(!process_alive(first), "and is gone");
         assert!(ask_for("holiday.mkv").unwrap().is_some());
         assert_ne!(host_pid(), Some(first));
+    }
+
+    /// Several files at once are made side by side, each in its own host, and all come back.
+    #[test]
+    fn files_wanted_together_get_their_own_hosts() {
+        let _serial = SERIAL.lock();
+        let names = ["slow 1.mp4", "slow 2.mp4"];
+        std::thread::scope(|scope| {
+            for name in names {
+                scope.spawn(move || assert!(ask_for(name).unwrap().is_some()));
+            }
+        });
+        let pid = |at: usize| {
+            VIDEOS.states[at].get().and_then(|s| s.lock().host.as_ref().map(|h| h.child.id()))
+        };
+        assert!(pid(0).is_some() && pid(1).is_some() && pid(0) != pid(1));
+        // The one that only helped out doesn't stay for long.
+        assert!(!VIDEOS.state(0).lock().extra && VIDEOS.state(1).lock().extra);
+        let helper = pid(1).expect("a second host");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while process_alive(helper) {
+            assert!(Instant::now() < deadline, "the extra host didn't exit");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// PDFs have their own host: a hung PDF is ended after the timeout and videos are unaffected.
@@ -595,7 +650,7 @@ pub(crate) mod tests {
     fn a_host_that_cant_start_is_not_retried_at_once() {
         use std::sync::atomic::Ordering;
         let _serial = SERIAL.lock();
-        if let Some(state) = STATE.get() {
+        if let Some(state) = VIDEOS.states[0].get() {
             state.lock().host = None;
         }
         BLOCK_SPAWN.store(true, Ordering::Relaxed);
@@ -623,7 +678,7 @@ pub(crate) mod tests {
         let _serial = SERIAL.lock();
         assert!(ask_for("trip.mp4").unwrap().is_some());
         // The host stays alive (these tests run one at a time), so its handle stays valid.
-        let process = STATE
+        let process = VIDEOS.states[0]
             .get()
             .expect("a host was started")
             .lock()

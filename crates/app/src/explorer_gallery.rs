@@ -490,7 +490,7 @@ impl Explorer {
         }
         let list = uniform_list(
             "pictures",
-            wall.rows() + super::view::tail_items(wall.rows(), slice(), &self.scroll),
+            wall.rows(),
             cx.processor(move |this, range: Range<usize>, window, cx| {
                 this.render_wall(range, focused, window, cx)
             }),

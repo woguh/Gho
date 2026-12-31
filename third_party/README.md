@@ -52,6 +52,9 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
 - `src/directx_devices.rs` `get_device`: the device is created without worker threads inside the
   graphics driver (`D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`). NVIDIA's
   started 35 more for work a window like this doesn't have.
+- `src/direct_write.rs` `DirectWriteTextSystem::new`: the system fonts are taken as Windows' font
+  service knows them, without `checkForUpdates`, which goes through every font file (about 50 ms of
+  a cold start with 187 families). A font that isn't found still triggers that check.
 - `src/direct_write.rs` `add_fonts`: bundled fonts are read where they are in the exe. Without an
   owner object DirectWrite copies each one.
 - `src/window.rs` `impl Drop for WindowsWindow`: a window closed from its title bar has already

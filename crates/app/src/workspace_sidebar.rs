@@ -2497,26 +2497,31 @@ impl Workspace {
             });
             line.into_iter().chain([row])
         });
+        // Only the rows scroll: the background would count as content and leave room past the end.
         let list = div()
-            .id("sidebar-menu")
-            .relative()
-            .occlude()
-            .min_w(crate::theme::scaled_px(200.))
+            .id("sidebar-menu-rows")
             .max_h(max_h)
             .overflow_y_scroll()
             .track_scroll(&menu.scroll)
             .py(theme::s_4())
+            .children(rows)
+            .children(looks);
+        let (list, capture) = menu.wheel.bind(list, menu.scroll.clone(), false);
+        let panel = div()
+            .id("sidebar-menu")
+            .relative()
+            .occlude()
+            .min_w(crate::theme::scaled_px(200.))
             .rounded(theme::r_12())
             .shadow(theme::elev_1())
             .child(crate::liquid_glass::popup_pane(theme::r_12()))
             .ui_font()
             .text_size(theme::fs_14())
             .text_color(theme::text())
-            .children(rows)
-            .children(looks);
-        let (list, capture) = menu.wheel.bind(list, menu.scroll.clone(), false);
+            .child(list)
+            .child(capture);
         Some(
-            list.child(capture)
+            panel
                 // Like the list's context menu: fades in, again for each new menu.
                 .with_animation(
                     gpui::ElementId::Name(format!("sidebar-menu-{:?}", menu.position).into()),

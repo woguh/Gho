@@ -4,9 +4,10 @@
 //!   listing completes and only on local disks (network locations are skipped, like thumbnails).
 //!   Canceled when the folder changes. At most [`WALKS_AT_ONCE`] walks run at a time across all
 //!   windows and tabs.
-//! - Only subfolders that are needed are computed: the ones drawn on screen (scrolling computes
-//!   more), the selected ones (for the selection total), or all of them when sorting by size. A
-//!   home folder whose big subfolders are further down no longer walks them all on opening.
+//! - Only subfolders that are needed are computed: the ones drawn on screen in the views that list
+//!   sizes (scrolling computes more), the selected ones (for the selection total), or all of them
+//!   when sorting by size. The icon view walks none just by opening a folder, and a home folder
+//!   whose big subfolders are further down no longer walks them all.
 //!   Newly visible folders move ahead of older queued rows when scrolling.
 //! - Results go in an app-wide cache ([`SharedSizes`]). A folder computed in the last
 //!   [`REUSE_FOR`] whose modified time is unchanged is not walked again: going back to a folder,

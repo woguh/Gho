@@ -46,19 +46,6 @@ use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
 
-/// Blank items after the last of `count` items of height `item`: one, so a long list scrolled to
-/// its end still has a place to right-click for the folder menu, click to deselect or drop files,
-/// clear of the selection summary in the corner. None while everything fits: a list never scrolls
-/// into nothing.
-///
-/// A blank item, not bottom padding: `uniform_list` leaves out rows that start in its padding, so
-/// that would show as a blank band at every scroll position, not just after the last row.
-pub(super) fn tail_items(count: usize, item: Pixels, scroll: &gpui::UniformListScrollHandle) -> usize {
-    // As laid out last; nothing is before the first frame.
-    let room = scroll.0.borrow().base_handle.bounds().size.height;
-    usize::from(room > px(0.) && item * count as f32 > room)
-}
-
 /// How long regular toasts stay before closing
 const NOTICE_TTL: Duration = Duration::from_secs(5);
 /// A notice with Undo stays longer, so there's time to reach the button.
@@ -1155,7 +1142,11 @@ impl Explorer {
         thumbnails: bool,
         cx: &mut Context<Self>,
     ) -> Vec<Option<Arc<RenderImage>>> {
-        self.folder_sizes_shown(entries, range.clone(), cx);
+        // Tiles and columns show no size, so nothing is walked for them. A selected folder still
+        // gets its size for the summary, and changing to Details asks for the rest.
+        if !thumbnails && !self.columns_active() {
+            self.folder_sizes_shown(entries, range.clone(), cx);
+        }
         if self.grid_first != range.start {
             self.grid_backwards = range.start < self.grid_first;
             self.grid_first = range.start;
@@ -1428,16 +1419,14 @@ impl Explorer {
         // Grouped grid counts in cells (a header is one cell, a tile row several), see
         // explorer_groups.rs.
         let grouped = self.grid_groups().is_some();
-        let (count, item_h) = self.grid_groups().map_or_else(
-            || (len.div_ceil(self.grid_cols), tile.h),
-            |g| (g.slots.len(), tile.h / super::groups::TILE_SLOTS as f32),
-        );
-        // A blank row of tiles would be a big hole. The small margin below is no taller than the
+        let count = self
+            .grid_groups()
+            .map_or_else(|| len.div_ceil(self.grid_cols), |g| g.slots.len());
+        // Ends right below the last row, as in Explorer. The small margin below is no taller than the
         // blank top of a tile, so no tile is missing while its row comes in.
-        let tail = if grouped { tail_items(count, item_h, &self.scroll) } else { 0 };
         let list = uniform_list(
             "grid",
-            count + tail,
+            count,
             cx.processor(
                 move |this, range: Range<usize>, window, cx| match this.grid_groups() {
                     Some(groups) => this.render_grouped_grid(&groups, range, focused, window, cx),
@@ -1460,7 +1449,8 @@ impl Explorer {
         let count = self.display_len(len);
         let list = uniform_list(
             "files",
-            count + tail_items(count, self.row_height(), &self.scroll),
+            // Nothing after the last row: the strip beside the columns is there to right-click.
+            count,
             cx.processor(
                 move |this, range: Range<usize>, window, cx| {
                     if let Some(groups) = this.groups() {
@@ -3640,8 +3630,7 @@ impl Render for Explorer {
                             )
                             .children(self.render_preview_appearing(cx)),
                     )
-                    // Anchor only the badge. The list's existing scroll tail lets the last item
-                    // scroll clear of the corner even when the files fill the pane's width.
+                    // Anchor only the badge.
                     .when(bottom_summary && !self.search_mode, |d| {
                         d.when_some(self.selection_footer(), |d, badge| {
                             d.child(

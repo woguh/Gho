@@ -951,6 +951,16 @@ impl ContextMenu {
         )
     }
 
+    /// Test helper: the room below the last row when `level` is scrolled to its end, and how far
+    /// it scrolls.
+    #[cfg(test)]
+    pub(crate) fn end_room_for_test(&self, level: usize) -> (Pixels, Pixels) {
+        let scroll = self.scroll(level);
+        let last = scroll.bounds_for_item(self.level(level).len() - 1).expect("rows drawn");
+        let max = scroll.max_offset().y;
+        (scroll.bounds().bottom() + max - last.bottom(), max)
+    }
+
     /// Test helper: where submenu row `ix` of `level` was drawn (in that level's window).
     #[cfg(test)]
     pub(crate) fn submenu_row_for_test(&self, level: usize, ix: usize) -> Option<Bounds<Pixels>> {
@@ -1671,9 +1681,8 @@ impl Explorer {
         };
         menu.highlighted = Some(selectable[next]);
         menu.keyboard = true;
-        // Keep it in view when the level scrolls (its first child is the measuring canvas).
-        menu.scroll(menu.open.len())
-            .scroll_to_item(selectable[next] + 1);
+        // Keep it in view when the level scrolls.
+        menu.scroll(menu.open.len()).scroll_to_item(selectable[next]);
         cx.notify();
     }
 
@@ -3309,7 +3318,17 @@ impl Explorer {
             .collect();
         let geometry = Rc::clone(&menu.geometry);
         let scroll = menu.scroll(level);
+        // The rows scroll inside the panel. What else is in it (background, measuring) stays out of
+        // the scrolling part, or it would count as content and leave room to scroll past the end.
         let list = div()
+            .id(("context-menu-rows", level))
+            .max_h(max_h)
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .py(theme::s_4())
+            .children(rows);
+        let (list, capture) = menu.wheel(level).bind(list, scroll, false);
+        div()
             .id(("context-menu", level))
             .on_hover(cx.listener(move |this, inside: &bool, _, _| {
                 // Landing on padding or a divider counts as reaching the child window.
@@ -3327,10 +3346,6 @@ impl Explorer {
             .occlude()
             .min_w(crate::theme::scaled_px(240.))
             .max_w(crate::theme::scaled_px(420.))
-            .max_h(max_h)
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .py(theme::s_4())
             .rounded(theme::r_12())
             .shadow(theme::elev_1())
             .child(crate::liquid_glass::popup_pane(theme::r_12()))
@@ -3346,11 +3361,10 @@ impl Explorer {
                     |_, (), _, _| {},
                 )
                 .absolute()
-                .size_full(),
+                .inset_0(),
             )
-            .children(rows);
-        let (list, capture) = menu.wheel(level).bind(list, scroll, false);
-        list.child(capture)
+            .child(list)
+            .child(capture)
     }
 
     /// Bottom row of icon buttons: icon above label, equal widths.

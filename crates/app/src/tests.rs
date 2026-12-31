@@ -4305,6 +4305,40 @@ fn folder_sizes_are_computed_in_the_background(cx: &mut TestAppContext) {
     assert_eq!(view.update(cx, |v, _| v.selected_size()), Some(1031));
 }
 
+/// Icons show no size, so opening a folder in that view reads through none of its subfolders. A
+/// selected one is measured for the summary, and Details measures what it lists.
+#[gpui::test]
+fn the_icon_view_measures_only_selected_folders(cx: &mut TestAppContext) {
+    use crate::explorer::{FolderSize, ViewMode};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![dir("a"), dir("b"), file("f.txt", 7)]);
+    fs.insert_dir(r"C:\p\a", vec![file("x", 100)]);
+    fs.insert_dir(r"C:\p\b", vec![file("y", 200)]);
+    fs.insert_dir(r"C:\start", vec![file("f", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\start");
+    wait_until(cx, &view, "start", loaded(r"C:\start"));
+    view.update(cx, |v, cx| {
+        v.navigate(PathBuf::from(r"C:\p"), NavKind::New, cx);
+        // After it: a folder opens in its own view.
+        v.set_view_mode_for_test(ViewMode::Icons, cx);
+    });
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    let size = |bytes| FolderSize::Known { bytes, fresh: true };
+    for _ in 0..3 {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.run_until_parked();
+    }
+    view.update(cx, |v, _| {
+        assert!(!v.folder_sizes_computing(), "nothing is measured for tiles");
+        assert_ne!(v.folder_size("a"), size(100));
+    });
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    wait_until(cx, &view, "selected folder measured", move |v| v.folder_size("a") == size(100));
+    view.update(cx, |v, _| assert_ne!(v.folder_size("b"), size(200)));
+    view.update(cx, |v, cx| v.set_view_mode_for_test(ViewMode::Details, cx));
+    wait_until(cx, &view, "listed folders measured", move |v| v.folder_size("b") == size(200));
+}
+
 /// Opening a folder measures the subfolders on screen, not all of them: the rest follow when
 /// scrolled to, or all at once when sorting by size needs them.
 #[gpui::test]
@@ -7370,8 +7404,8 @@ fn favorites_with_long_names_get_a_second_line(cx: &mut TestAppContext) {
     assert_eq!(long.size, beside.size);
 }
 
-/// A folder scrolls no further than its files: not at all when they fit, and to at most a row's
-/// worth of room after the last one when they don't, in every view.
+/// A folder scrolls no further than its files: not at all when they fit, and to right below the
+/// last one when they don't, in every view.
 #[gpui::test]
 fn lists_do_not_scroll_into_nothing(cx: &mut TestAppContext) {
     use crate::explorer::ViewMode;
@@ -7394,7 +7428,8 @@ fn lists_do_not_scroll_into_nothing(cx: &mut TestAppContext) {
                 assert_eq!(room, None, "{mode:?}: nothing to scroll");
             } else {
                 let room = room.expect("scrolls");
-                assert!((0. ..=48.).contains(&room), "{mode:?}: {room} px after the last file");
+                let most = if mode == ViewMode::Icons { 13. } else { 1. };
+                assert!((-0.5..=most).contains(&room), "{mode:?}: {room} px after the last file");
             }
         }
     }
@@ -9204,6 +9239,11 @@ fn a_menu_taller_than_the_screen_scrolls(cx: &mut TestAppContext) {
         "{placed:?}"
     );
     assert_eq!(offset, px(0.));
+    // The end is the last row and the panel's padding, with nothing after it.
+    let (room, max) =
+        view.update(cx, |v, _| v.context_menu.as_ref().unwrap().end_room_for_test(0));
+    assert!(max > px(0.));
+    assert!((room - crate::theme::s_4()).abs() < px(1.), "{room:?} below the last row");
     // Up from nothing highlights the last row, at the bottom: the menu scrolls to it.
     cx.simulate_keystrokes("up");
     cx.run_until_parked();

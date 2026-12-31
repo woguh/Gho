@@ -3,7 +3,8 @@
 //! - Thumbnails: 3–6 background threads read via `Fs::read` and decode with `arke_core::thumbs`.
 //!   Each result is also kept compressed ([`arke_core::thumb_cache`]) in memory, so
 //!   seeing it again costs a 0.1–0.2 ms decode instead of reading the original.
-//! - System icons: 1 background thread (COM STA), only for `.exe`, `.lnk`, `.ico`.
+//! - System icons: up to 3 background threads (each COM STA), only for `.exe`, `.lnk`, `.ico`.
+//! - Folder previews, videos and PDFs: 2–4 at a time ([`crate::thumb_host::hosts`]).
 //! - Both only on local fixed drives (cached per drive letter; the check itself runs in the
 //!   background).
 //! - The visible tab calls [`MediaStore::want`] every frame with visible items first; requests
@@ -24,7 +25,7 @@ use arke_core::filetype::{
 };
 use arke_core::loader::Loader;
 use arke_core::thumb_cache::{ThumbCache, ThumbKey};
-use arke_core::thumbs::{SOURCE_SIZES, THUMBNAIL_SIZE, Thumbnail, ThumbnailDecoder, decode_thumbnail};
+use arke_core::thumbs::{SOURCE_SIZES, THUMBNAIL_SIZE, Thumbnail, ThumbnailDecoder};
 use gpui::{App, AppContext, Context, Entity, Global, RenderImage, Task};
 use parking_lot::Mutex;
 
@@ -435,7 +436,7 @@ impl MediaStore {
             let fs = Arc::clone(&services.fs);
             let shell = Arc::clone(&services.shell);
             let tx = tx.clone();
-            Loader::new("folder-preview", 1, move |key: &MediaKey| {
+            Loader::with_worker_state("folder-preview", crate::thumb_host::hosts(), move |decoder: &ThumbnailDecoder, key: &MediaKey| {
                 let preview = fs.read_dir(&key.path).ok().and_then(|entries| {
                     let mut fallback = None;
                     let mut attempts = 0;
@@ -451,13 +452,21 @@ impl MediaStore {
                         }
                         if attempts < 2 && can_thumbnail(&entry) {
                             attempts += 1;
-                            let path = key.path.join(&*entry.name);
-                            if let Some(thumb) = fs
-                                .read(&path, MAX_THUMBNAIL_SOURCE)
-                                .ok()
-                                .and_then(|data| decode_thumbnail(&data, key.px).ok())
-                            {
-                                return Some(thumb);
+                            // Kept under the photo's own time and size, so a folder seen before
+                            // shows at once and an edited photo is read again.
+                            let photo = ThumbKey {
+                                path: key.path.join(&*entry.name),
+                                modified: entry.modified,
+                                size: entry.size,
+                                px: key.px,
+                                wall: false,
+                            };
+                            let thumb = thumb_cache().load(&photo, || {
+                                let data = fs.read(&photo.path, MAX_THUMBNAIL_SOURCE).ok()?;
+                                decoder.decode(&data, key.px).ok()
+                            });
+                            if thumb.is_some() {
+                                return thumb;
                             }
                         }
                     }
@@ -493,7 +502,7 @@ impl MediaStore {
         let icons = {
             let shell = Arc::clone(&services.shell);
             let tx = tx.clone();
-            Loader::new("system-icon", 1, move |key: &MediaKey| {
+            Loader::new("system-icon", 3, move |key: &MediaKey| {
                 let icon = match key.type_icon_extension() {
                     Some(ext) => shell.type_icon(ext),
                     None => shell.file_icon(&key.path, SYSTEM_ICON_SIZE),
@@ -508,8 +517,8 @@ impl MediaStore {
             // seconds, and a broken file stays broken). A changed file has a new key. Not when the
             // host couldn't be asked at all: that's not the file's doing.
             let failed: Arc<parking_lot::Mutex<HashSet<ThumbKey>>> = Arc::default();
-            // One at a time: the host makes them one by one anyway.
-            Loader::new("video-thumbnail", 1, move |key: &MediaKey| {
+            // As many at a time as there are hosts, each making one.
+            Loader::new("video-thumbnail", crate::thumb_host::hosts(), move |key: &MediaKey| {
                 let thumb_key = key.thumb_key();
                 let thumb = if failed.lock().contains(&thumb_key) {
                     None
@@ -542,7 +551,7 @@ impl MediaStore {
             // renderer, and the host is ended after a timeout. A failed or unsupported file
             // (encrypted, damaged) stays a type icon: the store remembers the `None`. A host that
             // can't be asked at all says nothing about the file, so nothing is remembered.
-            Loader::new("pdf-thumbnail", 2, move |key: &MediaKey| {
+            Loader::new("pdf-thumbnail", crate::thumb_host::hosts(), move |key: &MediaKey| {
                 let mut unavailable = false;
                 let thumb = thumb_cache().load(&key.thumb_key(), || {
                     shell
