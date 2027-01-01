@@ -904,7 +904,8 @@ impl Workspace {
     fn render_pins(&self, current: Option<&Path>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let pinned = settings.pinned.clone();
-        let recycle_pinned = settings.recycle_pinned;
+        // Nothing can be picked from the Recycle Bin.
+        let recycle_pinned = settings.recycle_pinned && !crate::choose::active(cx);
         let recycle_as_tile = settings.recycle_as_tile;
         let places = self.active_view().read(cx).places.clone();
         let size = settings.sidebar_size();

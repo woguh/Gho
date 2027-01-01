@@ -1750,6 +1750,36 @@ pub(crate) struct OnScreen {
     pub(crate) window: [i32; 4],
 }
 
+/// The file of the program a window belongs to.
+pub(crate) fn window_exe(hwnd: isize) -> Option<PathBuf> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    // SAFETY: plain Win32 call; a handle that is no window leaves `pid` at 0.
+    unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&raw mut pid)) };
+    (pid != 0).then(|| crate::instance::process_exe(pid)).flatten()
+}
+
+/// The name a program gives itself in its file, such as "Google Chrome". Blocking.
+pub(crate) fn program_name(exe: &Path) -> Option<String> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_FileDescription;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{IShellItem2, SHCreateItemFromParsingName};
+    let _com = win_fileops::Com::init().ok()?;
+    let exe = wide(exe.as_os_str());
+    // SAFETY: COM is initialized on this thread; `exe` is NUL-terminated and outlives the call.
+    // The string is ours to free, once it is copied.
+    let name = unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(PCWSTR(exe.as_ptr()), None).ok()?;
+        let text = item.GetString(&PKEY_FileDescription).ok()?;
+        let name = text.to_string();
+        CoTaskMemFree(Some(text.as_ptr().cast()));
+        name.ok()?
+    };
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 /// Where another program's window is; `None` when it has none or it is minimized.
 pub(crate) fn on_screen(hwnd: isize) -> Option<OnScreen> {
     use windows::Win32::Foundation::{HWND, RECT};

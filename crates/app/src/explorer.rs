@@ -33,6 +33,9 @@ pub(crate) use menu::{
 };
 #[path = "explorer_checks.rs"]
 mod checks;
+#[path = "explorer_chosen.rs"]
+mod chosen;
+pub(crate) use chosen::Chosen;
 #[path = "explorer_cloud.rs"]
 mod cloud;
 #[path = "explorer_columns.rs"]

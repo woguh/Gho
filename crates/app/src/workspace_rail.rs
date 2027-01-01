@@ -365,7 +365,8 @@ impl Workspace {
                 cx,
             ));
         }
-        if recycle_pinned {
+        // Nothing can be picked from the Recycle Bin.
+        if recycle_pinned && !crate::choose::active(cx) {
             let open = self.recycle_open();
             out.push(
                 rail_button(

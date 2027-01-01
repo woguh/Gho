@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{App, Bounds, DisplayId, Global, Pixels, Point, SharedString, Size, WindowBounds, px};
+use gpui::{
+    App, Bounds, DisplayId, Global, Pixels, Point, RenderImage, SharedString, Size, WindowBounds, px,
+};
 use parking_lot::Mutex;
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
@@ -92,7 +94,7 @@ impl Ask {
         self.options & FOS_PICKFOLDERS != 0
     }
 
-    const fn several(&self) -> bool {
+    pub(crate) const fn several(&self) -> bool {
         self.options & FOS_ALLOWMULTISELECT != 0
     }
 
@@ -104,6 +106,32 @@ impl Ask {
             t!("choose.select_folder").into_owned().into()
         } else {
             t!("choose.open").into_owned().into()
+        }
+    }
+
+    /// What the window asks for. Programs mostly send the title every "Open" window has; one of
+    /// their own ("Choose a profile picture") says more than Gho can.
+    pub(crate) fn heading(&self) -> SharedString {
+        const PLAIN: [&str; 6] = [
+            "open",
+            "open file",
+            "open folder",
+            "select file",
+            "select folder",
+            "browse for folder",
+        ];
+        let title = self.title.trim();
+        let own = !title.is_empty()
+            && title != self.ok
+            && !PLAIN.contains(&title.to_lowercase().as_str());
+        if own {
+            title.to_owned().into()
+        } else if self.folders() {
+            t!("choose.head_folder").into_owned().into()
+        } else if self.several() {
+            t!("choose.head_files").into_owned().into()
+        } else {
+            t!("choose.head_file").into_owned().into()
         }
     }
 
@@ -121,6 +149,7 @@ impl Ask {
     pub(crate) fn for_test(several: bool) -> Self {
         Self {
             options: if several { FOS_ALLOWMULTISELECT } else { 0 },
+            program: "paint.exe".into(),
             // Every file, as the names shown are the whole process's.
             types: vec![("*.*".into(), "All files".into())],
             ..Self::default()
@@ -147,6 +176,7 @@ fn without_access_key(text: &str) -> String {
 /// The question this process is answering.
 pub(crate) struct Choosing {
     pub(crate) ask: Ask,
+    pub(crate) asker: Asker,
     pub(crate) type_ix: usize,
     /// Why the choice wasn't taken.
     pub(crate) message: Option<SharedString>,
@@ -157,6 +187,39 @@ pub(crate) struct Choosing {
 }
 
 impl Global for Choosing {}
+
+/// The program that wants the files, as people know it.
+#[derive(Clone, Default)]
+pub(crate) struct Asker {
+    pub(crate) name: Option<SharedString>,
+    pub(crate) icon: Option<Arc<RenderImage>>,
+}
+
+impl Asker {
+    /// From the file name alone, which comes in lower case.
+    fn named_after(program: &str) -> Self {
+        let mut letters = program.strip_suffix(".exe").unwrap_or(program).chars();
+        let name = letters
+            .next()
+            .map(|first| first.to_uppercase().chain(letters).collect::<String>());
+        Self {
+            name: name.map(Into::into),
+            icon: None,
+        }
+    }
+
+    /// The name and icon in the program's own file. Blocking.
+    fn look_up(ask: &Ask) -> Option<Self> {
+        let exe = crate::win::window_exe(ask.owner)?;
+        // The window can belong to another program, such as the frame around a Store app.
+        let name = exe.file_name()?.to_string_lossy().to_lowercase();
+        (name == ask.program).then(|| Self {
+            name: crate::win::program_name(&exe).map(Into::into),
+            icon: crate::win_icons::file_icon(&exe, crate::media::SYSTEM_ICON_SIZE)
+                .and_then(crate::media::to_render_image),
+        })
+    }
+}
 
 /// Last folders and the window size, in `%LOCALAPPDATA%\Gho\choose.json`.
 #[derive(Default, Serialize, Deserialize)]
@@ -241,8 +304,27 @@ pub(crate) fn start() -> Option<Start> {
 pub(crate) fn begin(ask: Ask, shell: Arc<dyn crate::shell::Shell>, cx: &mut App) {
     let type_ix = ask.first_type.min(ask.types.len().saturating_sub(1));
     show_type(&ask, type_ix);
+    let asker = Asker::named_after(&ask.program);
+    if ask.owner != 0 {
+        let ask = ask.clone();
+        let look = cx
+            .background_executor()
+            .spawn(async move { Asker::look_up(&ask) });
+        cx.spawn(async move |cx| {
+            if let Some(found) = look.await {
+                cx.update(|cx| {
+                    let asker = &mut cx.global_mut::<Choosing>().asker;
+                    asker.icon = found.icon;
+                    asker.name = found.name.or_else(|| asker.name.take());
+                    cx.refresh_windows();
+                });
+            }
+        })
+        .detach();
+    }
     cx.set_global(Choosing {
         ask,
+        asker,
         type_ix,
         message: None,
         shell,
@@ -442,6 +524,24 @@ fn reply(paths: &[PathBuf], filter: usize) -> std::io::Result<String> {
     Ok(text)
 }
 
+/// A file type's name without the patterns many programs put behind it: "Images (*.png;*.jpg)".
+pub(crate) fn type_name(name: &str) -> &str {
+    match name.rsplit_once('(') {
+        Some((name, patterns)) if patterns.contains('*') && !name.trim().is_empty() => name.trim(),
+        _ => name,
+    }
+}
+
+/// A file type's patterns as endings: "png, jpg". Empty when it takes every file.
+pub(crate) fn type_endings(patterns: &str) -> String {
+    let endings: Vec<&str> = patterns
+        .split(';')
+        .map(|p| p.trim().trim_start_matches("*."))
+        .filter(|p| !p.is_empty() && *p != "*")
+        .collect();
+    endings.join(", ")
+}
+
 /// What was typed, as names: one, or several in quotes (`"a.png" "b.png"`).
 pub(crate) fn typed_names(text: &str) -> Vec<String> {
     let text = text.trim();
@@ -515,6 +615,34 @@ mod tests {
         assert_eq!((ask.types.len(), ask.first_type), (2, 1));
         assert_eq!(ask.memory_key(), "chrome.exe");
         assert_eq!(Ask::read(&b"owner=1\n"[..]), None, "cut off");
+    }
+
+    #[test]
+    fn a_file_type_is_named_without_its_patterns() {
+        assert_eq!(type_name("Images (*.png;*.jpg)"), "Images");
+        assert_eq!(type_name("Photos (RAW)"), "Photos (RAW)");
+        assert_eq!(type_name("(*.png)"), "(*.png)");
+        assert_eq!(type_endings("*.png; *.jpg"), "png, jpg");
+        assert_eq!(type_endings("*.*"), "");
+    }
+
+    #[test]
+    fn the_heading_says_what_is_wanted() {
+        let head = |title: &str, options: u32| {
+            let ask = Ask {
+                title: title.into(),
+                options,
+                ..Ask::default()
+            };
+            ask.heading().to_string()
+        };
+        assert_eq!(head("Open", 0), "Choose a file");
+        assert_eq!(head("", FOS_ALLOWMULTISELECT), "Choose files");
+        assert_eq!(head("Select Folder", FOS_PICKFOLDERS), "Choose a folder");
+        assert_eq!(head("Choose a picture", 0), "Choose a picture");
+        let paint = Asker::named_after("paint.exe");
+        assert_eq!(paint.name.as_deref(), Some("Paint"));
+        assert!(Asker::named_after("").name.is_none());
     }
 
     /// Both ends of the wire agree.

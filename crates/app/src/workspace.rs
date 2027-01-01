@@ -3057,30 +3057,31 @@ impl Render for Workspace {
                 .h_full(),
             self.gliding(cx),
         );
+        // Settings and Recycle Bin pages replace the panes; the sidebar stays.
+        let page = match self.render_settings_page(window, cx) {
+            Some(page) => page,
+            None => match self.render_recycle_page(window, cx) {
+                Some(page) => page,
+                None => match self.render_home_page(window, cx) {
+                    Some(page) => page,
+                    None => {
+                        if let Some(page) = self.render_whats_new_page(window, cx) {
+                            page
+                        } else {
+                            self.hand_start_clock(start_clock, cx);
+                            self.render_panes(cx)
+                        }
+                    }
+                },
+            },
+        };
         let body = div()
             .relative()
             .flex()
             .flex_1()
             .min_h_0()
             .child(left)
-            // Settings and Recycle Bin pages replace the panes; the sidebar stays.
-            .child(match self.render_settings_page(window, cx) {
-                Some(page) => page,
-                None => match self.render_recycle_page(window, cx) {
-                    Some(page) => page,
-                    None => match self.render_home_page(window, cx) {
-                        Some(page) => page,
-                        None => {
-                            if let Some(page) = self.render_whats_new_page(window, cx) {
-                                page
-                            } else {
-                                self.hand_start_clock(start_clock, cx);
-                                self.render_panes(cx)
-                            }
-                        }
-                    },
-                },
-            })
+            .child(self.over_choose_tray(page, window, cx))
             .children(self.render_sidebar_edge(cx));
         div()
             .id("workspace")
@@ -3222,7 +3223,6 @@ impl Render for Workspace {
                 }),
             )
             .child(body)
-            .children(self.render_choose_bar(window, cx))
             .children(self.render_split_drop_zone(cx))
             // Horizontal tabs: the pin zone floats under the start of the strip, where the pinned
             // tabs are, without moving the tabs.
@@ -3304,11 +3304,11 @@ impl Render for Workspace {
                         )
                     }),
             )
-            .children(self.render_choose_types(cx))
+            .children(self.render_choose_veil(cx))
             .when(crate::build_info::DEV_BUILD, |d| {
-                // Above the bar with Open and Cancel, not on it.
-                let bar = self.choose_bar.is_some();
-                d.child(dev_badge(if bar { choose_bar::bar_height() } else { px(0.) }))
+                // Above the tray with Open and Cancel, not on it.
+                let tray = self.choose_bar.is_some();
+                d.child(dev_badge(if tray { choose_bar::tray_height() } else { px(0.) }))
             })
             .children(self.render_scale_toast(window))
             .children(crate::frame_probe::marker())
@@ -3530,6 +3530,9 @@ impl Workspace {
 
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         self.tab_layout.borrow_mut().clear();
+        if let Some(heading) = self.render_choose_heading(cx) {
+            return heading;
+        }
         let change = self.sidebar_ui.strip_change.get().and_then(|(change, start)| {
             let duration = match change {
                 StripChange::Opening(_) => crate::motion::FAST,

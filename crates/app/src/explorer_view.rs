@@ -244,7 +244,10 @@ impl Explorer {
     ) -> AnyElement {
         // A server's share list takes no new items.
         let loaded = self.model.is_some() && !lists_shares(self.current_path());
-        let can_paste = loaded && !self.search_mode && self.services.shell.clipboard_has_files();
+        let can_paste = loaded
+            && !self.search_mode
+            && !crate::choose::active(cx)
+            && self.services.shell.clipboard_has_files();
         div()
             .flex()
             .min_w_0()
@@ -380,10 +383,13 @@ impl Explorer {
                     .bg(theme::line_strong()),
             )
             .child(preview_button(self.preview_pane, cx))
-            .child(split_button(
-                self.pane.split,
-                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleSplit)),
-            ))
+            // Files for another program are picked from one list.
+            .when(!crate::choose::active(cx), |d| {
+                d.child(split_button(
+                    self.pane.split,
+                    cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ExplorerEvent::ToggleSplit)),
+                ))
+            })
     }
 
     // Keep the fixed commands in place. Only the final slot changes with the selection.
@@ -3124,7 +3130,9 @@ impl Render for Explorer {
         // The wheel is easing the list: the rest of the pane is as it was ([`crate::part`]).
         self.glide_tick.read(cx);
         let still = self.gliding() && Part::reusable(cx);
-        let bottom_summary = Self::selection_summary_at_bottom(cx);
+        // While picking files the tray says what is selected.
+        let bottom_summary =
+            Self::selection_summary_at_bottom(cx) && !crate::choose::active(cx);
         div()
             .id("explorer")
             .key_context("Explorer")

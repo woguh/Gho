@@ -1,5 +1,7 @@
 //! GPUI tests for picking files for another program (`choose.rs`, `workspace_choose.rs`).
 
+use gpui::{Modifiers, px};
+
 use super::*;
 use crate::choose::{Ask, Choosing, begin};
 
@@ -84,6 +86,68 @@ fn enter_picks_files_and_enters_folders(cx: &mut TestAppContext) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(picked(cx), [PathBuf::from(r"C:\up\sub\c.png")]);
+}
+
+/// The heading stands where a single tab would, and gives way to the tabs when there are more.
+#[gpui::test]
+fn the_heading_takes_the_place_of_one_tab(cx: &mut TestAppContext) {
+    let (ws, cx) = choosing(cx, Ask::for_test(false));
+    assert!(cx.debug_bounds("choose-heading").is_some());
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_tab(PathBuf::from(r"C:\up\sub"), 1, false, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("choose-heading").is_none());
+}
+
+/// The tray is under the list, as wide as it; the list's buttons stay the same when a file is
+/// selected, as it is not there to be cut or deleted.
+#[gpui::test]
+fn the_tray_says_what_is_selected(cx: &mut TestAppContext) {
+    let (_, cx) = choosing(cx, Ask::for_test(false));
+    let tray = cx.debug_bounds("choose-bar").unwrap();
+    let list = cx.debug_bounds("pane-row").unwrap();
+    assert_eq!((tray.left(), tray.right()), (list.left(), list.right()));
+    assert!(tray.top() > list.bottom());
+    cx.simulate_keystrokes("down down");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("selection-actions").is_none());
+    assert!(cx.debug_bounds("new-folder").is_some());
+}
+
+/// A click anywhere in the name's box puts the caret in it, and what is typed there counts.
+#[gpui::test]
+fn the_name_can_be_typed(cx: &mut TestAppContext) {
+    let (ws, cx) = choosing(cx, Ask::for_test(false));
+    let place = cx.debug_bounds("choose-name").unwrap();
+    // On the picture's place, left of the text.
+    let at = gpui::point(place.left() + px(20.), place.center().y);
+    cx.simulate_click(at, Modifiers::none());
+    cx.simulate_input("sub");
+    cx.run_until_parked();
+    assert_eq!(name(&ws, cx), "sub");
+}
+
+/// The list of file types opens over its button, and a press beside it closes it.
+#[gpui::test]
+fn the_file_types_open_and_close(cx: &mut TestAppContext) {
+    let (_, cx) = choosing(cx, Ask::for_test(false));
+    click_drawn(cx, "choose-type");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("choose-types").is_none(), "one type is no choice");
+    cx.update(|window, cx| {
+        let ask = &mut cx.global_mut::<Choosing>().ask;
+        ask.types.push(("*.txt".into(), "Text (*.txt)".into()));
+        window.refresh();
+    });
+    cx.run_until_parked();
+    click_drawn(cx, "choose-type");
+    cx.run_until_parked();
+    let list = cx.debug_bounds("choose-types").unwrap();
+    assert!(list.bottom() <= cx.debug_bounds("choose-type").unwrap().top());
+    cx.simulate_click(gpui::point(list.left() - px(40.), list.top()), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("choose-types").is_none());
 }
 
 /// Without the question Gho has no such bar.

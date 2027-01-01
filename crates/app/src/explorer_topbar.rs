@@ -517,7 +517,11 @@ impl Explorer {
         // A narrow path bar (as laid out on the last frame) keeps only the current folder.
         let slot = self.path_slot.get();
         let compact = slot > px(0.) && slot < path_compact_below();
-        let info = if !self.search_mode && !self.selection.is_empty() {
+        // While picking files a selection is for the tray, not to be cut, copied or deleted.
+        let info = if !self.search_mode
+            && !self.selection.is_empty()
+            && !crate::choose::active(cx)
+        {
             self.render_selection_actions(cx)
         } else {
             self.render_folder_actions(self.compact_bar(), cx)

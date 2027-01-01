@@ -2589,10 +2589,26 @@ choose.name:
   en: "File name"
 choose.folder:
   en: "Folder"
+choose.head_file:
+  en: "Choose a file"
+choose.head_files:
+  en: "Choose files"
+choose.head_folder:
+  en: "Choose a folder"
+choose.for:
+  en: "for"
+choose.hint_file:
+  en: "Click a file above, or type its name"
+choose.hint_files:
+  en: "Click files above, or type a name"
+choose.hint_folder:
+  en: "Open a folder above, or type its path"
 choose.types:
   en: "File types"
 choose.count:
   en: "%{count} files"
+choose.count_folders:
+  en: "%{count} folders"
 choose.only_one:
   en: "Choose one file"
 choose.remote:
