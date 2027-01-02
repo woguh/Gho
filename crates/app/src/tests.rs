@@ -202,9 +202,8 @@ pub(crate) struct FakeShell {
     cloud_pins: Mutex<Vec<(Vec<PathBuf>, crate::shell::CloudPin)>>,
     /// Create-shortcut requests (sources, destination).
     shortcuts_made: Mutex<Vec<(Vec<PathBuf>, PathBuf)>>,
-    /// Windows' recent files list, newest first, and the limit Gho asked for.
-    recent: Mutex<Vec<crate::home::RecentFile>>,
-    recent_limit: Mutex<Option<usize>>,
+    /// Files deleted since they were opened, for Home's recent files.
+    gone: Mutex<Vec<PathBuf>>,
     /// What the next file dialogs return (`None` is Cancel), and the requests they got.
     picks: Mutex<Vec<Option<PathBuf>>>,
     pick_requests: Mutex<Vec<crate::shell::PickRequest>>,
@@ -1002,14 +1001,21 @@ impl Shell for FakeShell {
         self.cloud.lock().clone()
     }
 
-    /// Returns the whole fake list, ignoring `limit`, so the page's own cap is tested too.
-    fn recent_files(&self, limit: usize) -> Vec<crate::home::RecentFile> {
+    fn still_there(
+        &self,
+        files: Vec<crate::home::RecentFile>,
+        limit: usize,
+    ) -> Vec<crate::home::RecentFile> {
         assert!(
             !arke_core::fs::is_ui_thread(),
-            "recent files read on the UI thread"
+            "recent files checked on the UI thread"
         );
-        *self.recent_limit.lock() = Some(limit);
-        self.recent.lock().clone()
+        let gone = self.gone.lock();
+        files
+            .into_iter()
+            .filter(|f| !gone.contains(&f.path))
+            .take(limit)
+            .collect()
     }
 
     fn pick_file(
@@ -8142,36 +8148,149 @@ fn home_and_settings_live_in_tabs(cx: &mut TestAppContext) {
     assert_eq!(titles(cx)[0], home, "home should stay in its original tab");
 }
 
-/// Home lists only the ten most recent files, newest first, even if the shell returns more.
+/// Waits until Home lists `count` recent files and returns them.
+fn recent_on_home(
+    ws: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+    count: usize,
+) -> Vec<PathBuf> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        let listed = ws.update(cx, |ws, cx| ws.home_recent_for_test(cx));
+        if let Some(listed) = listed.clone().filter(|l| l.len() == count) {
+            return listed;
+        }
+        assert!(Instant::now() < deadline, "wanted {count} files: {listed:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Home lists the ten files opened last in Gho, newest first: no folders, and nothing that was
+/// deleted since.
 #[gpui::test]
-fn home_lists_the_ten_most_recent_files(cx: &mut TestAppContext) {
+fn home_lists_the_ten_files_opened_last(cx: &mut TestAppContext) {
+    use crate::search_history::SearchHistory;
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\t", vec![file("a.txt", 1)]);
     let shell = Arc::new(FakeShell::default());
-    let now = SystemTime::now();
-    *shell.recent.lock() = (0..15)
-        .map(|i| crate::home::RecentFile {
-            path: PathBuf::from(format!(r"C:\docs\file{i}.txt")),
-            used: now - Duration::from_secs(60 * i),
-        })
-        .collect();
+    shell.gone.lock().push(PathBuf::from(r"C:\docs\file1.txt"));
     let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\t");
+    cx.update(|_, cx| {
+        SearchHistory::opened_for_test(Path::new(r"C:\docs"), true, 10, cx);
+        for i in 0..15 {
+            let path = PathBuf::from(format!(r"C:\docs\file{i}.txt"));
+            SearchHistory::opened_for_test(&path, false, 60 * (i + 1), cx);
+        }
+    });
     ws.update_in(cx, |ws, window, cx| {
         ws.open_home_for_test(false, window, cx);
     });
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let listed = loop {
-        cx.run_until_parked();
-        if let Some(listed) = ws.update(cx, |ws, cx| ws.home_recent_for_test(cx)) {
-            break listed;
-        }
-        assert!(Instant::now() < deadline, "recent files never loaded");
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    assert_eq!(*shell.recent_limit.lock(), Some(crate::home::RECENT_MAX));
-    assert_eq!(listed.len(), 10);
+    let listed = recent_on_home(&ws, cx, 10);
     assert_eq!(listed[0], PathBuf::from(r"C:\docs\file0.txt"));
-    assert_eq!(listed[9], PathBuf::from(r"C:\docs\file9.txt"));
+    assert_eq!(listed[1], PathBuf::from(r"C:\docs\file2.txt"));
+    assert_eq!(listed[9], PathBuf::from(r"C:\docs\file10.txt"));
+
+    // "Clear history" in Settings empties it at once.
+    cx.update(|_, cx| SearchHistory::global(cx).update(cx, SearchHistory::clear));
+    assert!(recent_on_home(&ws, cx, 0).is_empty());
+}
+
+/// The switch next to "Recent files" hides the list without touching the history, and while the
+/// history is off Home offers to turn it on.
+#[gpui::test]
+fn home_recent_files_switch_and_history_offer(cx: &mut TestAppContext) {
+    use crate::search_history::SearchHistory;
+    use crate::settings::SettingsStore;
+    use gpui::Modifiers;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::default(), r"C:\t");
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+    cx.update(|_, cx| {
+        SearchHistory::opened_for_test(Path::new(r"C:\docs\a.txt"), false, 60, cx);
+    });
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_home_for_test(false, window, cx);
+    });
+    recent_on_home(&ws, cx, 1);
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    };
+    let prefs = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let s = &SettingsStore::global(cx).read(cx).settings;
+            (s.home_recent, s.search_history)
+        })
+    };
+    assert_eq!(prefs(cx), (true, true));
+    click(cx, "home-recent-switch");
+    assert_eq!(prefs(cx), (false, true));
+    click(cx, "home-recent-switch");
+    assert_eq!(prefs(cx), (true, true));
+
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|s| s.search_history = false, cx));
+    });
+    recent_on_home(&ws, cx, 0);
+    click(cx, "home-history-on");
+    assert_eq!(prefs(cx), (true, true));
+    assert_eq!(recent_on_home(&ws, cx, 1), [PathBuf::from(r"C:\docs\a.txt")]);
+}
+
+/// Right-clicking a Quick access card offers colors for its icon; the first choice brings back
+/// the one it came with.
+#[gpui::test]
+fn quick_access_icons_can_be_recolored(cx: &mut TestAppContext) {
+    use crate::folder_look::Color;
+    use crate::settings::SettingsStore;
+    use gpui::{Modifiers, MouseButton};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\t", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::default(), r"C:\t");
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "places", |v| !v.places.is_empty());
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_home_for_test(false, window, cx);
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let before = cx.windows();
+    let at = cx.debug_bounds("home-quick Desktop").expect("card").center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    let popup = cx
+        .windows()
+        .into_iter()
+        .find(|w| !before.contains(w))
+        .expect("the menu's window");
+    let mut menu = VisualTestContext::from_window(popup, &cx.cx);
+    menu.update(|window, _| window.refresh());
+    menu.run_until_parked();
+    // Just the colors, no symbols.
+    assert!(menu.debug_bounds("look-symbol-0").is_none());
+    let picked = |menu: &mut VisualTestContext, selector: &'static str| {
+        let at = menu.debug_bounds(selector).expect(selector).center();
+        menu.simulate_click(at, Modifiers::none());
+        menu.run_until_parked();
+        menu.update(|_, cx| {
+            SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .place_colors
+                .get(&KnownFolder::Desktop)
+                .copied()
+        })
+    };
+    assert_eq!(picked(&mut menu, "place-color-2"), Some(Color::Red));
+    assert_eq!(picked(&mut menu, "place-color-1"), Some(Color::Yellow));
+    assert_eq!(picked(&mut menu, "place-color-0"), None);
 }
 
 /// Every category is listed from the start, and choosing one shows its cards and no others.
@@ -8221,6 +8340,13 @@ fn settings_shows_one_category_at_a_time(cx: &mut TestAppContext) {
     click(cx, "settings-category:5");
     assert!(cx.debug_bounds("search-skip-build").is_some());
     assert!(cx.debug_bounds("takeover").is_none(), "Startup is not drawn");
+    // Recent files on Home needs the history too, so it isn't tied to whole-PC search.
+    assert!(!settings(cx).global_search && settings(cx).search_history);
+    click(cx, "search-history");
+    assert!(!settings(cx).search_history);
+    click(cx, "settings-category:8");
+    click(cx, "home-recent");
+    assert!(!settings(cx).home_recent);
     click(cx, "settings-category:0");
     assert!(cx.debug_bounds("theme").is_some(), "back to Appearance");
 }

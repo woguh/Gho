@@ -452,6 +452,8 @@ settings.font_sample:
   en: "Gho File Explorer Aa 123"
 settings.font_search:
   en: Search fonts
+settings.home_recent_desc:
+  en: List the files you opened last in Gho on the Home page
 settings.show_network_sidebar:
   en: Show Network in sidebar
 settings.font_add:
@@ -891,7 +893,7 @@ settings.search_ranking:
 settings.search_history:
   en: "Put what you open first"
 settings.search_history_desc:
-  en: "Prioritize files and folders you open. Recent search terms stay in memory until you quit Gho"
+  en: "Prioritize files and folders you open. Recent files on Home comes from this history too. Recent search terms stay in memory until you quit Gho"
 scope.recent:
   en: Recent
 scope.suggestions:
@@ -1797,6 +1799,8 @@ sidebar.open_in_new_tab:
   en: Open in new tab
 sidebar.free:
   en: "%{size} free"
+sidebar.color_original:
+  en: Original color
 sidebar.color_yellow:
   en: Yellow
 sidebar.color_red:
@@ -1886,7 +1890,11 @@ home.days_ago_other:
 home.loading:
   en: Loading…
 home.no_recent:
-  en: Files you open will show up here
+  en: Files you open in Gho will show up here
+home.history_off:
+  en: Gho's history is off, so the files you open aren't listed
+home.history_turn_on:
+  en: Turn on history
 home.reveal:
   en: Show in folder
 home.space:

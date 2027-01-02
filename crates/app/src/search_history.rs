@@ -1,5 +1,6 @@
 //! Search history: which files the user opens and which folders they visit, so "This PC" search
-//! ranks the copy they actually use first (`arke_core::frecency`, `arke_core::rank`).
+//! ranks the copy they actually use first (`arke_core::frecency`, `arke_core::rank`). Home lists the
+//! files in it under Recent files.
 //!
 //! Local only: `%APPDATA%\Gho\search_history.json`, next to the settings but not inside them (it
 //! holds this computer's paths, so it stays out of settings export and backups). At most
@@ -295,6 +296,38 @@ impl SearchHistory {
         cx.notify();
     }
 
+    /// Keeps what the file holds for this session but never writes it back (the window that picks
+    /// files for other programs).
+    pub(crate) fn read_only(&mut self) {
+        self.path = None;
+    }
+
+    /// Opened files, last opened first, for Home. `None` while the file is still being read; empty
+    /// while history is off in settings.
+    pub(crate) fn opened_files(cx: &mut App) -> Option<Vec<crate::home::RecentFile>> {
+        if !SettingsStore::global(cx).read(cx).settings.search_history {
+            return Some(Vec::new());
+        }
+        let store = Self::global(cx);
+        let store = store.read(cx);
+        if !store.loaded {
+            return None;
+        }
+        let mut files: Vec<&Visit> = store.frecency.visits().filter(|v| !v.is_dir).collect();
+        files.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.path.cmp(&b.path)));
+        Some(
+            files
+                .into_iter()
+                .filter_map(|v| {
+                    Some(crate::home::RecentFile {
+                        path: v.path.clone(),
+                        used: SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(v.last))?,
+                    })
+                })
+                .collect(),
+        )
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.frecency.len()
     }
@@ -309,6 +342,14 @@ impl SearchHistory {
             store.frecency.record(path, is_dir, now());
             store.refresh_snapshot();
             store.schedule_save(cx);
+        });
+    }
+
+    /// Records `path` as opened `secs_ago`.
+    #[cfg(test)]
+    pub(crate) fn opened_for_test(path: &Path, is_dir: bool, secs_ago: u64, cx: &mut App) {
+        Self::global(cx).update(cx, |store, _| {
+            store.frecency.record(path, is_dir, now() - secs_ago);
         });
     }
 

@@ -14,6 +14,10 @@ use crate::theme;
 /// Looks by [`crate::place_names::key`].
 pub(crate) type Looks = BTreeMap<String, FolderLook>;
 
+/// Colors picked for Desktop, Downloads and the like. They keep their own icon, and a place that
+/// isn't listed keeps its own color too. By kind, so a moved Desktop keeps its color.
+pub(crate) type PlaceColors = BTreeMap<crate::shell::KnownFolder, Color>;
+
 // A color or symbol from a newer version reads as the default one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,7 +102,13 @@ impl Color {
 
     /// The color for a symbol: it reads in the light and the dark themes.
     pub(crate) fn line(self) -> Rgba {
-        let (hue, chroma) = match self {
+        let (hue, chroma) = self.tone();
+        theme::look_color(hue, chroma)
+    }
+
+    /// Hue, and how much of the theme's chroma.
+    pub(crate) const fn tone(self) -> (f32, f32) {
+        match self {
             Self::Yellow => (80., 1.),
             Self::Red => (25., 1.),
             Self::Pink => (355., 1.),
@@ -107,8 +117,7 @@ impl Color {
             Self::Teal => (185., 1.),
             Self::Green => (145., 1.),
             Self::Gray => (250., 0.2),
-        };
-        theme::look_color(hue, chroma)
+        }
     }
 
     fn art(self) -> Arc<Image> {

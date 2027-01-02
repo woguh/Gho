@@ -75,7 +75,7 @@ mod welcome;
 #[path = "workspace_whats_new.rs"]
 pub(crate) mod whats_new_page;
 use settings_panel::CloseSettings;
-pub(crate) use settings_panel::{OpenSettings, switch};
+pub(crate) use settings_panel::{OpenSettings, switch, text_button};
 pub(crate) use sidebar::{leave_drive_everywhere, place_icon, reload_places_everywhere};
 pub(crate) use tabmove::MovedTab;
 
@@ -791,6 +791,12 @@ pub(crate) fn apply_theme(
             crate::settings::Tint::Color(color) => Some(color),
         }),
         custom.is_some(),
+    );
+    theme::set_place_colors(
+        look.place_colors
+            .iter()
+            .map(|(place, color)| (sidebar::known_icon(*place), color.tone()))
+            .collect(),
     );
     crate::prefs::apply(&look);
     theme::set_font(&look.font);
@@ -1730,7 +1736,7 @@ impl Workspace {
     /// covers the list, otherwise the list. A hidden list can't take keys, so with the list focused
     /// under a page, shortcuts such as Ctrl+W did nothing.
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.restore_home();
+        self.restore_home(cx);
         self.note_active(cx);
         let focus = self
             .page_focus(cx)
@@ -3021,7 +3027,7 @@ impl Render for Workspace {
         // Only the first frame times the start.
         let start_clock = std::mem::take(&mut self.start_clock);
         self.last_viewport_width = window.viewport_size().width;
-        self.restore_home();
+        self.restore_home(cx);
         self.sync_window_title(window, cx);
         self.sync_choose_bar(cx);
         self.drop_stale_menu();

@@ -824,8 +824,12 @@ impl Shell for RemoteShell {
         }
         self.inner.create_shortcuts(sources, dest)
     }
-    fn recent_files(&self, limit: usize) -> Vec<crate::home::RecentFile> {
-        self.inner.recent_files(limit)
+    fn still_there(
+        &self,
+        files: Vec<crate::home::RecentFile>,
+        limit: usize,
+    ) -> Vec<crate::home::RecentFile> {
+        self.inner.still_there(files, limit)
     }
     fn is_ejectable(&self, root: &Path) -> bool {
         remote(root).is_none() && self.inner.is_ejectable(root)

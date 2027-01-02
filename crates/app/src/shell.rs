@@ -321,7 +321,10 @@ pub(crate) enum CloudPin {
 }
 
 /// Known folder kind; picks the sidebar icon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum KnownFolder {
     Profile,
     Desktop,
@@ -1131,11 +1134,14 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = (sources, dest);
         Err(ShellError::Unsupported)
     }
-    /// Recent files from the Windows recent list, newest first, at most `limit`; folders excluded.
-    /// Reads the stored link targets without touching them, so network files do not hang. Background thread.
-    fn recent_files(&self, limit: usize) -> Vec<crate::home::RecentFile> {
-        let _ = limit;
-        Vec::new()
+    /// The first `limit` of `files` that can still be opened: deleted or moved ones are left out.
+    /// Looks on this PC's drives only, so a share that is away can't hang it. Background thread.
+    fn still_there(
+        &self,
+        files: Vec<crate::home::RecentFile>,
+        limit: usize,
+    ) -> Vec<crate::home::RecentFile> {
+        files.into_iter().take(limit).collect()
     }
     /// Which physical drive `path` is on, for the operation queue: jobs on the same key run one
     /// after another. The default is the volume (`E:`, or `\\server\share` for network shares). Background thread.

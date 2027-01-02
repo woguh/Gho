@@ -1399,8 +1399,39 @@ pub(crate) fn elev_thumb() -> Vec<BoxShadow> {
 /// and on Home, or `None` for icons drawn in the text color. Same rule as the file types: this
 /// theme's fixed lightness and chroma with one hue per place, so no place shouts; devices are a
 /// muted steel. The fill is the line color, translucent, so it follows the surface under it.
+///
+/// A color the user picked for the place ([`set_place_colors`]) comes first.
 pub(crate) fn place_tint(icon: Icon) -> Option<(Rgba, Rgba)> {
+    let picked = PLACE_COLORS
+        .read()
+        .iter()
+        .find_map(|(place, tone)| (*place == icon).then_some(*tone));
+    match picked {
+        Some((hue, chroma)) => Some(tint_of(hue, chroma, p(), is_dark())),
+        None => own_place_tint(icon),
+    }
+}
+
+/// [`place_tint`] without the user's colors: what the place looks like out of the box.
+pub(crate) fn own_place_tint(icon: Icon) -> Option<(Rgba, Rgba)> {
     place_tint_in(icon, p(), is_dark())
+}
+
+/// Hue and chroma of the places the user recolored.
+static PLACE_COLORS: parking_lot::RwLock<Vec<(Icon, (f32, f32))>> =
+    parking_lot::RwLock::new(Vec::new());
+
+/// Sets the places' picked colors, as hue and share of this theme's chroma.
+pub(crate) fn set_place_colors(colors: Vec<(Icon, (f32, f32))>) {
+    if *PLACE_COLORS.read() != colors {
+        *PLACE_COLORS.write() = colors;
+        touch();
+    }
+}
+
+fn tint_of(hue: f32, chroma: f32, palette: &Palette, dark: bool) -> (Rgba, Rgba) {
+    let line = in_gamut(palette.kind_l, palette.kind_c * chroma, hue);
+    (line, alpha(line, if dark { 0.24 } else { 0.18 }))
 }
 
 fn place_tint_in(icon: Icon, palette: &Palette, dark: bool) -> Option<(Rgba, Rgba)> {
@@ -1417,8 +1448,7 @@ fn place_tint_in(icon: Icon, palette: &Palette, dark: bool) -> Option<(Rgba, Rgb
         Icon::Drive | Icon::NetDrive | Icon::Terminal => (250., 0.4),
         _ => return None,
     };
-    let line = in_gamut(palette.kind_l, palette.kind_c * chroma, hue);
-    Some((line, alpha(line, if dark { 0.24 } else { 0.18 })))
+    Some(tint_of(hue, chroma, palette, dark))
 }
 
 /// A folder's own color in the sidebar, at this theme's fixed lightness like the places' icons.

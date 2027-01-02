@@ -658,7 +658,8 @@ fn choose_files() {
         commands::init(&store, cx);
         folder_views::FolderViewStore::init(folder_views::default_path(), cx)
             .update(cx, |store, _| store.read_only());
-        search_history::SearchHistory::init(None, cx);
+        search_history::SearchHistory::init(search_history::default_path(), cx)
+            .update(cx, |store, _| store.read_only());
         saved_workspaces::WorkspaceStore::init(None, cx);
         let remotes = remote_shell::start(&store, cx);
         let services = Services {

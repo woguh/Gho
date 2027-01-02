@@ -320,14 +320,23 @@ fn start_pin_drag(
     cx.new(|_| dragged.clone())
 }
 
+/// What the last rows of a place's menu change.
+#[derive(Clone)]
+enum MenuLook {
+    /// A folder: its color and its symbol.
+    Folder(PathBuf),
+    /// Desktop, Downloads and the like: the color of their icon.
+    Place(KnownFolder),
+}
+
 pub(super) struct SidebarMenu {
     position: Point<Pixels>,
     items: Vec<(SharedString, SidebarAction)>,
     /// The tabs when it opened: rows name tabs by index, so a tab opened or closed meanwhile
     /// would make them act on the wrong one; the menu closes instead.
     tabs: Vec<u64>,
-    /// The folder whose color and symbol the menu's last rows set.
-    look: Option<PathBuf>,
+    /// Whose look the menu's last rows set.
+    look: Option<MenuLook>,
     /// The window it is drawn in (`popup.rs`).
     popup: crate::popup::Single,
     scroll: ScrollHandle,
@@ -1293,43 +1302,119 @@ impl Workspace {
     ) {
         let items = self.tree_menu(path, depth, cx);
         self.open_sidebar_menu(position, items, cx);
-        // Drives, Desktop, Downloads and the like have their own icons.
-        let plain = path.parent().is_some()
-            && !arke_core::remote::is_remote(path)
-            && !self.active_view().read(cx).places.iter().any(|place| place.path == path);
-        if let Some(menu) = self.sidebar_menu.as_mut().filter(|_| plain) {
-            menu.look = Some(path.to_path_buf());
+        // Drives have their own icons; Desktop, Downloads and the like too, but those can be recolored.
+        let place = self
+            .active_view()
+            .read(cx)
+            .places
+            .iter()
+            .find(|place| place.path == path)
+            .map(|place| place.kind);
+        let look = match place {
+            Some(PlaceKind::Folder(place)) => Some(MenuLook::Place(place)),
+            None if path.parent().is_some() && !arke_core::remote::is_remote(path) => {
+                Some(MenuLook::Folder(path.to_path_buf()))
+            }
+            _ => None,
+        };
+        if let Some(menu) = self.sidebar_menu.as_mut() {
+            menu.look = look;
         }
     }
 
-    /// Two rows in a folder's menu: its color and its symbol in the sidebar. They leave the menu
-    /// open, so both can be picked and seen at once.
+    /// One choice in [`Self::look_rows`] or [`Self::place_color_row`]. It leaves the menu open, so
+    /// the choice can be seen and changed at once.
+    fn look_cell(
+        id: (&'static str, usize),
+        name: &str,
+        picked: bool,
+        owner: Option<gpui::AnyWindowHandle>,
+        cx: &mut Context<Self>,
+        pick: impl Fn(&mut crate::settings::Settings) + 'static,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .debug_selector(move || format!("{}-{}", id.0, id.1))
+            .a11y_lazy(gpui::Role::RadioButton, || t!(name).into_owned())
+            .aria_toggled(crate::a11y::toggled(picked))
+            .size(theme::s_24())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(theme::r_8())
+            .cursor_pointer()
+            .when(picked, |d| d.bg(theme::wash_strong()))
+            .when(!picked, |d| d.hover(|s| s.bg(theme::wash())))
+            .on_click(crate::popup::listener_in(owner, cx, move |_, _: &ClickEvent, _, cx| {
+                SettingsStore::global(cx).update(cx, |store, cx| store.update(&pick, cx));
+                cx.notify();
+            }))
+    }
+
+    /// The rows under a menu's entries, below a line.
+    fn look_block(rows: impl IntoIterator<Item = Vec<Stateful<Div>>>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_2())
+            .px(theme::s_8())
+            .child(div().h(px(1.)).mx(theme::s_4()).my(theme::s_4()).bg(theme::line()))
+            .children(
+                rows.into_iter()
+                    .map(|cells| div().flex().justify_between().children(cells)),
+            )
+            .into_any_element()
+    }
+
+    /// A row in the menu of Desktop, Downloads and the like: the color of its icon. The ring in
+    /// front is the color the icon came with.
+    fn place_color_row(
+        place: KnownFolder,
+        owner: Option<gpui::AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::folder_look::Color;
+        let now = SettingsStore::global(cx).read(cx).settings.place_colors.get(&place).copied();
+        let own = theme::own_place_tint(known_icon(place))
+            .map_or_else(theme::text_muted, |(line, _)| line);
+        let original = Self::look_cell(
+            ("place-color", 0),
+            "sidebar.color_original",
+            now.is_none(),
+            owner,
+            cx,
+            move |prefs| {
+                prefs.place_colors.remove(&place);
+            },
+        )
+        .child(div().size(theme::s_12()).rounded(theme::R_FULL).border_2().border_color(own));
+        let mut cells = vec![original];
+        for (ix, color) in Color::ALL.into_iter().enumerate() {
+            let cell = Self::look_cell(
+                ("place-color", ix + 1),
+                color.name(),
+                now == Some(color),
+                owner,
+                cx,
+                move |prefs| {
+                    prefs.place_colors.insert(place, color);
+                },
+            );
+            cells.push(cell.child(div().size(theme::s_12()).rounded(theme::R_FULL).bg(color.dot())));
+        }
+        Self::look_block([cells])
+    }
+
+    /// Two rows in a folder's menu: its color and its symbol in the sidebar.
     fn look_rows(path: &Path, owner: Option<gpui::AnyWindowHandle>, cx: &mut Context<Self>) -> AnyElement {
         use crate::folder_look::{Color, FolderLook, Symbol, of, set};
         let look = of(&SettingsStore::global(cx).read(cx).settings.folder_looks, path);
-        let cell = |id: (&'static str, usize), name: &str, new: FolderLook| {
+        let mut cell = |id: (&'static str, usize), name: &str, new: FolderLook| {
             let path = path.to_path_buf();
-            let picked = new == look;
-            div()
-                .id(id)
-                .debug_selector(move || format!("{}-{}", id.0, id.1))
-                .a11y_lazy(gpui::Role::RadioButton, || t!(name).into_owned())
-                .aria_toggled(crate::a11y::toggled(picked))
-                .size(theme::s_24())
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(theme::r_8())
-                .cursor_pointer()
-                .when(picked, |d| d.bg(theme::wash_strong()))
-                .when(!picked, |d| d.hover(|s| s.bg(theme::wash())))
-                .on_click(crate::popup::listener_in(owner, cx, move |_, _: &ClickEvent, _, cx| {
-                    SettingsStore::global(cx).update(cx, |store, cx| {
-                        store.update(|prefs| set(&mut prefs.folder_looks, &path, new), cx);
-                    });
-                    cx.notify();
-                }))
+            Self::look_cell(id, name, new == look, owner, cx, move |prefs| {
+                set(&mut prefs.folder_looks, &path, new);
+            })
         };
         let colors: Vec<_> = Color::ALL
             .into_iter()
@@ -1347,17 +1432,9 @@ impl Workspace {
                 new.place(cell(("look-symbol", ix), symbol.name(), new), theme::icon())
             })
             .collect();
-        let row = |cells: Vec<gpui::Stateful<gpui::Div>>| div().flex().justify_between().children(cells);
-        div()
-            .flex()
-            .flex_col()
-            .gap(theme::s_2())
-            .px(theme::s_8())
-            .child(div().h(px(1.)).mx(theme::s_4()).my(theme::s_4()).bg(theme::line()))
-            .child(row(colors))
-            .child(row(symbols))
-            .into_any_element()
+        Self::look_block([colors, symbols])
     }
+
     fn tree_menu(
         &self,
         path: &Path,
@@ -2413,7 +2490,10 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let menu = self.sidebar_menu.as_ref()?;
         let owner = menu.popup.owner();
-        let looks = menu.look.clone().map(|path| Self::look_rows(&path, owner, cx));
+        let looks = menu.look.clone().map(|look| match look {
+            MenuLook::Folder(path) => Self::look_rows(&path, owner, cx),
+            MenuLook::Place(place) => Self::place_color_row(place, owner, cx),
+        });
         let marks = menu.items.iter().any(|(_, a)| menu_icon(a).is_some());
         let rows: Vec<AnyElement> = menu
             .items

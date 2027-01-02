@@ -1,8 +1,8 @@
 //! Home page: a page title, then quick access (the known folders as large cards), drives with
-//! capacity, network locations, and the most recent files (Windows' own recent list).
+//! capacity, network locations, and the files opened last in Gho (`search_history.rs`).
 //!
-//! Recent files load in the background from the shortcut targets without touching the targets, so
-//! network files can't stall it.
+//! Which recent files still exist is checked in the background, on this PC's drives only, so
+//! network files can't stall it. A switch next to the heading hides the list.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    MouseButton, MouseDownEvent, ScrollHandle, SharedString, Window, div, prelude::*, svg,
+    MouseButton, MouseDownEvent, ScrollHandle, SharedString, Task, Window, div, prelude::*, svg,
 };
 use rust_i18n::t;
 
@@ -20,6 +20,7 @@ use arke_core::format::format_size;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::explorer::{kind_icon_for_extension, spawn_thread};
+use crate::search_history::SearchHistory;
 use crate::settings::SettingsStore;
 use crate::shell::{KnownFolder, Place, PlaceKind, Shell};
 use crate::text_input::TextInput;
@@ -73,7 +74,7 @@ const QUICK_FOLDERS: [KnownFolder; 6] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecentFile {
     pub(crate) path: PathBuf,
-    /// Last used (time of its shortcut in the recent list)
+    /// Last opened in Gho
     pub(crate) used: SystemTime,
 }
 
@@ -125,6 +126,10 @@ pub(crate) struct HomePage {
     shell: Arc<dyn Shell>,
     /// `None` while loading
     recent: Option<Vec<RecentFile>>,
+    /// The check running for `recent`; a newer one replaces it.
+    checking: Option<Task<()>>,
+    /// Gho's history was on when `recent` was read.
+    history_on: bool,
     places: Vec<Place>,
     /// Recently opened shares (`\\server\share`)
     shares: Vec<PathBuf>,
@@ -239,6 +244,8 @@ impl HomePage {
         let mut this = Self {
             shell,
             recent: None,
+            checking: None,
+            history_on: false,
             places,
             shares,
             names: crate::place_names::Names::new(),
@@ -248,26 +255,47 @@ impl HomePage {
             wheel: Default::default(),
         };
         this.reload(cx);
+        // The history was read from its file, or cleared. Opening a file doesn't say so: the list
+        // would move under the pointer, so it catches up when Gho gets the focus back.
+        let history = SearchHistory::global(cx);
+        cx.observe(&history, |this, _, cx| this.reload(cx)).detach();
+        let settings = SettingsStore::global(cx);
+        cx.observe(&settings, |this, settings, cx| {
+            if settings.read(cx).settings.search_history != this.history_on {
+                this.reload(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         this
     }
 
-    /// Reload recent files (when the home page opens or Gho regains focus).
+    /// Reload recent files (when the home page opens or is shown again, or Gho regains focus).
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.history_on = SettingsStore::global(cx).read(cx).settings.search_history;
+        // Still being read from its file: the history tells when it is.
+        let Some(files) = SearchHistory::opened_files(cx) else {
+            return;
+        };
+        if files.is_empty() {
+            self.checking = None;
+            self.recent = Some(files);
+            cx.notify();
+            return;
+        }
         let shell = Arc::clone(&self.shell);
         let (tx, rx) = flume::bounded::<Vec<RecentFile>>(1);
         spawn_thread("home-recent", move || {
-            let _ = tx.send(shell.recent_files(RECENT_MAX));
+            let _ = tx.send(shell.still_there(files, RECENT_MAX));
         });
-        cx.spawn(async move |this, cx| {
-            if let Ok(mut recent) = rx.recv_async().await {
-                recent.truncate(RECENT_MAX);
+        self.checking = Some(cx.spawn(async move |this, cx| {
+            if let Ok(recent) = rx.recv_async().await {
                 let _ = this.update(cx, |this, cx| {
                     this.recent = Some(recent);
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
     }
 
     /// Drives or network locations changed (plugged, connected): swap in the new list.
@@ -321,7 +349,7 @@ impl HomePage {
             crate::choose::pick_among(&[(path, false)], cx);
             return;
         }
-        crate::search_history::SearchHistory::record(&path, false, cx);
+        SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.shell);
         spawn_thread("home-open", move || {
             if let Err(err) = shell.open(&path, None) {
@@ -339,6 +367,27 @@ impl HomePage {
             .text_size(theme::fs_15())
             .font_weight(theme::FW_STRONG)
             .child(title.into())
+    }
+
+    /// "Recent files", with the switch that lists or hides them (also in Settings › Layout).
+    fn recent_heading(on: bool, can_switch: bool) -> impl IntoElement {
+        let title = SharedString::from(t!("home.recent").into_owned());
+        let a11y = crate::a11y::active();
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(theme::s_8())
+            .when(a11y, |d| d.child(crate::a11y::label_scope(title.clone())))
+            .child(Self::section(title))
+            .when(can_switch, |d| {
+                d.child(div().pt(theme::s_24()).pb(theme::s_8()).child(
+                    crate::workspace::switch("home-recent-switch", on, |st| {
+                        st.home_recent = !st.home_recent;
+                    }),
+                ))
+            })
+            .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
     }
 
     fn time_label(&self, used: SystemTime) -> String {
@@ -366,13 +415,12 @@ impl HomePage {
                 .child(text)
                 .into_any_element()
         };
-        let Some(recent) = &self.recent else {
-            return note(t!("home.loading").into_owned());
-        };
-        if recent.is_empty() {
-            return div()
-                .h(recent_row_h())
+        // Nothing to list: why, and what to do about it.
+        let empty = |text: String, action: Option<AnyElement>| {
+            div()
+                .min_h(recent_row_h())
                 .px(theme::s_16())
+                .py(theme::s_8())
                 .flex()
                 .items_center()
                 .gap(theme::s_12())
@@ -384,10 +432,32 @@ impl HomePage {
                     svg()
                         .path(Icon::History.path())
                         .size(theme::icon())
+                        .flex_none()
                         .text_color(theme::text_subtle()),
                 )
-                .child(t!("home.no_recent").into_owned())
-                .into_any_element();
+                .child(div().flex_1().min_w_0().child(text))
+                .children(action)
+                .into_any_element()
+        };
+        if !SettingsStore::global(cx).read(cx).settings.search_history {
+            // The window that picks files for other programs changes no settings.
+            let turn_on = (!crate::choose::active(cx)).then(|| {
+                crate::workspace::text_button(
+                    "home-history-on",
+                    t!("home.history_turn_on"),
+                    |_, _, cx| {
+                        SettingsStore::global(cx)
+                            .update(cx, |store, cx| store.update(|st| st.search_history = true, cx));
+                    },
+                )
+            });
+            return empty(t!("home.history_off").into_owned(), turn_on);
+        }
+        let Some(recent) = &self.recent else {
+            return note(t!("home.loading").into_owned());
+        };
+        if recent.is_empty() {
+            return empty(t!("home.no_recent").into_owned(), None);
         }
         let rows = recent.iter().enumerate().map(|(ix, file)| {
             let name = file
@@ -527,6 +597,7 @@ impl HomePage {
     fn quick_card(ix: usize, place: &Place, cx: &mut Context<Self>) -> AnyElement {
         let card = div()
             .id(("home-quick", ix))
+            .debug_selector(|| format!("home-quick {}", place.label))
             .a11y_lazy(gpui::Role::Link, || place.label.clone())
             .flex_1()
             .min_w(quick_w())
@@ -703,6 +774,8 @@ impl Render for HomePage {
         reason = "Sections in reading order: title, quick access, drives, network, recent"
     )]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let recent_on = SettingsStore::global(cx).read(cx).settings.home_recent;
+        let choosing = crate::choose::active(cx);
         let known: Vec<Place> = QUICK_FOLDERS
             .iter()
             .filter_map(|kf| {
@@ -823,8 +896,10 @@ impl Render for HomePage {
                             .when(has_net, |d| {
                                 d.child(Self::section(t!("home.network"))).child(cards(net))
                             })
-                            .child(Self::section(t!("home.recent")))
-                            .child(self.render_recent(cx)),
+                            .when(recent_on || !choosing, |d| {
+                                d.child(Self::recent_heading(recent_on, !choosing))
+                            })
+                            .when(recent_on, |d| d.child(self.render_recent(cx))),
                     ),
             );
         self.wheel.attach(list, self.scroll.clone())

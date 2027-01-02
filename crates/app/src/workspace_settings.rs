@@ -1091,7 +1091,7 @@ impl Workspace {
             .map(|(ix, icon, tint)| {
                 let title = setting_search::category_name(ix);
                 let on = ix == selected && !searching;
-                let color = theme::place_tint(tint).map_or_else(theme::text_muted, |(line, _)| line);
+                let color = theme::own_place_tint(tint).map_or_else(theme::text_muted, |(line, _)| line);
                 let group = match ix {
                     APPEARANCE => Some(t!("settings.nav_look")),
                     FILES => Some(t!("settings.nav_files")),
@@ -1478,6 +1478,16 @@ impl Workspace {
                             |st| st.show_network_sidebar = !st.show_network_sidebar,
                         ),
                     ],
+                ),
+                group(
+                    Some(t!("home.title")),
+                    vec![toggle(
+                        "home-recent",
+                        t!("home.recent"),
+                        Some(t!("settings.home_recent_desc")),
+                        s.home_recent,
+                        |st| st.home_recent = !st.home_recent,
+                    )],
                 ),
                 group(
                     Some(t!("settings.group_tabs")),
@@ -4305,7 +4315,7 @@ fn search_history_card(s: &Settings, cx: &mut App) -> AnyElement {
     )
 }
 
-pub(super) fn text_button(
+pub(crate) fn text_button(
     id: &'static str,
     label: impl std::fmt::Display,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -4406,8 +4416,8 @@ fn service_desc(cx: &App) -> Cow<'static, str> {
 /// Above this many indexed items, suggest adding only frequently used subfolders.
 const LARGE_NETWORK_INDEX: usize = 1_000_000;
 
-/// Settings › Search. The whole-PC switch comes first; everything else only matters while it is
-/// on, so it is dimmed and can't be clicked otherwise.
+/// Settings › Search. The whole-PC switch comes first; all but the history only matters while it
+/// is on, so it is dimmed and can't be clicked otherwise.
 fn search_page(s: &Settings, cx: &mut Context<Workspace>) -> Vec<Section> {
     let on = s.global_search;
     let main = group(
@@ -4448,10 +4458,12 @@ fn search_page(s: &Settings, cx: &mut Context<Workspace>) -> Vec<Section> {
         network_search_rows(s, cx),
     );
     let mut out = vec![main];
-    out.extend([index, ranking, scope, network].map(|section| Section {
+    let [index, scope, network] = [index, scope, network].map(|section| Section {
         body: needs(on, section.body),
         ..section
-    }));
+    });
+    // The history also fills Recent files on Home, so it can be cleared and switched off either way.
+    out.extend([index, ranking, scope, network]);
     out
 }
 

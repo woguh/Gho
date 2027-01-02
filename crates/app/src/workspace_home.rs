@@ -70,11 +70,13 @@ impl Workspace {
         }
     }
 
-    pub(super) fn restore_home(&mut self) {
+    pub(super) fn restore_home(&mut self, cx: &mut App) {
         let id = self.active_view().entity_id();
         if let Some(page) = self.parked_homes.remove(&id) {
             self.park_home();
             self.home_page = Some(page);
+            // Files may have been opened in other tabs meanwhile.
+            self.home_refresh(cx);
         }
     }
 

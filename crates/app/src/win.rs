@@ -1117,48 +1117,22 @@ impl Shell for WinShell {
         Some([t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond])
     }
 
-    fn recent_files(&self, limit: usize) -> Vec<crate::home::RecentFile> {
-        use windows::Win32::UI::Shell::FOLDERID_Recent;
+    fn still_there(
+        &self,
+        files: Vec<crate::home::RecentFile>,
+        limit: usize,
+    ) -> Vec<crate::home::RecentFile> {
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
-            "recent_files must not run on the UI thread"
+            "still_there must not run on the UI thread"
         );
-        let Some(dir) = known_folder(&FOLDERID_Recent) else {
-            return Vec::new();
-        };
-        let Ok(read) = std::fs::read_dir(&dir) else {
-            return Vec::new();
-        };
-        // Each Recent entry is a shortcut; its mtime is when the file was last used.
-        let mut links: Vec<(PathBuf, std::time::SystemTime)> = read
-            .filter_map(Result::ok)
-            .filter(|e| {
-                e.path()
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
-            })
-            .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
-            .collect();
-        links.sort_by_key(|l| std::cmp::Reverse(l.1));
-        let mut out: Vec<crate::home::RecentFile> = Vec::new();
-        for (link, used) in links {
-            if out.len() >= limit {
-                break;
-            }
-            let Some((target, is_dir)) = self.shortcut_target(&link) else {
-                continue;
-            };
-            if is_dir || out.iter().any(|r| r.path == target) {
-                continue;
-            }
-            // Deleted or moved since: a click could only do nothing. Asked on this PC's drives
-            // only; a share that is away would keep the list waiting.
-            if crate::win_icons::is_local_disk(&target) && !target.exists() {
-                continue;
-            }
-            out.push(crate::home::RecentFile { path: target, used });
-        }
-        out
+        // Deleted or moved since: a click could only do nothing. Asked on this PC's drives only; a
+        // share that is away would keep the list waiting.
+        files
+            .into_iter()
+            .filter(|f| !crate::win_icons::is_local_disk(&f.path) || f.path.exists())
+            .take(limit)
+            .collect()
     }
 
     fn is_ejectable(&self, root: &Path) -> bool {

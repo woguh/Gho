@@ -450,6 +450,9 @@ pub(crate) struct Settings {
     /// Recent folders, newest first (for Ctrl+T).
     pub(crate) recent: Vec<PathBuf>,
     pub(crate) show_network_sidebar: bool,
+    /// Home lists the files opened in Gho (from `search_history.rs`). Off hides the list; what is
+    /// remembered is up to `search_history`.
+    pub(crate) home_recent: bool,
     pub(crate) icon_grid_size: Option<crate::explorer::IconSize>,
     /// Opening a folder in a new tab switches to a tab already showing it instead.
     pub(crate) one_tab_per_folder: bool,
@@ -491,6 +494,8 @@ pub(crate) struct Settings {
     pub(crate) place_names: crate::place_names::Names,
     /// Colors and symbols of folders in the sidebar (`folder_look.rs`).
     pub(crate) folder_looks: crate::folder_look::Looks,
+    /// Colors picked for the icons of Desktop, Downloads and the like (`folder_look.rs`).
+    pub(crate) place_colors: crate::folder_look::PlaceColors,
     pub(crate) this_pc_order: Vec<PathBuf>,
     pub(crate) theme: ThemeMode,
     pub(crate) custom_theme_color: Option<u32>,
@@ -682,6 +687,7 @@ impl Default for Settings {
             recycle_large_icons: true,
             recent: Vec::new(),
             show_network_sidebar: false,
+            home_recent: true,
             icon_grid_size: Some(crate::explorer::IconSize::from_px(120.)),
             one_tab_per_folder: true,
             new_tab: NewTabAction::default(),
@@ -702,6 +708,7 @@ impl Default for Settings {
             remote_places: Vec::new(),
             place_names: crate::place_names::Names::new(),
             folder_looks: crate::folder_look::Looks::new(),
+            place_colors: crate::folder_look::PlaceColors::new(),
             this_pc_order: Vec::new(),
             theme: ThemeMode::Dark,
             custom_theme_color: None,
