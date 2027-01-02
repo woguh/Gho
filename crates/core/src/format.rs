@@ -300,8 +300,12 @@ mod tests {
             .unwrap();
         assert_eq!(type_label(&file("c.dwg")), "AutoCAD Drawing");
         assert_ne!(type_names_version(), before);
+        // Other tests running meanwhile may ask about their own extensions.
         assert_eq!(
-            asked_rx.try_iter().collect::<Vec<_>>(),
+            asked_rx
+                .try_iter()
+                .filter(|(ext, _)| ext == "dwg")
+                .collect::<Vec<_>>(),
             [("dwg".to_owned(), true)]
         );
     }
