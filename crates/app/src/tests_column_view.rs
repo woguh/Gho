@@ -23,6 +23,12 @@ fn open_columns(
     wait_until(cx, &view, "load", loaded(r"C:\m\one"));
     cx.simulate_resize(gpui::size(px(1800.), px(800.)));
     columns_view_on(cx);
+    // Both columns at their default, not at the widths a new Gho starts with.
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.column_view_widths = ColumnViewWidths::default(), cx);
+        });
+    });
     cx.dispatch_action(crate::explorer::ViewColumns);
     wait_until(cx, &view, "parent column", |v| {
         v.parent_column_names().len() == 3
@@ -230,7 +236,7 @@ fn a_fitted_column_shows_its_names_whole(cx: &mut TestAppContext) {
     assert_eq!(tips(&view, cx), [true, false], "the long name sorts first");
     let at = preview_edge(&view, cx);
     double_click(cx, at);
-    let want = (px(120.) + text_w(name) + px(4.)).ceil();
+    let want = (px(104.) + crate::prefs::details_icon() + text_w(name) + px(4.)).ceil();
     assert!(want > px(160.), "{want:?}");
     assert_eq!(
         crate::prefs::view_column_width(ViewColumn::Current),

@@ -2829,6 +2829,8 @@ mod tests {
     /// reported as a failure saying why, not as "cancelled".
     #[test]
     fn recycling_a_folder_with_unrecyclable_names_says_why() {
+        // The fast way takes such names too; this is about Windows' own.
+        crate::win_fast_recycle::set_enabled(false);
         let sb = Sandbox::new("recycle-names");
         let top = sb.0.join("weird");
         fs::create_dir_all(&top).unwrap();

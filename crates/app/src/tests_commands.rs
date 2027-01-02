@@ -167,14 +167,14 @@ fn ctrl_shift_p_searches_commands_and_enter_runs_one(cx: &mut TestAppContext) {
 #[gpui::test]
 fn commands_run_in_the_active_pane(cx: &mut TestAppContext) {
     let (ws, cx) = start(cx);
-    assert!(!cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.show_hidden));
+    assert!(cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.show_hidden));
     cx.simulate_keystrokes("ctrl-shift-p");
     cx.run_until_parked();
     cx.simulate_input("hidden files");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.show_hidden));
+    assert!(!cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.show_hidden));
 
     // Up one level goes up in the pane that was active.
     cx.simulate_keystrokes("ctrl-shift-p");

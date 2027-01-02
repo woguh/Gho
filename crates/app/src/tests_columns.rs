@@ -18,7 +18,10 @@ fn change_settings(cx: &mut VisualTestContext, f: impl FnOnce(&mut crate::settin
 }
 
 fn apply_prefs(cx: &mut VisualTestContext) {
-    cx.update(|_, cx| crate::prefs::apply(&SettingsStore::global(cx).read(cx).settings));
+    cx.update(|window, cx| {
+        crate::prefs::apply(&SettingsStore::global(cx).read(cx).settings);
+        window.refresh();
+    });
     cx.run_until_parked();
 }
 
@@ -212,9 +215,9 @@ fn header_menu_toggles_columns(cx: &mut TestAppContext) {
             Col::Name,
             Col::Modified,
             Col::Type,
+            Col::Size,
             Col::Extension,
-            Col::Attributes,
-            Col::Size
+            Col::Attributes
         ]
     );
     // Attributes sort by their letters.
@@ -328,11 +331,11 @@ fn double_clicking_a_divider_fits_the_column(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     double_click(&view, cx, Col::Name);
-    // The test text system draws every character 0.6 em wide: the icon and its gap, the long
-    // name at 14 px and a little air.
+    // The test text system draws every character 0.6 em wide: the tree's chevron, the icon and its
+    // gap, the long name at 14 px and a little air.
     let chars = f32::from(u16::try_from(long.len()).unwrap());
-    let want =
-        (crate::theme::icon() + crate::theme::s_12() + px(chars * 14. * 0.6) + px(4.)).ceil();
+    let lead = crate::theme::tree_chevron() + px(4.) + crate::prefs::details_icon();
+    let want = (lead + crate::theme::s_12() + px(chars * 14. * 0.6) + px(4.)).ceil();
     let name = columns(&view, cx)[0].2;
     assert_eq!(name, want);
     let saved = f32::from(want) as u16;
@@ -385,6 +388,8 @@ fn columns_fit_beside_the_preview_pane(cx: &mut TestAppContext) {
         st.preview_pane = true;
         st.preview_width = Some(336);
         st.show_created = true;
+        st.column_widths.set(Col::Name, None);
+        st.column_widths.set(Col::Modified, None);
         st.column_widths.set(Col::Created, Some(149));
         st.column_widths.set(Col::Type, Some(149));
         st.column_widths.set(Col::Size, Some(75));
@@ -425,10 +430,10 @@ fn columns_fit_beside_the_preview_pane(cx: &mut TestAppContext) {
 
     // Sizing Size by hand: its divider follows the cursor (Name holds still during the drag),
     // and Name gives up the room on release, down to its minimum.
-    drag_divider(&view, cx, Col::Size, px(40.));
-    let widths = [140., 149., 149., 115.].map(|w| Some(px(w)));
+    drag_divider(&view, cx, Col::Size, px(100.));
+    let widths = [140., 149., 149., 175.].map(|w| Some(px(w)));
     assert_eq!(hand_sized(cx), widths);
-    assert_eq!(saved_width(cx, Col::Size), Some(115));
+    assert_eq!(saved_width(cx, Col::Size), Some(175));
     assert_eq!(columns(&view, cx)[0].2, crate::theme::col_name());
 
     // Wider still: Name stays at its minimum, and the list scrolls to its last column.

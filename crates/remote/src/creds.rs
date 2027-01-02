@@ -187,10 +187,10 @@ mod tests {
     #[test]
     fn only_arke_targets_are_forgotten() {
         assert!(is_arke_target("Gho:nas.local"));
-        assert!(is_arke_target("arke:files.example.com"));
+        assert!(is_arke_target("gho:files.example.com"));
         assert!(!is_arke_target("Gho:"));
-        assert!(!is_arke_target("Arkey:host"));
+        assert!(!is_arke_target("Ghost:host"));
         assert!(!is_arke_target("git:https://github.com"));
-        assert!(!is_arke_target("Ark"));
+        assert!(!is_arke_target("Gho"));
     }
 }

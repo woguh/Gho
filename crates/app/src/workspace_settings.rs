@@ -2245,6 +2245,7 @@ fn about_legal() -> AnyElement {
         .child(
             div()
                 .id("about-github")
+                .debug_selector(|| "about-github".to_owned())
                 .a11y_button(t!("settings.github"))
                 .tooltip(super::tooltip(t!("settings.github").into_owned()))
                 .flex()

@@ -7940,7 +7940,16 @@ fn custom_open_with_programs_show_in_the_menu(cx: &mut TestAppContext) {
     let set = |cx: &mut VisualTestContext, extra: Vec<PathBuf>| {
         cx.update(|_, cx| {
             SettingsStore::global(cx)
-                .update(cx, |s, cx| s.update(|st| st.open_with_extra = extra, cx));
+                .update(cx, |s, cx| {
+                    s.update(
+                        |st| {
+                            // Hidden to begin with.
+                            st.menu_hidden.retain(|key| key != "open_with");
+                            st.open_with_extra = extra;
+                        },
+                        cx,
+                    );
+                });
         });
     };
     set(cx, vec![PathBuf::from(r"C:\Tools\Notepad++\notepad++.exe")]);
@@ -8746,9 +8755,21 @@ fn narrow_window_scrolls_columns_and_squeezes_the_preview(cx: &mut TestAppContex
     // (preview pane, its width): 22 % of the window, between 280 and 380 px, while the bare list
     // (a 200 px name and the size column) fits beside it.
     assert_eq!(at(cx, 1800.), (true, 380.));
-    // A Name column sized wider than the pane has room for: the list scrolls, nothing drops.
+    // A Name column sized wider than there is room for gives way beside the preview pane.
     crate::prefs::set_width(crate::prefs::Col::Name, Some(px(560.)));
     assert_eq!(at(cx, 1000.), (true, 280.));
+    let max = view.update(cx, |v, _| v.list_scroll_max_for_test());
+    assert_eq!(max.x, px(0.));
+    // Without the pane the list scrolls, and nothing drops.
+    let preview = |cx: &mut VisualTestContext, on: bool| {
+        view.update(cx, |v, cx| {
+            v.preview_pane = on;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    preview(cx, false);
+    at(cx, 720.);
     let (list, row) = view.update(cx, |v, _| {
         (v.list_bounds_for_test(), v.row_width_for_test())
     });
@@ -8771,7 +8792,8 @@ fn narrow_window_scrolls_columns_and_squeezes_the_preview(cx: &mut TestAppContex
         view.update(cx, |v, _| v.header_offset_for_test()),
         Some(scrolled)
     );
-    assert_eq!(at(cx, 880.), (true, 224.), "then the preview pane narrows");
+    preview(cx, true);
+    assert_eq!(at(cx, 890.), (true, 231.), "then the preview pane narrows");
     assert!(!at(cx, 800.).0, "and finally hides");
     assert_eq!(at(cx, 1800.), (true, 380.), "it comes back");
     view.update(cx, |_, cx| {
@@ -9152,7 +9174,14 @@ fn server_lists_its_shares_and_up_returns_to_it(cx: &mut TestAppContext) {
         },
     ])));
     let (view, cx) = setup(cx, fs, shell, r"\\nas");
-    wait_until(cx, &view, "the server's shares", loaded(r"\\nas"));
+    // A new Gho shows hidden items.
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.show_hidden = false, cx));
+    });
+    wait_until(cx, &view, "the server's shares", |v| {
+        loaded(r"\\nas")(v) && names(v).len() == 2
+    });
     view.update(cx, |v, _| {
         let mut shown = names(v);
         shown.sort();
@@ -9233,7 +9262,7 @@ fn uninstall_asks_before_removing(cx: &mut TestAppContext) {
         "the About page shows the remove button"
     );
     assert!(
-        cx.debug_bounds("about-source").is_some() && cx.debug_bounds("about-licenses").is_some(),
+        cx.debug_bounds("about-github").is_some() && cx.debug_bounds("about-licenses").is_some(),
         "the license line links to the source code and the license texts"
     );
     ws.update_in(cx, Workspace::open_uninstall_for_test);
