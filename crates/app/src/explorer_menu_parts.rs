@@ -321,15 +321,13 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let settings = &SettingsStore::global(cx).read(cx).settings;
-        let Some(MenuEntry::Submenu { children, .. }) =
-            menu.shell_slot.and_then(|ix| menu.entries.get(ix))
-        else {
+        if menu.shell_slot.is_none() {
             return;
-        };
+        }
         let mut unknown: Vec<(String, Option<String>)> = Vec::new();
         let mut packaged: Vec<String> = Vec::new();
         for key in &settings.menu_pinned {
-            let Some(item) = find_pinned(children, key) else {
+            let Some(item) = menu.find_windows(key) else {
                 continue;
             };
             match settings.menu_pin_owners.get(key).map(String::as_str) {

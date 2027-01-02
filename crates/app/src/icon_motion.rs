@@ -19,8 +19,8 @@ const fn duration_ms(icon: Icon) -> u64 {
     use Icon::*;
     match icon {
         Trash => 900,
-        Settings | KfDownload => 600,
-        Refresh | Cut | Copy | KfMusic | Drive | Theme | Terminal | Cloud | Info
+        Settings | KfDownload | Cut => 600,
+        Refresh | Copy | KfMusic | Drive | Theme | Terminal | Cloud | Info
         | SymStar | SymHeart | SymGame | SymWork | SymBook | SymRocket => 450,
         FolderFront | SymCode => 400,
         ArrowLeft | ArrowRight | ArrowUp | Plus => 280,
@@ -383,6 +383,14 @@ fn beats(t: f32, a: f32, b: f32, c: f32) -> f32 {
     let i = ((4. * t) as usize).min(3);
     values[i] + (values[i + 1] - values[i]) * motion::ease_in_out(4. * t - i as f32)
 }
+/// How far the scissors are shut (1) in one snip: they open a little wider first (below 0), snap
+/// shut, stay so for a moment, and ease open again just past where they rest.
+fn snip(t: f32) -> f32 {
+    const STOPS: [(f32, f32); 6] = [(0., 0.), (0.26, -0.24), (0.48, 1.), (0.56, 1.), (0.86, -0.08), (1., 0.)];
+    let i = STOPS[1..5].iter().filter(|(at, _)| t >= *at).count();
+    let ((from, a), (to, b)) = (STOPS[i], STOPS[i + 1]);
+    a + (b - a) * motion::ease_in_out(((t - from) / (to - from)).clamp(0., 1.))
+}
 fn pose(icon: Icon, i: usize, t: f32) -> Pose {
     use Icon::*;
     use motion::ease_in_out as smooth;
@@ -444,7 +452,12 @@ fn pose(icon: Icon, i: usize, t: f32) -> Pose {
             };
             p.dy = p.dx;
         }
-        Cut => p.angle = beats(t, 16., 0., 16.) * if i == 0 { -1. } else { 1. },
+        // Handle and blade by turns, all around the screw. The blades shut all the way; the
+        // handles, which would run into each other, only squeeze.
+        Cut => {
+            let reach = if i % 2 == 0 { 15. } else { 40. };
+            p.angle = snip(t) * if i < 2 { -reach } else { reach };
+        }
         Paste if i == 0 => {
             p.dx = keys(t, [0.4, 0.75], [0., -3., 0.8, 0.], smooth);
             p.alpha = keys(t, [0.4, 0.75], [1., 0.4, 1., 1.], smooth);
@@ -792,7 +805,7 @@ mod tests {
             state.change(true);
             let start = state.start.unwrap();
             let ms = duration_ms(icon);
-            if icon == Icon::KfDownload {
+            if matches!(icon, Icon::KfDownload | Icon::Cut) {
                 assert_eq!(ms, 600);
             } else {
                 assert!((250..=450).contains(&ms));

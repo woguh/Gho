@@ -46,6 +46,8 @@ use crate::shell::{ShellMenu, ShellMenuEntry};
 mod lazy;
 #[path = "explorer_menu_parts.rs"]
 mod parts;
+#[path = "explorer_menu_windows.rs"]
+mod windows;
 use crate::theme::{self, UiFont as _};
 pub(crate) use parts::ShellMenuEvent;
 
@@ -290,7 +292,8 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
     Some(match command {
         C::Open => Icon::Open,
         C::OpenInNewTab => Icon::TabOpen,
-        C::OpenInNewWindow | C::DropShortcut | C::CreateShortcut => Icon::External,
+        C::OpenInNewWindow => Icon::External,
+        C::DropShortcut | C::CreateShortcut => Icon::Shortcut,
         C::Cut | C::DropMove | C::MoveToPeer => Icon::Cut,
         C::Copy | C::CopyAddress | C::DropCopy | C::CopyToPeer => Icon::Copy,
         C::Paste | C::PasteInto => Icon::Paste,
@@ -333,6 +336,11 @@ fn decorate(entries: &mut [MenuEntry]) {
                     item.glyph = glyph_for(item.command);
                 }
             }
+            MenuEntry::Submenu {
+                children,
+                shell: true,
+                ..
+            } => decorate(children),
             _ => {}
         }
     }
@@ -379,7 +387,7 @@ pub(crate) enum MenuEntry {
         /// A Windows submenu filled only when it is opened (`explorer_menu_lazy.rs`).
         lazy: Option<lazy::LazySubmenu>,
     },
-    /// Row of icon buttons (cut, copy, rename, delete) at the bottom, as in the Windows 11 menu.
+    /// Row of icon buttons (cut, copy, rename, delete) at the top, where the pointer is.
     Actions(Vec<MenuItem>),
     Separator,
 }
@@ -407,8 +415,11 @@ impl MenuEntry {
     /// `session` is set for an item from one extension's menu (read on its own), which runs in
     /// that menu rather than the whole Windows menu.
     fn from_shell_in(entry: ShellMenuEntry, parent: &[&str], session: Option<u64>) -> Self {
-        let icon =
-            |t: Option<arke_core::thumbs::Thumbnail>| t.and_then(crate::media::to_render_image);
+        let icon = |t: Option<arke_core::thumbs::Thumbnail>| t.and_then(windows::icon_image);
+        // Gho's icon stands in for a missing one, and for one in a single gray that says no more.
+        let plain = |t: &Option<arke_core::thumbs::Thumbnail>| {
+            t.as_ref().is_none_or(|t| windows::single_gray(&t.rgba))
+        };
         match entry {
             ShellMenuEntry::Item {
                 id,
@@ -422,6 +433,10 @@ impl MenuEntry {
                 let mut path = parent.to_vec();
                 path.push(&label);
                 let pin = Some(pin_key(&path));
+                let glyph = verb
+                    .as_deref()
+                    .and_then(windows::verb_glyph)
+                    .filter(|_| plain(&i));
                 Self::Item(MenuItem {
                     label: label.into(),
                     shortcut: None,
@@ -430,8 +445,8 @@ impl MenuEntry {
                         None => MenuCommand::Shell(id),
                     },
                     enabled,
-                    icon: icon(i),
-                    glyph: None,
+                    icon: icon(i.filter(|_| glyph.is_none())),
+                    glyph,
                     checked,
                     bold: default,
                     danger: false,
@@ -457,11 +472,12 @@ impl MenuEntry {
                         .map(|c| Self::from_shell_in(c, &path, session))
                         .collect()
                 };
+                let glyph = windows::submenu_glyph(&label).filter(|_| plain(&i));
                 Self::Submenu {
                     label: label.into(),
                     enabled,
-                    icon: icon(i),
-                    glyph: None,
+                    icon: icon(i.filter(|_| glyph.is_none())),
+                    glyph,
                     children,
                     shell: true,
                     lazy,
@@ -493,11 +509,16 @@ const fn plain(
     })
 }
 
-/// One button in the icon row.
-fn action(label: impl Into<SharedString>, command: MenuCommand, enabled: bool) -> MenuItem {
+/// One button in the icon row. Its shortcut shows when it is pointed at.
+fn action(
+    label: impl Into<SharedString>,
+    shortcut: impl Into<Option<&'static str>>,
+    command: MenuCommand,
+    enabled: bool,
+) -> MenuItem {
     MenuItem {
         label: label.into(),
-        shortcut: None,
+        shortcut: shortcut.into(),
         command,
         enabled,
         icon: None,
@@ -786,11 +807,11 @@ impl ContextMenu {
         let start = slot - self.pinned_rows;
         let whole_in = self.shell_session.is_some() && !self.whole_partial;
         let mut found: Vec<MenuItem> = Vec::new();
-        if let Some(MenuEntry::Submenu { children, .. }) = self.entries.get(slot) {
+        if matches!(self.entries.get(slot), Some(MenuEntry::Submenu { .. })) {
             // From the whole Windows menu once it's in, until then from the sources read on
             // their own, and for the ones known to be coming, their row ahead of them.
             for key in pinned {
-                if let Some(item) = find_pinned(children, key).or_else(|| {
+                if let Some(item) = self.find_windows(key).or_else(|| {
                     self.parts
                         .iter()
                         .find_map(|(_, entries)| find_pinned(entries, key))
@@ -1450,52 +1471,53 @@ impl Explorer {
                     Some("Ctrl+V"),
                     C::Paste,
                 ),
-                item_if(
-                    undo.is_some(),
-                    undo.unwrap_or_else(|| t!("menu.undo").into_owned()),
-                    Some("Ctrl+Z"),
-                    C::Undo,
-                ),
+            ];
+            // Only when there is something to undo or redo.
+            entries.extend(undo.map(|label| item(label, Some("Ctrl+Z"), C::Undo)));
+            entries.extend(redo.map(|label| item(label, Some("Ctrl+Y"), C::Redo)));
+            entries.extend([
                 MenuEntry::Separator,
                 // Icon size, grouping and the other view switches are in the view options flyout.
                 self.view_submenu(),
                 self.sort_submenu(),
                 item(t!("menu.refresh"), Some("F5"), C::Refresh),
                 item(t!("menu.select_all"), Some("Ctrl+A"), C::SelectAll),
-            ];
-            entries.extend([
                 MenuEntry::Separator,
                 item(t!("menu.copy_path"), None, C::CopyPath),
-                item(t!("menu.open_in_explorer"), None, C::RevealInExplorer),
-                item(t!("menu.open_terminal"), None, C::OpenTerminal),
-                MenuEntry::Separator,
                 item(pin_label(pinned), None, C::TogglePin),
-                item("Manage tags…", None, C::Tags),
+                item(t!("menu.open_terminal"), None, C::OpenTerminal),
+                item("Tags…", None, C::Tags),
                 // The folder's own, as Alt+Enter with nothing selected; Windows' would open
                 // Explorer's dialog from "Show more options" otherwise.
                 item(t!("menu.properties"), Some("Alt+Enter"), C::Properties),
                 MenuEntry::Separator,
                 // Windows background menu: New (file types), Open in Terminal, third-party items.
-                more_options(),
+                more_options(vec![item(
+                    t!("menu.open_in_explorer"),
+                    None,
+                    C::RevealInExplorer,
+                )]),
             ]);
-            // Redo, right under Undo, only when there is something to redo.
-            if let Some(label) = redo {
-                let at = entries
-                    .iter()
-                    .position(|e| matches!(e, MenuEntry::Separator))
-                    .unwrap_or(entries.len());
-                entries.insert(at, item(label, Some("Ctrl+Y"), C::Redo));
-            }
             return entries;
         }
         let single = targets.len() == 1;
         let (path, is_dir) = &targets[0];
-        let mut entries = vec![item_if(
-            targets.len() <= MAX_OPEN,
-            t!("menu.open"),
-            Some("Enter"),
-            C::Open,
-        )];
+        let mut entries = vec![
+            // At the top, where the pointer already is.
+            MenuEntry::Actions(vec![
+                action(t!("menu.cut"), "Ctrl+X", C::Cut, true),
+                action(t!("menu.copy"), "Ctrl+C", C::Copy, true),
+                // Works on multiple items too: renames all selected to "name (1)", "name (2)", ...
+                action(t!("menu.rename"), "F2", C::Rename, !self.search_mode),
+                action(t!("menu.delete"), "Delete", C::Delete, true),
+            ]),
+            item_if(
+                targets.len() <= MAX_OPEN,
+                t!("menu.open"),
+                Some("Enter"),
+                C::Open,
+            ),
+        ];
         if self.search_mode {
             entries.push(item(
                 t!("menu.open_file_location"),
@@ -1512,87 +1534,14 @@ impl Explorer {
                 Some("Ctrl+Enter"),
                 C::OpenInNewTab,
             ));
-            // Inside this folder, as at the top of VS Code's explorer menu. A server's shares are
-            // only listed, so nothing can be made in `\\server` itself.
-            entries.push(MenuEntry::Separator);
-            if arke_core::net::bare_server(path).is_none() {
-                entries.push(item(t!("menu.new_file_in"), None, C::NewFileIn));
-                entries.push(item(t!("menu.new_folder_in"), None, C::NewFolderIn));
-                if self.services.shell.clipboard_has_files() {
-                    entries.push(item(t!("menu.paste_into"), None, C::PasteInto));
-                }
-            }
-            entries.push(item(t!("menu.search_in_folder"), None, C::SearchInFolder));
-            entries.push(MenuEntry::Separator);
-            entries.push(item(pin_label(pinned), None, C::TogglePin));
-            // Network folders can be added to whole-PC search on their own, so large shares needn't
-            // be indexed whole.
-            if let Some(searched) = net_search {
-                entries.push(item(
-                    if searched {
-                        t!("sidebar.unsearch_network")
-                    } else {
-                        t!("sidebar.search_network")
-                    },
-                    None,
-                    C::ToggleSearchNetwork,
-                ));
-            }
-            entries.push(item(t!("menu.open_terminal"), None, C::OpenTerminal));
+            entries.push(item(t!("menu.open_new_window"), None, C::OpenInNewWindow));
         }
         let name = path
             .file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned());
-        if single && !*is_dir && archive_kind(&name).is_some() {
-            entries.push(MenuEntry::Separator);
-            entries.push(item(
-                t!("menu.extract_to", name = menu_name(&folder_name_for(&name))),
-                None,
-                C::ExtractToFolder,
-            ));
-            entries.push(item(t!("menu.extract_here"), None, C::ExtractHere));
-        }
-        // Settings backup, by the name Gho gives it. Whether it really is one is checked in the
-        // background on import; under another name it can be imported in Settings.
-        if single && !*is_dir && is_settings_backup(&name) {
-            entries.push(MenuEntry::Separator);
-            entries.push(item(t!("menu.import_settings"), None, C::ImportSettings));
-        }
-        // Search results may span folders, so compress is only offered in the normal list.
-        if !self.search_mode {
-            entries.push(MenuEntry::Separator);
-            entries.push(item(
-                t!(
-                    "menu.compress",
-                    name = menu_name(&format!("{}.zip", zip_stem_for(path, *is_dir)))
-                ),
-                None,
-                C::Compress,
-            ));
-            entries.push(item(
-                t!("menu.move_to_new_folder"),
-                None,
-                C::MoveToNewFolder,
-            ));
-        }
-        entries.push(item(t!("menu.create_shortcut"), None, C::CreateShortcut));
-        // Split view: Alt+C / Alt+M are hard to find from the keyboard alone.
-        if self.pane.peer.is_some() {
-            entries.push(MenuEntry::Separator);
-            entries.push(item(
-                t!("menu.copy_to_other_pane"),
-                Some("Alt+C"),
-                C::CopyToPeer,
-            ));
-            entries.push(item(
-                t!("menu.move_to_other_pane"),
-                Some("Alt+M"),
-                C::MoveToPeer,
-            ));
-        }
-        entries.push(MenuEntry::Separator);
-        if single && *is_dir {
-            entries.push(item(t!("menu.open_new_window"), None, C::OpenInNewWindow));
+        // Windows' list of programs takes this row's place once it is read (`lift_open_with`).
+        if single && !*is_dir {
+            entries.push(item(t!("menu.choose_app"), None, C::ChooseApp));
         }
         // Apps found on this PC (VS Code, Zed, ...), single selection only.
         if single {
@@ -1609,45 +1558,117 @@ impl Explorer {
                 entries.push(entry);
             }
         }
-        // Symlinks and junctions (files or folders): where they point.
+        // Shortcuts, symlinks and junctions: where they point.
+        if single && !*is_dir && name.to_lowercase().ends_with(".lnk") {
+            entries.push(item(
+                t!("menu.open_file_location"),
+                None,
+                C::OpenFileLocation,
+            ));
+        }
         if single && self.target_is_link(path) {
             entries.push(item(t!("menu.go_to_link_target"), None, C::GoToLinkTarget));
         }
-        // Single file: Windows "Open with"; shortcuts also get "Open file location".
-        if single && !*is_dir {
-            if name.to_lowercase().ends_with(".lnk") {
+        if single && *is_dir {
+            // Inside this folder, as at the top of VS Code's explorer menu. A server's shares are
+            // only listed, so nothing can be made in `\\server` itself.
+            entries.push(MenuEntry::Separator);
+            if arke_core::net::bare_server(path).is_none() {
+                entries.push(item(t!("menu.new_file_in"), None, C::NewFileIn));
+                entries.push(item(t!("menu.new_folder_in"), None, C::NewFolderIn));
+                if self.services.shell.clipboard_has_files() {
+                    entries.push(item(t!("menu.paste_into"), None, C::PasteInto));
+                }
+            }
+            entries.push(item(t!("menu.search_in_folder"), None, C::SearchInFolder));
+        }
+        let archive = single && !*is_dir && archive_kind(&name).is_some();
+        if archive {
+            entries.push(MenuEntry::Separator);
+            entries.push(item(
+                t!("menu.extract_to", name = menu_name(&folder_name_for(&name))),
+                None,
+                C::ExtractToFolder,
+            ));
+            entries.push(item(t!("menu.extract_here"), None, C::ExtractHere));
+        }
+        // Settings backup, by the name Gho gives it. Whether it really is one is checked in the
+        // background on import; under another name it can be imported in Settings.
+        if single && !*is_dir && is_settings_backup(&name) {
+            entries.push(MenuEntry::Separator);
+            entries.push(item(t!("menu.import_settings"), None, C::ImportSettings));
+        }
+        // Search results may span folders, so compress is only offered in the normal list.
+        if !self.search_mode {
+            // An archive is extracted, not compressed once more.
+            if !archive {
+                entries.push(MenuEntry::Separator);
                 entries.push(item(
-                    t!("menu.open_file_location"),
+                    t!(
+                        "menu.compress",
+                        name = menu_name(&format!("{}.zip", zip_stem_for(path, *is_dir)))
+                    ),
                     None,
-                    C::OpenFileLocation,
+                    C::Compress,
                 ));
             }
-            entries.push(item(t!("menu.choose_app"), None, C::ChooseApp));
+            entries.push(item(
+                t!("menu.move_to_new_folder"),
+                None,
+                C::MoveToNewFolder,
+            ));
         }
+        // Split view: Alt+C / Alt+M are hard to find from the keyboard alone.
+        if self.pane.peer.is_some() {
+            entries.push(MenuEntry::Separator);
+            entries.push(item(
+                t!("menu.copy_to_other_pane"),
+                Some("Alt+C"),
+                C::CopyToPeer,
+            ));
+            entries.push(item(
+                t!("menu.move_to_other_pane"),
+                Some("Alt+M"),
+                C::MoveToPeer,
+            ));
+        }
+        entries.push(MenuEntry::Separator);
         entries.push(item(t!("menu.copy_path"), None, C::CopyPath));
+        if single && *is_dir {
+            entries.push(item(pin_label(pinned), None, C::TogglePin));
+            // Network folders can be added to whole-PC search on their own, so large shares needn't
+            // be indexed whole.
+            if let Some(searched) = net_search {
+                entries.push(item(
+                    if searched {
+                        t!("sidebar.unsearch_network")
+                    } else {
+                        t!("sidebar.search_network")
+                    },
+                    None,
+                    C::ToggleSearchNetwork,
+                ));
+            }
+            entries.push(item(t!("menu.open_terminal"), None, C::OpenTerminal));
+        }
+        entries.extend([
+            item("Tags…", None, C::Tags),
+            item(t!("menu.properties"), Some("Alt+Enter"), C::Properties),
+            MenuEntry::Separator,
+        ]);
+        let mut more = vec![
+            item(t!("menu.reveal_in_explorer"), None, C::RevealInExplorer),
+            item(t!("menu.create_shortcut"), None, C::CreateShortcut),
+        ];
         // The tree names nested rows by their path below the folder shown.
         if self.tree_active() {
-            entries.push(item(
+            more.push(item(
                 t!("menu.copy_relative_path"),
                 None,
                 C::CopyRelativePath,
             ));
         }
-        entries.extend([
-            item("Tags…", None, C::Tags),
-            item(t!("menu.reveal_in_explorer"), None, C::RevealInExplorer),
-            item(t!("menu.properties"), Some("Alt+Enter"), C::Properties),
-            MenuEntry::Separator,
-            more_options(),
-            MenuEntry::Separator,
-            MenuEntry::Actions(vec![
-                action(t!("menu.cut"), C::Cut, true),
-                action(t!("menu.copy"), C::Copy, true),
-                // Works on multiple items too: renames all selected to "name (1)", "name (2)", ...
-                action(t!("menu.rename"), C::Rename, !self.search_mode),
-                action(t!("menu.delete"), C::Delete, true),
-            ]),
-        ]);
+        entries.push(more_options(more));
         entries
     }
 
@@ -1719,7 +1740,15 @@ impl Explorer {
                 enabled: true,
                 children,
                 ..
-            }) => children.iter().position(MenuEntry::selectable),
+            }) => match children.first() {
+                // Still loading: the first Windows command is highlighted once it is in.
+                Some(MenuEntry::Item(MenuItem {
+                    command: MenuCommand::MoreOptions,
+                    danger: false,
+                    ..
+                })) => None,
+                _ => children.iter().position(MenuEntry::selectable),
+            },
             _ => return false,
         };
         let level = menu.open.len();
@@ -2395,7 +2424,7 @@ impl Explorer {
             .map(|col| {
                 MenuEntry::Item(MenuItem {
                     checked: col.shown(),
-                    ..action(col.label(), MenuCommand::ToggleColumn(col), true)
+                    ..action(col.label(), None, MenuCommand::ToggleColumn(col), true)
                 })
             })
             .collect();
@@ -2629,22 +2658,39 @@ impl Explorer {
                 menu.left_filling.clone_from(&filling);
                 menu.shell_session = Some(shell_menu.session);
                 menu.whole_partial = shell_menu.partial;
-                let entries: Vec<MenuEntry> = without_duplicates(shell_menu.entries, &menu.entries)
-                    .into_iter()
-                    .map(|e| MenuEntry::from_shell_in(e, &[], None))
-                    .collect();
-                if entries.is_empty() {
-                    vec![placeholder(t!("menu.no_more_options"))]
-                } else {
-                    entries
-                }
+                let mut shell = shell_menu.entries;
+                menu.lift_open_with(&mut shell);
+                let entries: Vec<MenuEntry> =
+                    windows::arrange(without_duplicates(shell, &menu.entries))
+                        .into_iter()
+                        .map(|e| MenuEntry::from_shell_in(e, &[], None))
+                        .collect();
+                entries
             }
             Err(e) => vec![error_line(t!("menu.load_failed", error = e))],
         };
         if let Some(MenuEntry::Submenu { children: c, .. }) =
             menu.shell_slot.and_then(|ix| menu.entries.get_mut(ix))
         {
+            // Gho's own rows stay at the end, and so does a highlight on one of them.
+            let before = c.len();
+            let own: Vec<MenuEntry> = c
+                .drain(..)
+                .filter(|e| matches!(e, MenuEntry::Item(i) if windows::own_row(i)))
+                .collect();
             *c = children;
+            if c.is_empty() && own.is_empty() {
+                c.push(placeholder(t!("menu.no_more_options")));
+            } else if !c.is_empty() && !own.is_empty() {
+                c.push(MenuEntry::Separator);
+            }
+            c.extend(own);
+            if menu.open.len() == 1
+                && menu.open.first() == menu.shell_slot.as_ref()
+                && let Some(ix) = menu.highlighted
+            {
+                menu.highlighted = (c.len() + ix).checked_sub(before);
+            }
         }
         menu.apply_send_to();
         let pinned = SettingsStore::global(cx)
@@ -3354,7 +3400,8 @@ impl Explorer {
             .child(capture)
     }
 
-    /// Bottom row of icon buttons: icon above label, equal widths.
+    /// The strip of icon buttons at the top: icon above label, equal widths, on a tile of their
+    /// own.
     fn render_action_row(
         menu: &ContextMenu,
         items: &[MenuItem],
@@ -3362,17 +3409,30 @@ impl Explorer {
     ) -> AnyElement {
         div()
             .mx(theme::s_4())
+            .mb(theme::s_4())
+            .rounded(theme::r_8())
+            .bg(theme::tile())
             .flex()
-            .gap(theme::s_2())
             .children(items.iter().enumerate().map(|(ix, item)| {
                 let command = item.command;
                 let enabled = item.enabled;
+                // Delete says what it is as it is pointed at.
+                let pointed = if command == MenuCommand::Delete {
+                    theme::danger()
+                } else {
+                    theme::text()
+                };
+                let hint = item.shortcut.map_or_else(
+                    || item.label.clone(),
+                    |keys| format!("{} ({keys})", item.label).into(),
+                );
                 div()
                     .id(("menu-action", ix))
                     .debug_selector(move || format!("menu-action-{command:?}"))
                     .a11y_menu_item(item.label.clone(), enabled, false, false)
                     .flex_1()
-                    .py(theme::s_6())
+                    .py(theme::s_8())
+                    .tooltip(crate::workspace::tooltip(hint))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -3382,7 +3442,7 @@ impl Explorer {
                     .when(enabled, |d| {
                         d.cursor_pointer()
                             .text_color(theme::text_muted())
-                            .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                            .hover(move |s| s.bg(theme::wash_strong()).text_color(pointed))
                             .on_click(crate::popup::listener_in(
                                 menu.owner,
                                 cx,
@@ -3393,10 +3453,11 @@ impl Explorer {
                     })
                     .when(!enabled, |d| d.text_color(theme::text_disabled()))
                     .when_some(item.glyph, |d, glyph| {
+                        let size = crate::theme::scaled_px(18.);
                         if enabled {
-                            crate::icon_motion::attach(d, glyph, theme::icon(), theme::text(), None)
+                            crate::icon_motion::attach(d, glyph, size, theme::text(), Some(pointed))
                         } else {
-                            d.child(svg().path(glyph.path()).size(theme::icon()).text_color(theme::text_disabled()))
+                            d.child(svg().path(glyph.path()).size(size).text_color(theme::text_disabled()))
                         }
                     })
                     .child(item.label.clone())
@@ -3488,7 +3549,6 @@ impl Explorer {
                 .bg(theme::line())
                 .into_any_element();
         };
-        let more = level == 0 && menu.shell_slot == Some(ix);
         let key = level * LEVEL_STRIDE + ix;
         let geometry = Rc::clone(&menu.geometry);
         let popups = menu.group.clone();
@@ -3510,9 +3570,9 @@ impl Explorer {
             .when_some(shortcut, gpui::StatefulInteractiveElement::aria_keyshortcuts)
             .group(group)
             .relative()
-            .h(theme::h_ctl_sm() + if more { theme::s_8() } else { theme::s_4() })
-            .when(submenu, |d| d.px(theme::s_12()))
-            .when(!submenu, |d| d.mx(theme::s_4()).px(theme::s_8()))
+            .h(theme::h_ctl_sm() + theme::s_4())
+            .mx(theme::s_4())
+            .px(theme::s_8())
             .flex()
             .items_center()
             .gap(theme::s_8())
@@ -3530,8 +3590,12 @@ impl Explorer {
                         },
                         |_, (), _, _| {},
                     )
+                    // As wide as the panel, which its submenu opens beside.
                     .absolute()
-                    .size_full(),
+                    .top_0()
+                    .bottom_0()
+                    .left(-theme::s_4())
+                    .right(-theme::s_4()),
                 )
             })
             .when(!enabled && !danger, |d| {
@@ -3675,7 +3739,20 @@ fn row_mark(icon: Option<Arc<RenderImage>>, glyph: Option<Icon>, checked: bool) 
 
 /// Windows menu items that only File Explorer itself may run: from any other program Windows
 /// answers "access denied" (#344). Files hides them too.
-const EXPLORER_ONLY_VERBS: &[&str] = &["pintostartscreen", "unpinfromstartscreen"];
+///
+/// The rest change File Explorer's own sidebar and Home page, which Gho doesn't show; Gho has
+/// "Add to favorites" for its own.
+const EXPLORER_ONLY_VERBS: &[&str] = &[
+    "pintostartscreen",
+    "unpinfromstartscreen",
+    "pintohome",
+    "unpinfromhome",
+    "pintohomefile",
+    "unpinfromhomefile",
+];
+
+/// Windows Terminal's "Open in Terminal", a packaged command, so its verb is its class id.
+const TERMINAL_VERB: &str = "{9F156763-7844-4DC4-B2B1-901F640F5155}";
 
 /// Drops items from "Show more options" that Gho's menu already has (open, cut, copy, delete,
 /// ...), matched by standard Windows verbs like Files does, and the ones only File Explorer may
@@ -3684,10 +3761,21 @@ fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<She
     use MenuCommand as C;
     let verbs: Vec<&str> = ours
         .iter()
-        // The icon button row holds Gho commands too.
+        // The icon button row and the end of "More options" hold Gho commands too.
         .flat_map(|e| match e {
             MenuEntry::Item(i) => vec![i.command],
             MenuEntry::Actions(items) => items.iter().map(|i| i.command).collect(),
+            MenuEntry::Submenu {
+                children,
+                shell: true,
+                ..
+            } => children
+                .iter()
+                .filter_map(|e| match e {
+                    MenuEntry::Item(i) => Some(i.command),
+                    _ => None,
+                })
+                .collect(),
             _ => Vec::new(),
         })
         .flat_map(|command| match command {
@@ -3702,6 +3790,9 @@ fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<She
             C::CopyPath => &["copyaspath"][..],
             C::Properties => &["properties"][..],
             C::OpenInNewWindow => &["opennewwindow"][..],
+            C::CreateShortcut => &["link"][..],
+            C::ExtractToFolder => &["extract"][..],
+            C::OpenTerminal => &[TERMINAL_VERB][..],
             _ => &[][..],
         })
         .copied()
@@ -3730,7 +3821,8 @@ const fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             C::TogglePin => Some("pin"),
             C::OpenTerminal => Some("terminal"),
             C::Compress | C::ExtractToFolder | C::ExtractHere => Some("archive"),
-            C::OpenWith(_) | C::ChooseApp => Some("open_with"),
+            C::OpenWith(_) => Some("open_with"),
+            C::ChooseApp => Some("choose_app"),
             C::CopyPath => Some("copy_path"),
             C::CopyRelativePath => Some("relative_path"),
             C::SearchInFolder => Some("search_folder"),
@@ -3775,12 +3867,12 @@ const fn local_only(command: &MenuCommand) -> bool {
 /// The menu for items on a server: without local-only commands and "Show more options" (the
 /// Windows menu needs local files).
 pub(crate) fn remote_menu(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
-    let kept = entries
+    // Without "More options", what Gho keeps in it that works there shows in the menu itself.
+    let kept = hide_entries(entries, &["more_options".to_owned()])
         .into_iter()
         .filter(|e| match e {
             MenuEntry::Item(item) => !local_only(&item.command),
-            MenuEntry::Submenu { shell, .. } => !shell,
-            MenuEntry::Actions(_) | MenuEntry::Separator => true,
+            MenuEntry::Submenu { .. } | MenuEntry::Actions(_) | MenuEntry::Separator => true,
         })
         .collect();
     hide_entries(kept, &[])
@@ -3788,8 +3880,26 @@ pub(crate) fn remote_menu(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
 
 fn hide_entries(entries: Vec<MenuEntry>, hidden: &[String]) -> Vec<MenuEntry> {
     let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
-    for entry in entries {
-        if pref_key(&entry).is_some_and(|key| hidden.iter().any(|h| h == key)) {
+    for mut entry in entries {
+        let hide = pref_key(&entry).is_some_and(|key| hidden.iter().any(|h| h == key));
+        if let MenuEntry::Submenu {
+            children,
+            shell: true,
+            ..
+        } = &mut entry
+        {
+            let rows = hide_entries(std::mem::take(children), hidden);
+            if hide {
+                // Without "More options", Gho's own commands in it stay within reach.
+                out.extend(
+                    rows.into_iter()
+                        .filter(|e| matches!(e, MenuEntry::Item(i) if windows::own_row(i))),
+                );
+                continue;
+            }
+            *children = rows;
+        }
+        if hide {
             continue;
         }
         let separator = matches!(entry, MenuEntry::Separator);
@@ -3921,13 +4031,17 @@ fn add_cloud_items(entries: &mut Vec<MenuEntry>, kept: bool) {
     entries.splice(at..at, [keep, free, MenuEntry::Separator]);
 }
 
-fn more_options() -> MenuEntry {
+/// "More options": the Windows menu once it is read, then Gho's own rarely used commands (`own`),
+/// which are there from the start.
+fn more_options(own: Vec<MenuEntry>) -> MenuEntry {
+    let mut children = vec![placeholder(t!("menu.loading")), MenuEntry::Separator];
+    children.extend(own);
     MenuEntry::Submenu {
         label: t!("menu.more_options").into(),
         enabled: true,
         icon: None,
         glyph: Some(Icon::More),
-        children: vec![placeholder(t!("menu.loading"))],
+        children,
         shell: true,
         lazy: None,
     }

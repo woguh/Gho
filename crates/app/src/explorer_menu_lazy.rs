@@ -111,15 +111,13 @@ impl ContextMenu {
 
     /// Pinned commands not in the menu yet (`pinned` in pin order).
     fn missing_pins(&self, pinned: &[String]) -> Vec<String> {
-        let Some(MenuEntry::Submenu { children, .. }) =
-            self.shell_slot.and_then(|ix| self.entries.get(ix))
-        else {
+        if self.shell_slot.is_none() {
             return Vec::new();
-        };
+        }
         pinned
             .iter()
             .filter(|key| {
-                find_pinned(children, key).is_none()
+                self.find_windows(key).is_none()
                     && !self
                         .parts
                         .iter()

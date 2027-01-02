@@ -228,8 +228,8 @@ fn open_send_to(
     });
     cx.simulate_keystrokes("right");
     cx.run_until_parked();
-    // "Open", then "Compress with 7-Zip", then "Send to".
-    cx.simulate_keystrokes("down down right");
+    highlight_row(view, cx, "Send to ›");
+    cx.simulate_keystrokes("right");
     cx.run_until_parked();
     assert_eq!(
         view.update(cx, |v, _| v.context_menu.as_ref().unwrap().depth()),

@@ -93,22 +93,22 @@ fn a_submenu_filled_when_opened_lists_and_runs_its_items(cx: &mut TestAppContext
     // Empty space: Gho's menu has no Open or Copy, so Windows' stay.
     let more_options = vec![
         "Open".to_owned(),
-        "—".to_owned(),
         "Compress with 7-Zip".to_owned(),
+        "Copy".to_owned(),
+        "Nothing inside ›".to_owned(),
         "—".to_owned(),
         "Send to ›".to_owned(),
-        "—".to_owned(),
-        "Copy".to_owned(),
         "Give access to ›".to_owned(),
-        "Nothing inside ›".to_owned(),
+        "—".to_owned(),
+        t!("menu.open_in_explorer").into_owned(),
     ];
     assert_eq!(level(&view, cx, 1), (1, more_options.clone()));
     let top = level(&view, cx, 0).1;
     // Nothing is filled before it is opened.
     assert!(shell.submenus_filled.lock().is_empty());
 
-    // Up wraps to the last row, so up twice is "Give access to".
-    cx.simulate_keystrokes("up up right");
+    highlight_row(&view, cx, "Give access to ›");
+    cx.simulate_keystrokes("right");
     assert_eq!(
         level(&view, cx, 2),
         (2, vec![t!("menu.loading").into_owned()])
@@ -140,7 +140,8 @@ fn a_submenu_filled_when_opened_lists_and_runs_its_items(cx: &mut TestAppContext
     // A submenu that is still empty once filled says so.
     *shell.fill_gate.lock() = None;
     let session = into_more_options(&view, cx);
-    cx.simulate_keystrokes("up right");
+    highlight_row(&view, cx, "Nothing inside ›");
+    cx.simulate_keystrokes("right");
     wait_level(&view, cx, 2, &[t!("menu.submenu_empty").into_owned()]);
     assert!(shell.submenus_filled.lock().contains(&(session, 1)));
     // Opening it again doesn't ask again.
@@ -170,7 +171,8 @@ fn a_submenu_filled_after_the_menu_closed_is_dropped(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
     wait_until(cx, &view, "load", loaded(r"C:\p"));
     let session = into_more_options(&view, cx);
-    cx.simulate_keystrokes("up right");
+    highlight_row(&view, cx, "Give access to ›");
+    cx.simulate_keystrokes("right");
     cx.simulate_keystrokes("escape escape escape");
     assert!(view.update(cx, |v, _| v.context_menu.is_none()));
     assert!(shell.shell_released.lock().contains(&session));
@@ -239,8 +241,8 @@ fn a_submenu_filled_on_opening_inside_another_fills_too(cx: &mut TestAppContext)
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
     wait_until(cx, &view, "load", loaded(r"C:\p"));
     let session = into_more_options(&view, cx);
-    // Up twice from the top wraps to "Outer" (the last two rows are Outer, Inner).
-    cx.simulate_keystrokes("up up right");
+    highlight_row(&view, cx, "Outer ›");
+    cx.simulate_keystrokes("right");
     wait_level(&view, cx, 2, &["Before".to_owned(), "Inner ›".to_owned()]);
     cx.simulate_keystrokes("down right");
     wait_level(&view, cx, 3, &["Deep command".to_owned()]);
@@ -319,7 +321,8 @@ fn commands_pinned_inside_submenus_filled_on_opening_show_up_top(cx: &mut TestAp
 
     // Pinned from the filled submenu, as with the pin button.
     let session = into_more_options(&view, cx);
-    cx.simulate_keystrokes("up up right");
+    highlight_row(&view, cx, "Outer ›");
+    cx.simulate_keystrokes("right");
     wait_level(&view, cx, 2, &["Before".to_owned(), "Inner ›".to_owned()]);
     view.update(cx, |v, cx| v.toggle_shell_pin("Outer › Before", cx));
     assert!(rows_above_more_options(&view, cx).contains(&"Before".to_owned()));
@@ -380,7 +383,8 @@ fn a_command_runs_while_a_submenu_is_still_filling(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\p"));
     let session = into_more_options(&view, cx);
     // "Give access to" opens and stays "Loading…" (its fill is held up).
-    cx.simulate_keystrokes("up right");
+    highlight_row(&view, cx, "Give access to ›");
+    cx.simulate_keystrokes("right");
     assert_eq!(
         level(&view, cx, 2),
         (2, vec![t!("menu.loading").into_owned()])

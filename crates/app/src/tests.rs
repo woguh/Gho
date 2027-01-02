@@ -4111,6 +4111,79 @@ fn cloud_folders_offer_keep_and_free_up_space(cx: &mut TestAppContext) {
     );
 }
 
+/// Windows' "Open with" list takes the place of "Open with…" in the main menu, where its programs
+/// can still be pinned, and commands Gho has itself don't show a second time.
+#[gpui::test]
+fn windows_open_with_moves_to_the_main_menu(cx: &mut TestAppContext) {
+    use crate::shell::ShellMenuEntry as E;
+    let item = |id, label: &str, verb: Option<&str>| E::Item {
+        id,
+        verb: verb.map(Into::into),
+        label: label.into(),
+        enabled: true,
+        checked: false,
+        default: false,
+        icon: None,
+    };
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    *shell.extra_menu.lock() = vec![
+        E::Submenu {
+            label: "Open with".into(),
+            enabled: true,
+            icon: None,
+            children: vec![
+                item(40, "Notepad", None),
+                item(41, "Choose another app", Some("openas")),
+            ],
+            lazy: None,
+        },
+        item(42, "Windows shortcut", Some("link")),
+        item(43, "Add to Favorites", Some("pintohomefile")),
+        item(44, "Print", Some("print")),
+    ];
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\o");
+    wait_until(cx, &view, "load", loaded(r"C:\o"));
+    right_click(&view, cx, Some(0));
+    wait_until(cx, &view, "more options loaded", |v| {
+        v.context_menu.as_ref().is_some_and(|m| m.shell_state().0)
+    });
+    let labels = menu_labels(&view, cx).unwrap();
+    assert_eq!(
+        &labels[1..3],
+        [t!("menu.open").into_owned(), "Open with ›".to_owned()],
+        "{labels:?}"
+    );
+    assert!(!labels.contains(&t!("menu.choose_app").into_owned()));
+
+    view.update(cx, |v, cx| v.toggle_shell_pin("Open with › Notepad", cx));
+    let labels = menu_labels(&view, cx).unwrap();
+    assert_eq!(labels[labels.len() - 2], "Notepad", "{labels:?}");
+
+    cx.simulate_keystrokes("up right");
+    assert_eq!(
+        view.update(cx, |v, _| v.context_menu.as_ref().unwrap().labels_at(1)),
+        [
+            "Print".to_owned(),
+            "—".to_owned(),
+            "Compress with 7-Zip".to_owned(),
+            "—".to_owned(),
+            "Send to ›".to_owned(),
+            "—".to_owned(),
+            t!("menu.reveal_in_explorer").into_owned(),
+            t!("menu.create_shortcut").into_owned(),
+            t!("menu.copy_relative_path").into_owned(),
+        ]
+    );
+    // From the top: Open, then the list, whose first program opens the file.
+    cx.simulate_keystrokes("left down down right enter");
+    wait_shell("open with Notepad", || {
+        !shell.shell_invoked.lock().is_empty()
+    });
+    assert_eq!(shell.shell_invoked.lock()[0].1, 40);
+}
+
 /// Pinned Windows commands (including ones from submenus) appear right above "Show more options"
 /// and still run in the background. Unpinning removes them from an open menu immediately.
 #[gpui::test]
@@ -4173,7 +4246,11 @@ fn pinned_shell_commands_show_in_the_main_menu(cx: &mut TestAppContext) {
         Some(vec![
             "Compress with 7-Zip".to_owned(),
             "—".to_owned(),
-            "Send to ›".to_owned()
+            "Send to ›".to_owned(),
+            "—".to_owned(),
+            t!("menu.reveal_in_explorer").into_owned(),
+            t!("menu.create_shortcut").into_owned(),
+            t!("menu.copy_relative_path").into_owned(),
         ])
     );
     cx.simulate_keystrokes("left up enter");
@@ -5517,6 +5594,17 @@ fn menu_labels(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> Option<Ve
     view.update(cx, |v, _| v.context_menu.as_ref().map(|m| m.labels()))
 }
 
+/// Highlights the row `label` at the innermost open level, wherever the menu puts it.
+fn highlight_row(view: &Entity<Explorer>, cx: &mut VisualTestContext, label: &str) {
+    view.update(cx, |v, cx| {
+        let menu = v.context_menu.as_mut().expect("menu open");
+        let labels = menu.labels_at(menu.depth());
+        let ix = labels.iter().position(|l| l == label);
+        menu.highlight_for_test(ix.unwrap_or_else(|| panic!("{label} in {labels:?}")));
+        cx.notify();
+    });
+}
+
 fn run_command(view: &Entity<Explorer>, cx: &mut VisualTestContext, command: MenuCommand) {
     cx.update(|window, cx| {
         view.update(cx, |v, cx| v.run_menu_command(command, window, cx));
@@ -5555,8 +5643,7 @@ fn context_menu_items_selection_and_keyboard(cx: &mut TestAppContext) {
         "{labels:?}"
     );
     assert!(labels.contains(&t!("menu.extract_here").into_owned()));
-    // The bottom is a row of icon buttons (like the Windows 11 menu), with "Show more options"
-    // above it.
+    // The top is a strip of icon buttons, right where the pointer is.
     let icon_row = format!(
         "[{} {} {} {}]",
         t!("menu.cut"),
@@ -5564,7 +5651,7 @@ fn context_menu_items_selection_and_keyboard(cx: &mut TestAppContext) {
         t!("menu.rename"),
         t!("menu.delete")
     );
-    assert_eq!(labels.last(), Some(&icon_row));
+    assert_eq!(labels.first(), Some(&icon_row));
     assert!(
         labels.contains(&format!("{} ›", t!("menu.more_options"))),
         "{labels:?}"
@@ -5638,7 +5725,11 @@ fn context_menu_items_selection_and_keyboard(cx: &mut TestAppContext) {
             vec![
                 "Compress with 7-Zip".to_owned(),
                 "—".to_owned(),
-                "Send to ›".to_owned()
+                "Send to ›".to_owned(),
+                "—".to_owned(),
+                t!("menu.reveal_in_explorer").into_owned(),
+                t!("menu.create_shortcut").into_owned(),
+                t!("menu.copy_relative_path").into_owned(),
             ]
         ))
     );
@@ -5681,7 +5772,8 @@ fn context_menu_items_selection_and_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("home down shift-f10");
     let labels = menu_labels(&view, cx).expect("keyboard menu");
     let copy = t!("menu.copy_path");
-    let index = labels.iter().filter(|s| s.as_str() != "—")
+    // The keyboard skips separators and the icon buttons.
+    let index = labels.iter().filter(|s| s.as_str() != "—" && !s.starts_with('['))
         .position(|s| s == copy.as_ref()).expect("Copy path is available");
     for _ in 0..=index {
         cx.simulate_keystrokes("down");

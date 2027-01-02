@@ -101,6 +101,13 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         note: None,
     },
     MenuPref {
+        key: "choose_app",
+        switch_id: "menu-pref-choose_app",
+        icon: Icon::OpenWith,
+        label: "menu.choose_app",
+        note: Some("menupref.files"),
+    },
+    MenuPref {
         key: "open_with",
         switch_id: "menu-pref-open_with",
         icon: Icon::OpenWith,
@@ -492,12 +499,22 @@ fn preview_menu(s: &Settings) -> AnyElement {
     let editor_name = editor.as_ref().map_or("VS Code", |app| app.name.as_str());
     let editor_icon = editor.as_ref().and_then(|app| app.icon.clone());
     // (key, icon, label). Rows with key `None` are always shown; an empty label is a separator.
-    let rows: [(Option<&str>, Option<Icon>, String); 24] = [
+    let mut rows: Vec<(Option<&str>, Option<Icon>, String)> = vec![
         (None, Some(Icon::Open), t!("menu.open").into_owned()),
         (
             Some("new_tab"),
             Some(Icon::TabOpen),
             t!("menu.open_in_new_tab").into_owned(),
+        ),
+        (
+            Some("new_window"),
+            Some(Icon::External),
+            t!("menu.open_new_window").into_owned(),
+        ),
+        (
+            Some("open_with"),
+            Some(Icon::OpenWith),
+            t!("menu.open_with", name = editor_name).into_owned(),
         ),
         (None, None, String::new()),
         (None, Some(Icon::Plus), t!("menu.new_file_in").into_owned()),
@@ -513,17 +530,6 @@ fn preview_menu(s: &Settings) -> AnyElement {
         ),
         (None, None, String::new()),
         (
-            Some("pin"),
-            Some(Icon::Pin),
-            t!("sidebar.add_favorite").into_owned(),
-        ),
-        (
-            Some("terminal"),
-            Some(Icon::Terminal),
-            t!("menu.open_terminal").into_owned(),
-        ),
-        (None, None, String::new()),
-        (
             Some("archive"),
             Some(Icon::Zip),
             t!("menu.compress", name = "Photos.zip").into_owned(),
@@ -533,51 +539,54 @@ fn preview_menu(s: &Settings) -> AnyElement {
             Some(Icon::FolderPlus),
             t!("menu.move_to_new_folder").into_owned(),
         ),
-        (
-            None,
-            Some(Icon::External),
-            t!("menu.create_shortcut").into_owned(),
-        ),
         (None, None, String::new()),
-        (
-            Some("new_window"),
-            Some(Icon::External),
-            t!("menu.open_new_window").into_owned(),
-        ),
-        (
-            Some("open_with"),
-            Some(Icon::OpenWith),
-            t!("menu.open_with", name = editor_name).into_owned(),
-        ),
         (
             Some("copy_path"),
             Some(Icon::CopyPath),
             t!("menu.copy_path").into_owned(),
         ),
         (
-            Some("relative_path"),
-            Some(Icon::CopyPath),
-            t!("menu.copy_relative_path").into_owned(),
+            Some("pin"),
+            Some(Icon::Pin),
+            t!("sidebar.add_favorite").into_owned(),
+        ),
+        (
+            Some("terminal"),
+            Some(Icon::Terminal),
+            t!("menu.open_terminal").into_owned(),
         ),
         (None, Some(Icon::Tag), "Tags…".to_owned()),
-        (
-            Some("reveal"),
-            Some(Icon::Explorer),
-            t!("menu.reveal_in_explorer").into_owned(),
-        ),
         (
             Some("properties"),
             Some(Icon::Info),
             t!("menu.properties").into_owned(),
         ),
-        (None, None, String::new()),
-        (
+    ];
+    // Under "More options", or here without it.
+    if hidden(s, "more_options") {
+        rows.push((
+            Some("reveal"),
+            Some(Icon::Explorer),
+            t!("menu.reveal_in_explorer").into_owned(),
+        ));
+        rows.push((
+            None,
+            Some(Icon::Shortcut),
+            t!("menu.create_shortcut").into_owned(),
+        ));
+        rows.push((
+            Some("relative_path"),
+            Some(Icon::CopyPath),
+            t!("menu.copy_relative_path").into_owned(),
+        ));
+    } else {
+        rows.push((None, None, String::new()));
+        rows.push((
             Some("more_options"),
             Some(Icon::More),
             t!("menu.more_options").into_owned(),
-        ),
-        (None, None, String::new()),
-    ];
+        ));
+    }
     let mut kept: Vec<(PreviewIcon, String, bool)> = Vec::new();
     for (key, icon, text) in rows {
         if key.is_some_and(|k| hidden(s, k)) {
@@ -651,13 +660,12 @@ fn preview_menu(s: &Settings) -> AnyElement {
             })
             .into_any_element()
     });
-    // The icon button row at the bottom (cut, copy, rename, delete) is always shown.
+    // The strip of icon buttons at the top (cut, copy, rename, delete) is always shown.
     let actions = div()
-        .mt(theme::s_4())
+        .mb(theme::s_4())
         .mx(theme::s_4())
-        .pt(theme::s_4())
-        .border_t_1()
-        .border_color(theme::line())
+        .rounded(theme::r_8())
+        .bg(theme::tile())
         .flex()
         .justify_around()
         .children([
@@ -667,7 +675,7 @@ fn preview_menu(s: &Settings) -> AnyElement {
             (Icon::Trash, t!("menu.delete")),
         ].map(|(i, name)| {
             div()
-                .py(theme::s_4())
+                .py(theme::s_6())
                 .flex()
                 .flex_col()
                 .items_center()
@@ -689,7 +697,7 @@ fn preview_menu(s: &Settings) -> AnyElement {
         .shadow(theme::elev_2())
         .border_1()
         .border_color(theme::line())
-        .children(items)
         .child(actions)
+        .children(items)
         .into_any_element()
 }

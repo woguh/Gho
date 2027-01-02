@@ -609,10 +609,11 @@ fn tree_folder_menu_creates_inside_nested_folders(cx: &mut TestAppContext) {
     right_click(&view, cx, Some(1));
     let labels = menu_labels(&view, cx).unwrap();
     assert_eq!(
-        labels[..6],
+        labels[1..8],
         [
             tr("menu.open"),
             tr("menu.open_in_new_tab"),
+            tr("menu.open_new_window"),
             "—".into(),
             tr("menu.new_file_in"),
             tr("menu.new_folder_in"),
@@ -690,12 +691,10 @@ fn tree_copy_relative_path(cx: &mut TestAppContext) {
             .position(|n| *n == sep(&["alpha", "inner", "deep.md"]))
     });
     right_click(&view, cx, deep);
-    let labels = menu_labels(&view, cx).unwrap();
-    let copy = labels
-        .iter()
-        .position(|l| *l == tr("menu.copy_path"))
-        .unwrap();
-    assert_eq!(labels[copy + 1], tr("menu.copy_relative_path"));
+    let more = |view: &Entity<Explorer>, cx: &mut VisualTestContext| {
+        view.update(cx, |v, _| v.context_menu.as_ref().unwrap().shell_items_for_test())
+    };
+    assert!(more(&view, cx).contains(&tr("menu.copy_relative_path")));
     run_command(&view, cx, MenuCommand::CopyRelativePath);
     wait_shell("relative path", || shell.clipboard_text.lock().is_some());
     assert_eq!(
@@ -720,7 +719,7 @@ fn tree_copy_relative_path(cx: &mut TestAppContext) {
         });
     });
     right_click(&view, cx, Some(0));
-    let labels = menu_labels(&view, cx).unwrap();
+    let labels = more(&view, cx);
     assert!(
         !labels.contains(&tr("menu.copy_relative_path")),
         "{labels:?}"
@@ -741,8 +740,8 @@ fn tree_copy_relative_path(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     right_click(&view, cx, Some(0));
-    let labels = menu_labels(&view, cx).unwrap();
-    assert!(labels.contains(&tr("menu.copy_path")));
+    assert!(menu_labels(&view, cx).unwrap().contains(&tr("menu.copy_path")));
+    let labels = more(&view, cx);
     assert!(
         !labels.contains(&tr("menu.copy_relative_path")),
         "{labels:?}"

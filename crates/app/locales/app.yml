@@ -590,6 +590,8 @@ menupref.open_with_note:
   en: "Only editors installed on this computer"
 menupref.view:
   en: "View and refresh"
+menupref.files:
+  en: On files
 menupref.folders:
   en: On folders
 menupref.tree:
