@@ -297,7 +297,13 @@ fn pinned_card(s: &Settings) -> Section {
                 .on_click(move |_: &ClickEvent, _, cx: &mut App| {
                     let remove = remove.clone();
                     SettingsStore::global(cx).update(cx, |store, cx| {
-                        store.update(|st| st.menu_pinned.retain(|k| *k != remove), cx);
+                        store.update(
+                            |st| {
+                                st.menu_pinned.retain(|k| *k != remove);
+                                st.menu_pin_places.remove(&remove);
+                            },
+                            cx,
+                        );
                     });
                 });
             super::settings_panel::row(
@@ -487,6 +493,29 @@ fn label(pref: &MenuPref) -> String {
     t!(pref.label).into_owned()
 }
 
+/// The command a preview row stands for, which pinned commands may have been dropped beside.
+fn preview_command(icon: Icon, text: &str) -> Option<crate::explorer::MenuCommand> {
+    use crate::explorer::MenuCommand as C;
+    Some(match icon {
+        Icon::Open => C::Open,
+        Icon::TabOpen => C::OpenInNewTab,
+        Icon::External => C::OpenInNewWindow,
+        Icon::OpenWith => C::OpenWith(0),
+        Icon::Plus => C::NewFileIn,
+        Icon::FolderPlus if text == t!("menu.move_to_new_folder") => C::MoveToNewFolder,
+        Icon::FolderPlus => C::NewFolderIn,
+        Icon::Search => C::SearchInFolder,
+        Icon::Zip => C::Compress,
+        Icon::CopyPath => C::CopyPath,
+        Icon::Pin => C::TogglePin,
+        Icon::Terminal => C::OpenTerminal,
+        Icon::Tag => C::Tags,
+        Icon::Info => C::Properties,
+        Icon::More => C::MoreOptions,
+        _ => return None,
+    })
+}
+
 /// Preview of the folder context menu: same order and look as the real one, hidden entries omitted.
 #[allow(
     clippy::too_many_lines,
@@ -592,13 +621,6 @@ fn preview_menu(s: &Settings) -> AnyElement {
         if key.is_some_and(|k| hidden(s, k)) {
             continue;
         }
-        // Pinned Windows commands go right above "More options", showing only the last path segment like the real menu.
-        if key == Some("more_options") {
-            for pin in &s.menu_pinned {
-                let name = pin.rsplit(" › ").next().unwrap_or(pin).to_string();
-                kept.push(((Some(Icon::Pin), None), name, false));
-            }
-        }
         let separator = text.is_empty();
         // No leading or repeated separators.
         if separator && kept.last().is_none_or(|(_, _, sep)| *sep) {
@@ -608,6 +630,28 @@ fn preview_menu(s: &Settings) -> AnyElement {
             .then(|| editor_icon.clone())
             .flatten();
         kept.push(((icon, image), text, separator));
+    }
+    // Pinned Windows commands go where the real menu has them, showing only the last path segment.
+    if !hidden(s, "more_options") {
+        let places: Vec<Option<String>> = kept
+            .iter()
+            .map(|((icon, _), text, _)| preview_command((*icon)?, text))
+            .map(|command| command.map(crate::explorer::command_place))
+            .collect();
+        let mut pins: Vec<(usize, &String)> = s
+            .menu_pinned
+            .iter()
+            .map(|pin| {
+                let anchors = s.menu_pin_places.get(pin);
+                let last = kept.len() - 1;
+                (crate::explorer::place_among(&places, anchors, last), pin)
+            })
+            .collect();
+        pins.sort_by_key(|(at, _)| *at);
+        for (at, pin) in pins.into_iter().rev() {
+            let name = pin.rsplit(" › ").next().unwrap_or(pin).to_string();
+            kept.insert(at, ((Some(Icon::Pin), None), name, false));
+        }
     }
     let more = !hidden(s, "more_options");
     let items = kept.into_iter().map(|((icon, image), text, separator)| {

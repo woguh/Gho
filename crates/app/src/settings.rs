@@ -628,6 +628,9 @@ pub(crate) struct Settings {
     pub(crate) menu_hidden: Vec<String>,
     /// Windows commands pinned to the main menu from "More options" (`explorer_menu::pin_key` keys, in pin order).
     pub(crate) menu_pinned: Vec<String>,
+    /// Where pinned commands dragged to another place in the main menu go; the others are right
+    /// above "More options".
+    pub(crate) menu_pin_places: crate::explorer::PinPlaces,
     /// Which extension (COM class) each pinned command comes from, learned from the menus seen;
     /// empty when none has it. Lets a pinned command show before the whole Windows menu is read.
     pub(crate) menu_pin_owners: std::collections::BTreeMap<String, String>,
@@ -795,6 +798,7 @@ impl Default for Settings {
                 .map(str::to_owned)
                 .to_vec(),
             menu_pinned: Vec::new(),
+            menu_pin_places: crate::explorer::PinPlaces::new(),
             menu_pin_owners: std::collections::BTreeMap::new(),
             menu_pin_types: std::collections::BTreeMap::new(),
             menu_pin_seen: std::collections::BTreeMap::new(),

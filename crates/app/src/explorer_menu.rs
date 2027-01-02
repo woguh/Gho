@@ -46,10 +46,13 @@ use crate::shell::{ShellMenu, ShellMenuEntry};
 mod lazy;
 #[path = "explorer_menu_parts.rs"]
 mod parts;
+#[path = "explorer_menu_pins.rs"]
+mod pins;
 #[path = "explorer_menu_windows.rs"]
 mod windows;
 use crate::theme::{self, UiFont as _};
 pub(crate) use parts::ShellMenuEvent;
+pub(crate) use pins::{PinPlaces, command_place, place_among};
 
 actions!(
     explorer,
@@ -584,6 +587,8 @@ fn item_if(
 struct MenuGeometry {
     rows: HashMap<usize, Bounds<Pixels>>,
     panels: HashMap<usize, Bounds<Pixels>>,
+    /// The top level's rows changed places since they were last laid out.
+    stale: bool,
 }
 
 /// The window a menu level is drawn in (`popup.rs`), and the open submenus that lead to it.
@@ -637,8 +642,10 @@ pub(crate) struct ContextMenu {
     left_filling: Vec<u32>,
     /// Top-level row index of the "Show more options" submenu.
     shell_slot: Option<usize>,
-    /// Number of pinned Windows commands placed directly above "Show more options".
-    pinned_rows: usize,
+    /// Where the pinned Windows commands that were moved go (`explorer_menu_pins.rs`).
+    pin_places: PinPlaces,
+    /// The pinned command being dragged to another place.
+    pin_drag: Option<pins::PinDrag>,
     /// Single extensions' menus read for pinned commands, by session, while they are held.
     parts: Vec<(u64, Vec<MenuEntry>)>,
     /// Id those were asked for with (the whole menu's request).
@@ -715,7 +722,8 @@ impl ContextMenu {
             send_to: None,
             left_filling: Vec::new(),
             shell_slot: None,
-            pinned_rows: 0,
+            pin_places: PinPlaces::new(),
+            pin_drag: None,
             parts: Vec::new(),
             parts_request: None,
             whole_request: None,
@@ -760,11 +768,6 @@ impl ContextMenu {
         entries
     }
 
-    /// Places pinned Windows commands directly above "Show more options", in pin order, skipping
-    /// ones
-    /// not in this menu. Previously placed rows are removed first, so calling again after a pin
-    /// change
-    /// is enough. Open submenus and the highlighted row shift accordingly.
     /// Pinned rows drawn ahead (`coming`) whose source turned out not to have them: no longer
     /// drawn, and a click waiting on one is dropped.
     pub(super) fn drop_coming(&mut self, keys: &[String]) {
@@ -798,57 +801,6 @@ impl ContextMenu {
                 *lazy = None;
             }
         }
-    }
-
-    pub(super) fn sync_pinned(&mut self, pinned: &[String]) {
-        let Some(slot) = self.shell_slot else {
-            return;
-        };
-        let start = slot - self.pinned_rows;
-        let whole_in = self.shell_session.is_some() && !self.whole_partial;
-        let mut found: Vec<MenuItem> = Vec::new();
-        if matches!(self.entries.get(slot), Some(MenuEntry::Submenu { .. })) {
-            // From the whole Windows menu once it's in, until then from the sources read on
-            // their own, and for the ones known to be coming, their row ahead of them.
-            for key in pinned {
-                if let Some(item) = self.find_windows(key).or_else(|| {
-                    self.parts
-                        .iter()
-                        .find_map(|(_, entries)| find_pinned(entries, key))
-                }) {
-                    remember_pin(key, item);
-                    found.push(item.clone());
-                } else if !whole_in
-                    && let Some(ix) = self.coming.iter().position(|k| k == key)
-                    && let Some(row) = coming_row(key, ix)
-                {
-                    found.push(row);
-                }
-            }
-        }
-        let added = found.len();
-        self.entries
-            .splice(start..slot, found.into_iter().map(MenuEntry::Item));
-        let new_slot = start + added;
-        let shift = |ix: usize| {
-            if ix >= slot {
-                ix + new_slot - slot
-            } else if ix >= start {
-                // Highlight was on a replaced pinned row: move it to the first pinned row (or "Show
-                // more options").
-                start
-            } else {
-                ix
-            }
-        };
-        if let Some(first) = self.open.first_mut() {
-            *first = shift(*first);
-        }
-        if self.open.is_empty() {
-            self.highlighted = self.highlighted.map(shift);
-        }
-        self.shell_slot = Some(new_slot);
-        self.pinned_rows = added;
     }
 
     /// Test helper: highlight top-level row `ix`, as the keyboard would.
@@ -1003,6 +955,12 @@ impl ContextMenu {
     #[cfg(test)]
     pub(crate) fn set_targets_for_test(&mut self, targets: Vec<(PathBuf, bool)>) {
         self.targets = targets;
+    }
+
+    /// Test helper: where top-level row `ix` is drawn, in the menu's own window.
+    #[cfg(test)]
+    pub(crate) fn row_for_test(&self, ix: usize) -> Option<Bounds<Pixels>> {
+        self.scroll(0).bounds_for_item(ix)
     }
 
     /// Test helper: the window `level` is drawn in, and where its panel was placed on the screen.
@@ -1342,6 +1300,7 @@ impl Explorer {
         // Shift held, as File Explorer: the Windows menu includes commands registered to show
         // only then (#272).
         menu.extended = extended;
+        menu.pin_places.clone_from(&SettingsStore::global(cx).read(cx).settings.menu_pin_places);
         menu.shell_slot = menu
             .entries
             .iter()
@@ -2785,6 +2744,7 @@ impl Explorer {
                         added = false;
                         s.menu_pinned.remove(at);
                         s.menu_pin_seen.remove(&key);
+                        s.menu_pin_places.remove(&key);
                         if let Some(owner) = s.menu_pin_owners.remove(&key)
                             && !s.menu_pin_owners.values().any(|o| *o == owner)
                         {
@@ -2799,6 +2759,7 @@ impl Explorer {
             store.settings.menu_pinned.clone()
         });
         if let Some(menu) = self.context_menu.as_mut() {
+            menu.pin_places.retain(|key, _| pinned.contains(key));
             menu.sync_pinned(&pinned);
         }
         // Pinned from the whole Windows menu, which is in: where it comes from is learned now,
@@ -3135,6 +3096,7 @@ impl Explorer {
     /// press anywhere in the window. Its levels are drawn in windows of their own
     /// (`render_menu_popup`), opened from here as levels open.
     pub(super) fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.drop_stale_pin_drag(cx);
         self.sync_menu_popups(cx);
         let menu = self.context_menu.as_ref()?;
         Some(
@@ -3360,6 +3322,7 @@ impl Explorer {
             .track_scroll(&scroll)
             .py(theme::s_4())
             .children(rows);
+        let list = if level == 0 { Self::follow_pin_drag(list, cx) } else { list };
         let (list, capture) = menu.wheel(level).bind(list, scroll, false);
         div()
             .id(("context-menu", level))
@@ -3389,7 +3352,11 @@ impl Explorer {
             .child(
                 canvas(
                     move |bounds, _, _| {
-                        geometry.borrow_mut().panels.insert(level, bounds);
+                        let mut geometry = geometry.borrow_mut();
+                        geometry.panels.insert(level, bounds);
+                        if level == 0 {
+                            geometry.stale = false;
+                        }
                     },
                     |_, (), _, _| {},
                 )
@@ -3492,7 +3459,7 @@ impl Explorer {
             .when(!on, |d| d.invisible().group_hover(group.clone(), gpui::Styled::visible))
             .hover(|s| s.bg(theme::wash_strong()))
             .tooltip(crate::workspace::tooltip(if on {
-                t!("menu.unpin_command")
+                t!("menu.unpin_hint")
             } else {
                 t!("menu.pin_command")
             }))
@@ -3562,6 +3529,9 @@ impl Explorer {
             .or_else(|| menu.popups.get(level))
             .is_some_and(|p| p.state.opens_left());
         let group: SharedString = format!("menu-row-{key}").into();
+        // In the main menu, a pinned command can be dragged to another place.
+        let movable = pin.clone().filter(|_| level == 0);
+        let dragged = level == 0 && menu.is_dragged(entry);
         let pin_button = pin.map(|pin| Self::pin_button(key, pin, pinned, group.clone(), cx));
         div()
             .id(("menu-item", key))
@@ -3644,6 +3614,8 @@ impl Explorer {
                     .child(s)
             }))
             .children(pin_button)
+            .when_some(movable, |d, pin| Self::draggable_pin(d, pin, cx))
+            .when(dragged, |d| d.bg(theme::signal_wash()).text_color(theme::text()))
             // Chevron points left when the submenu opens to the left.
             .when(submenu, |d| d.child(submenu_chevron(chevron_left)))
             .into_any_element()

@@ -27,10 +27,9 @@ use gpui::{
 
 #[path = "explorer_menu.rs"]
 mod menu;
+pub(crate) use menu::{MenuCommand, PinPlaces, command_place, place_among};
 #[cfg(test)]
-pub(crate) use menu::{
-    ContextMenu as ContextMenuForTest, MenuCommand, MenuEntry as MenuEntryForTest,
-};
+pub(crate) use menu::{ContextMenu as ContextMenuForTest, MenuEntry as MenuEntryForTest};
 #[path = "explorer_checks.rs"]
 mod checks;
 #[path = "explorer_chosen.rs"]

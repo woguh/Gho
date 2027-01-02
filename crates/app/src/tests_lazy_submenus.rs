@@ -407,3 +407,112 @@ fn a_command_runs_while_a_submenu_is_still_filling(cx: &mut TestAppContext) {
     );
     let _ = open_gate.send(());
 }
+
+
+/// A pinned command dragged in the main menu stays where it is let go, there and in the next
+/// menu; Esc puts it back.
+#[gpui::test]
+fn a_pinned_command_can_be_dragged_in_the_main_menu(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.txt", 1), file("b.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    // Windows' own list of programs, which takes the place of Gho's "Open with…" row.
+    *shell.extra_menu.lock() = vec![ShellMenuEntry::Submenu {
+        label: "Open with".into(),
+        enabled: true,
+        icon: None,
+        children: vec![ShellMenuEntry::Item {
+            id: 41,
+            verb: Some("openas".into()),
+            label: "Choose another app".into(),
+            enabled: true,
+            checked: false,
+            default: false,
+            icon: None,
+        }],
+        lazy: None,
+    }];
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    pin(cx, &["Compress with 7-Zip", "Send to › Desktop"]);
+    right_click(&view, cx, Some(0));
+    wait_pinned(&view, cx, "Compress with 7-Zip");
+    cx.run_until_parked();
+
+    let before = menu_labels(&view, cx).unwrap();
+    let open_with = "Open with ›".to_owned();
+    let middle = |view: &Entity<Explorer>, cx: &mut VisualTestContext, label: &str| {
+        let ix = menu_labels(view, cx)
+            .unwrap()
+            .iter()
+            .position(|l| l == label)
+            .unwrap();
+        view.update(cx, |v, _| {
+            v.context_menu.as_ref().unwrap().row_for_test(ix).unwrap()
+        })
+        .center()
+    };
+    let (popup, _) = view
+        .update(cx, |v, _| v.context_menu.as_ref().unwrap().popup_for_test(0))
+        .expect("the menu has a window");
+    let drag = |cx: &mut VisualTestContext, release: bool| {
+        let from = middle(&view, cx, "Compress with 7-Zip");
+        let to = middle(&view, cx, &open_with) - point(px(0.), px(2.));
+        let mut menu = VisualTestContext::from_window(popup, &cx.cx);
+        menu.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        menu.simulate_mouse_move(from - point(px(0.), px(6.)), MouseButton::Left, Modifiers::none());
+        menu.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        if release {
+            menu.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        }
+        cx.run_until_parked();
+    };
+
+    drag(cx, false);
+    let moved = menu_labels(&view, cx).unwrap();
+    let at = |labels: &[String], label: &str| labels.iter().position(|l| l == label).unwrap();
+    assert_eq!(
+        at(&moved, "Compress with 7-Zip") + 1,
+        at(&moved, &open_with),
+        "right above Open with: {moved:?}"
+    );
+    let more_options = format!("{} ›", t!("menu.more_options"));
+    assert_eq!(
+        at(&moved, "Desktop") + 1,
+        at(&moved, &more_options),
+        "the other one stays: {moved:?}"
+    );
+    cx.update(crate::explorer::stop_drag);
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(menu_labels(&view, cx).unwrap(), before, "Esc puts it back");
+
+    drag(cx, true);
+    assert_eq!(menu_labels(&view, cx).unwrap(), moved);
+    assert!(
+        view.update(cx, |v, _| v.context_menu.is_some()),
+        "letting go doesn't run the command"
+    );
+    assert!(shell.shell_invoked.lock().is_empty());
+    let saved = cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .menu_pin_places["Compress with 7-Zip"][0]
+            .clone()
+    });
+    assert_eq!(saved, "after:Open");
+
+    right_click(&view, cx, Some(1));
+    wait_pinned(&view, cx, "Compress with 7-Zip");
+    let again = menu_labels(&view, cx).unwrap();
+    assert_eq!(at(&again, "Compress with 7-Zip") + 1, at(&again, &open_with));
+
+    // Unpinned, its place is forgotten.
+    view.update(cx, |v, cx| v.toggle_shell_pin("Compress with 7-Zip", cx));
+    cx.update(|_, cx| {
+        let settings = &crate::settings::SettingsStore::global(cx).read(cx).settings;
+        assert!(settings.menu_pin_places.is_empty());
+    });
+}

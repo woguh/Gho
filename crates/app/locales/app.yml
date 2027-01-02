@@ -569,7 +569,7 @@ openwith.remove:
 menupref.pinned_title:
   en: Pinned Windows commands
 menupref.pinned_desc:
-  en: "In More options, click the pin next to a command to show it in the main menu"
+  en: "In More options, click the pin next to a command to show it in the main menu. Drag it there to move it"
 menupref.pinned_empty:
   en: Nothing pinned yet
 menupref.intro:
@@ -1296,6 +1296,8 @@ menu.pin_command:
   en: Pin to the main menu
 menu.unpin_command:
   en: Unpin from the main menu
+menu.unpin_hint:
+  en: "Unpin from the main menu. Drag the row to move it"
 menu.host_start_failed:
   en: "Couldn't load the Windows menu: %{error}"
 net.login_title:
