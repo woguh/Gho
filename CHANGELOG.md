@@ -21,6 +21,10 @@ What changed in each version of Gho, newest first.
 - The window says what to choose and for which program. Under the list, a tray shows a picture of what you picked with its name, type and size, and Open lights up once there is something to open.
 - It stays quick in folders with thousands of files, also with all of them selected.
 
+### Performance
+
+- Changing folders no longer leaves a Windows handle open each time. They only went away when Gho closed, so they added up if it stayed open for days.
+
 ## 2.2.3 (2026-12-31)
 
 ### Updates
