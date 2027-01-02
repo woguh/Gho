@@ -2,23 +2,27 @@
 
 What changed in each version of Gho, newest first.
 
-## Unreleased
+## 2.3.0 (2027-01-02)
 
 ### Right-click menu
 
 - Cut, Copy, Rename and Delete are a strip at the top, where the pointer already is. The scissors snip when you point at them.
 - **Open with** lists the programs for a file right in the main menu.
 - **More options** is sorted: what you can do with the file, then your programs, then Windows' own entries. Commands Gho already has are left out.
+- Show in Windows File Explorer, Create shortcut and Copy relative path moved to **More options**. ZIP files no longer offer to be compressed again.
 - Drag a pinned command to any place in the menu. It stays there in the menus of files and folders alike; Esc puts it back.
 
 ### Home
 
 - Recent files lists the files you opened in Gho, last opened first. A switch next to the heading and one in Settings hide the list. If Gho's history is off, Home says so and can turn it on.
-- Right-click Desktop, Downloads, Documents, Pictures, Music or Videos to change the color of its icon.
+- Right-click Desktop, Downloads, Documents, Pictures, Music or Videos to change the color of its icon. The ring at the start of the row brings the original color back.
+- In Settings > Search, the history switch and "Clear history" also work while searching the whole PC is off.
 
 ### Picking files for other programs
 
 - The window says what to choose and for which program. Under the list, a tray shows a picture of what you picked with its name, type and size, and Open lights up once there is something to open.
+- If something is wrong with your choice, the tray says what. The file type menu shows the endings each type covers.
+- Buttons that have no use while picking, such as Delete, Paste and split view, are hidden.
 - It stays quick in folders with thousands of files, also with all of them selected.
 
 ### Performance

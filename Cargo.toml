@@ -14,7 +14,7 @@ exclude = ["third_party"]
 
 [workspace.package]
 # Pushing a new version to main builds it and publishes the release (docs/RELEASING.md).
-version = "2.2.3"
+version = "2.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
