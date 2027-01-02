@@ -1107,8 +1107,7 @@ impl Explorer {
         let (Some(model), Some(view)) = (self.model.as_ref(), self.view()) else {
             return Vec::new();
         };
-        view.iter()
-            .filter(|e| self.selection.contains(&e.name))
+        self.selected_among(&view)
             .map(|e| (model.path.join(&*e.name), e.is_dir_like()))
             .collect()
     }

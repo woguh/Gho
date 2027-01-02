@@ -34,7 +34,7 @@ pub(crate) use menu::{ContextMenu as ContextMenuForTest, MenuEntry as MenuEntryF
 mod checks;
 #[path = "explorer_chosen.rs"]
 mod chosen;
-pub(crate) use chosen::Chosen;
+pub(crate) use chosen::{Chosen, NAMED, PICTURED};
 #[path = "explorer_cloud.rs"]
 mod cloud;
 #[path = "explorer_columns.rs"]

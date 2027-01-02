@@ -690,7 +690,7 @@ impl Explorer {
         let view = self.view()?;
         let mut total = 0u64;
         let mut any_file = false;
-        for entry in view.iter().filter(|e| self.selection.contains(&e.name)) {
+        for entry in self.selected_among(&view) {
             if !entry.is_dir_like() {
                 total += entry.size;
                 any_file = true;
@@ -712,18 +712,10 @@ impl Explorer {
 
     pub(crate) fn selection_summary_size(&self) -> FolderSize {
         let Some(entries) = self.view() else { return FolderSize::Unknown };
-        let count = self.selection.len();
-        // The cursor can diverge after Ctrl+click or sorting. Only trust a matching row.
-        let candidates = self.cursor
-            .filter(|_| count == 1)
-            .and_then(|ix| entries.get(ix))
-            .filter(|entry| self.selection.contains(&entry.name))
-            .map(std::slice::from_ref)
-            .unwrap_or(entries.as_slice());
         let mut bytes = 0u64;
         let mut fresh = true;
         let mut matched = 0;
-        for entry in candidates.iter().filter(|e| self.selection.contains(&e.name)) {
+        for entry in self.selected_among(&entries) {
             let size = if entry.is_dir_like() {
                 match self.folder_size(&entry.name) {
                     FolderSize::Known { bytes, fresh: current } => {
@@ -737,11 +729,12 @@ impl Explorer {
             };
             bytes = bytes.saturating_add(size);
             matched += 1;
-            if matched == count {
-                return FolderSize::Known { bytes, fresh };
-            }
         }
-        FolderSize::Unknown
+        if matched > 0 && matched == self.selection.len() {
+            FolderSize::Known { bytes, fresh }
+        } else {
+            FolderSize::Unknown
+        }
     }
 
     fn selection_footer(&self) -> Option<AnyElement> {

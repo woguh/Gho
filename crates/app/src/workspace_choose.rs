@@ -12,21 +12,18 @@ use super::Workspace;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::choose::{self, Choosing, Typed};
-use crate::explorer::{Chosen, kind_icon_for_extension};
+use crate::explorer::{Chosen, NAMED, PICTURED, kind_icon_for_extension};
 use crate::net_dialog::button;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
-
-/// More selected files than this show as a count.
-const NAMED: usize = 12;
-/// Pictures stacked in the tray when several files are selected.
-const STACK: usize = 3;
 
 pub(super) struct ChooseBar {
     name: Entity<TextInput>,
     /// The name was typed, so it counts and not the selection.
     typed: bool,
-    /// The selection last put in the box.
+    /// The selection as of this frame.
+    chosen: Chosen,
+    /// Its name, last put in the box.
     seen: String,
     types_open: bool,
     _input: Subscription,
@@ -60,6 +57,7 @@ impl ChooseBar {
         Some(Self {
             typed: !name.is_empty(),
             name: input,
+            chosen: Chosen::default(),
             seen: String::new(),
             types_open: false,
             _input: events,
@@ -68,8 +66,8 @@ impl ChooseBar {
 }
 
 impl Workspace {
-    /// The files (or folders) selected in the list on screen.
-    fn chosen(&self, cx: &gpui::App) -> Vec<std::path::PathBuf> {
+    /// Every file (or folder) selected in the list on screen.
+    fn chosen_paths(&self, cx: &gpui::App) -> Vec<std::path::PathBuf> {
         if self.page_shown() {
             return Vec::new();
         }
@@ -99,29 +97,36 @@ impl Workspace {
         if self.choose_bar.is_none() {
             return;
         }
-        let mut chosen = self.chosen(cx);
-        if chosen.is_empty() && cx.global::<Choosing>().ask.folders() {
-            chosen.extend(self.choosing_in(cx));
-        }
-        let name = |p: &std::path::PathBuf| {
+        let folders = cx.global::<Choosing>().ask.folders();
+        let chosen = if self.page_shown() {
+            Chosen::default()
+        } else {
+            let view = self.active_view().clone();
+            view.update(cx, |view, cx| view.chosen(folders, cx))
+        };
+        let name = |p: &std::path::Path| {
             p.file_name()
                 .unwrap_or(p.as_os_str())
                 .to_string_lossy()
                 .into_owned()
         };
-        let text = match &chosen[..] {
-            [] => String::new(),
-            [one] => name(one),
-            some if some.len() <= NAMED => some
+        let text = match &chosen.first[..] {
+            [] => self
+                .choosing_in(cx)
+                .filter(|_| folders)
+                .map_or_default(|folder| name(&folder)),
+            [one] => name(&one.path),
+            some if chosen.count <= NAMED => some
                 .iter()
-                .map(|p| format!("\"{}\"", name(p)))
+                .map(|item| format!("\"{}\"", name(&item.path)))
                 .collect::<Vec<_>>()
                 .join(" "),
-            many => t!("choose.count", count = many.len()).into_owned(),
+            _ => t!("choose.count", count = chosen.count).into_owned(),
         };
         let Some(bar) = &mut self.choose_bar else {
             return;
         };
+        bar.chosen = chosen;
         if bar.seen != text {
             bar.seen.clone_from(&text);
             bar.typed = false;
@@ -140,7 +145,7 @@ impl Workspace {
                 return;
             }
         }
-        let chosen = self.chosen(cx);
+        let chosen = self.chosen_paths(cx);
         if !chosen.is_empty() {
             choose::pick(chosen, cx);
             return;
@@ -278,18 +283,16 @@ impl Workspace {
         let (folders, several) = (choosing.ask.folders(), choosing.ask.several());
         let ok = choosing.ask.ok_text();
         let message = choosing.message.clone();
-        let chosen = if self.page_shown() {
-            Chosen::default()
-        } else {
-            let view = self.active_view().clone();
-            view.update(cx, |view, cx| view.chosen(folders, STACK, cx))
-        };
+        let chosen = &bar.chosen;
         let typed = bar.typed.then(|| bar.name.read(cx).text().trim().to_owned());
         let typed = typed.filter(|text| !text.is_empty());
         let too_many = typed.is_none() && chosen.count > 1 && !several;
         let ready = typed.is_some()
             || (chosen.count > 0 && !too_many)
-            || if folders { self.choosing_in(cx).is_some() } else { self.folder_selected(cx) };
+            // The folder on screen, or going into the one that is selected.
+            || if folders { self.choosing_in(cx).is_some() } else {
+                chosen.count == 0 && chosen.others == 1
+            };
 
         let hint = if folders {
             t!("choose.hint_folder")
@@ -324,7 +327,7 @@ impl Workspace {
         let wrong = message.or_else(|| too_many.then(|| t!("choose.only_one").into_owned().into()));
         let focused = bar.name.focus_handle(cx).is_focused(window);
         let input = bar.name.clone();
-        let slot = self.render_choose_slot(&chosen, typed.as_deref(), cx);
+        let slot = self.render_choose_slot(chosen, typed.as_deref(), cx);
         let name = div()
             .id("choose-name")
             .debug_selector(|| "choose-name".to_owned())
@@ -425,12 +428,6 @@ impl Workspace {
         )
     }
 
-    /// Whether Open would go into the one folder that is selected.
-    fn folder_selected(&self, cx: &gpui::App) -> bool {
-        !self.page_shown()
-            && matches!(self.active_view().read(cx).menu_targets()[..], [(_, true)])
-    }
-
     /// Where the chosen file lands: an empty place, its picture, or the first few in a stack.
     fn render_choose_slot(
         &self,
@@ -460,9 +457,10 @@ impl Workspace {
                 return slot.child(look.draw(side * 0.8)).into_any_element();
             }
         } else {
-            let behind = chosen.first.len() - 1;
+            let pictured = &chosen.first[..chosen.first.len().min(PICTURED)];
+            let behind = pictured.len() - 1;
             // The first in front; the others look out to its right.
-            let stack = chosen.first.iter().enumerate().rev().map(|(ix, item)| {
+            let stack = pictured.iter().enumerate().rev().map(|(ix, item)| {
                 let card = div()
                     .size(side)
                     .flex()
